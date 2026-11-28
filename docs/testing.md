@@ -1,0 +1,85 @@
+# How to test the Biz extension
+
+This is the runbook: what to run, in which order, and what a pass looks like. The reasoning behind the tiers, the regressions they guard and the known gaps are in the [testing plan](testing-plan.md).
+
+| Tier | Needs | Time | Run it when |
+|---|---|---|---|
+| 1. Unit and panel | Node and mise | about 1 minute | Every change. CI runs it on every pull request. |
+| 2. Contract | Docker and a `fyso-business` checkout | about 5 minutes | A change touches what the extension sends to or reads from Biz. |
+| 3. End-to-end sweep | Docker, `fyso-business` and `agentic-framework` checkouts | about 10 minutes | Before any release that touches sign-in, setup, publishing or teams. |
+| 4. Production checklist | A test organization in Fyso Business | manual | After a release of the extension, the framework or Biz. |
+
+## 1. Unit and panel tests
+
+```bash
+mise run test                                   # node:test, no network
+mise exec -- node scripts/check-coverage.cjs    # fails under 85% on the four critical modules, 70% elsewhere
+npm ci && npm run test:panel                    # panel screens (Vitest)
+python3 -m unittest discover -s tests -p 'test_packaging.py'   # needs Python 3.11 or later
+```
+
+A test that touches the network, the real home directory or a real `mise` fails by design: `tests/isolation-preload.cjs` is loaded into every test process.
+
+## 2. Contract tests against a local Biz
+
+The local Biz lives in `fyso-business` (`infra/local`). It is seeded, needs no internet and never talks to the real Fyso.
+
+```bash
+# in fyso-business
+npm run local:full:up      # Postgres, migrations, seed, fake Fyso and Biz; a few minutes the first time
+npm run local:smoke        # sign-in, OAuth and access reports
+
+# in this repository
+cp .env.local-biz.example .env.local-biz   # set BIZ_CONTRACT_CREDENTIALS to <fyso-business>/.data/local/credentials.env
+set -a; . ./.env.local-biz; set +a
+npm run test:contract
+```
+
+Pass: every contract test passes and none is skipped. Without `BIZ_CONTRACT_URL` the suite skips itself, so a run with skips proves nothing.
+
+The stack's people and passwords are generated per stack in `.data/local/credentials.env` of the Biz checkout. Never commit or paste that file.
+
+```bash
+# in fyso-business, when done
+npm run local:full:down
+```
+
+## 3. End-to-end sweep
+
+Two disposable framework projects (an admin's and a member's) and a real browser, against the same local Biz.
+
+```bash
+export FYSO_BUSINESS_ROOT=<path to fyso-business>
+export E2E_FRAMEWORK_REPO=<path to agentic-framework>
+scripts/e2e-local/run.sh --fresh
+```
+
+Pass: the last lines read `16 passed` and `OVERALL: PASS`.
+
+- `--fresh` restarts the stack so the organization has no published setup. Use it for a result you intend to rely on.
+- `--reuse` uses a stack that is already up and never stops it.
+- `--keep` leaves both projects running, to walk the panel by hand afterwards.
+- `--preflight-only` runs only the checks before connecting.
+
+Logs, screenshots and Playwright traces are described in [`scripts/e2e-local/README.md`](../scripts/e2e-local/README.md).
+
+## 4. Production checklist
+
+The local tiers cannot prove production: the local stack uses a fake Fyso and plain HTTP. After a release, use a test organization and a test project updated to the released framework and extension.
+
+1. **Setup without an agent.** On a project that has signed in but has no agent connected, the Setup tab is visible.
+2. **Publish.** Preview, then confirm. The panel keeps responding while it publishes, and the status line shows the new version at once.
+3. **Stale preview.** Preview, change a file the preview already listed, then confirm. The panel asks for a new preview and publishes nothing.
+4. **Recipients.** A member who registered a key is listed as a recipient and receives the secrets on the next sync.
+5. **Past version 9.** In an organization at v9 or later, publishing succeeds.
+6. **Read-only member.** On the Teams tab the member sees the teams, disabled actions and a line explaining the read-only access, with no red error.
+7. **Overlapping operations.** While a publish runs, Preview and Disconnect answer that another change is in progress.
+8. **Expired credential.** After the Biz credential expires (8 hours), the panel offers **Authorize again** and the sync resumes after signing in.
+
+Items 4, 5 and 8 depend on Biz, item 3 on the framework release that returns the preview fingerprint.
+
+## If something fails
+
+- **A tier-1 test fails only on your machine.** Check the Node version (`mise install`) and that nothing in your shell exports `FYSO_*` variables.
+- **The stack does not come up.** `docker compose -p fyso-biz-full -f infra/local/compose.yml logs` in the Biz checkout; a port in use is the usual cause (`BIZ_LOCAL_PORT`, `BIZ_LOCAL_PG_PORT`, `BIZ_LOCAL_FAKE_PORT`).
+- **The sweep fails at a step.** Re-run with `--keep` and open the kept project's panel; the step's screenshot and trace are in the run's log folder.

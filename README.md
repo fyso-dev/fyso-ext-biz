@@ -126,6 +126,8 @@ mise run test
 python3 -m unittest discover -s tests -p 'test_packaging.py'
 ```
 
+The contract tests against a local Biz, the end-to-end sweep and the checklist for production are in [docs/testing.md](docs/testing.md).
+
 The build reuses that framework's pinned TypeScript/Vite tools and SDK types. It emits only extension-owned assets; the browser imports the host SDK as a native ES module. Development files are excluded by Copier.
 
 [Detailed integration behavior](docs/integration.md) · [Initial validation evidence](artifacts/delivery-evidence/initial-integration/README.md).
