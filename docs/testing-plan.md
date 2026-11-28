@@ -86,27 +86,29 @@ Main risk: if Biz validates sessions against the real Fyso backend, `fake-fyso` 
 
 ## Status
 
+How to run each tier, step by step: [testing.md](testing.md).
+
 | Tier | What exists | Run it |
 |---|---|---|
 | 1. Unit | The extension tests run in `tests/*.test.cjs` with shared fakes in `tests/helpers/`. The framework and Biz also test their own CLI and handler contracts. | `mise run test` and `mise exec -- node scripts/check-coverage.cjs`. For packaging, run `mise exec -- uv run --no-project --python 3.12 python -m unittest discover -s tests -p test_packaging.py`. |
 | 1. Panel | Vitest and Testing Library tests run in `panel-src/__tests__` with fake fetch responses. | `npm ci` and `npm run test:panel`. |
 | 2. Contract | `tests/contract/` compares the parsed results and HTTP exchanges from the fake and real Biz through the same production clients. `SKIPPED_ON_REAL` lists scenarios the stack cannot produce. The local run passed 20/20. | Set `BIZ_CONTRACT_URL` and `BIZ_CONTRACT_CREDENTIALS` for the seeded stack (see `.env.local-biz.example`), then run `mise run contract` or `npm run test:contract`. CI runs this job on manual dispatch with a reachable `biz_url` and a `BIZ_CONTRACT_CREDENTIALS` repository secret containing the credentials file. |
 | 3. End to end | `scripts/e2e-local/` provisions disposable framework projects and drives the real panel with Playwright. Preflight and sweep passed 16/16 on two consecutive fresh runs. Every sweep step is active. | `FYSO_BUSINESS_ROOT=... scripts/e2e-local/run.sh --fresh`. See the runner README for prerequisites and `--preflight-only`. |
-| Local Biz | `fyso-business/infra/local` on `feat/stack-local-biz` supplies Postgres, migrations, seed data, Biz and fake-fyso. | In the Biz checkout, `docker compose -f infra/local/compose.yml up` starts the full seeded stack. Use `npm run local:up` for host mode, with Postgres and fake-fyso in Docker. |
+| Local Biz | `fyso-business/infra/local` supplies Postgres, migrations, seed data, Biz and fake-fyso. | In the Biz checkout, `docker compose -f infra/local/compose.yml up` starts the full seeded stack. Use `npm run local:up` for host mode, with Postgres and fake-fyso in Docker. |
 
 ### Findings
 
 | Status | Finding | Fixing repo and branch |
 |---|---|---|
-| FIXED | Setup was hidden without an agent grant. | `fyso-ext-biz`, `test/contract-tier` |
-| FIXED | Any dry-run failure could masquerade as an old framework. | `fyso-ext-biz`, `test/contract-tier` |
-| FIXED | The gateway could show an old published version from its report cache. | `fyso-ext-biz`, `test/contract-tier` |
-| FIXED | The extension process lost the custom age-key path. | `agentic-framework`, `test/dist-contract-r1` |
-| FIXED | The managed-teams hook collapsed failures into `connection_failed`. The seeded teams now deliver in the local sweep. | Diagnostics in `fyso-ext-biz`, `test/contract-tier`. Local records and compatible seeded team models in `fyso-business`, `feat/stack-local-biz`. |
-| FIXED | A publication could use inputs that changed after preview. | `agentic-framework`, `test/dist-contract-r1`, and `fyso-ext-biz`, `test/contract-tier` |
-| FIXED | Versions sorted as text, so `v10` could never become current after `v9`. | `fyso-business`, `fix/framework-setup-contrato` |
-| FIXED | Fake-fyso lacked the team record reads for changelog, skills and native agents. | `fyso-business`, `feat/stack-local-biz` |
-| FIXED | Registered members were missing from the recipients list and pending count. | `fyso-business`, `fix/framework-setup-contrato` |
+| FIXED | Setup was hidden without an agent grant. | `fyso-ext-biz` v0.8.5 |
+| FIXED | Any dry-run failure could masquerade as an old framework. | `fyso-ext-biz` v0.8.5 |
+| FIXED | The gateway could show an old published version from its report cache. | `fyso-ext-biz` v0.8.5 |
+| FIXED | The extension process lost the custom age-key path. | `agentic-framework` v0.1.18 |
+| FIXED | The managed-teams hook collapsed failures into `connection_failed`. The seeded teams now deliver in the local sweep. | Diagnostics in `fyso-ext-biz` v0.8.5. Local records and compatible seeded team models in `fyso-business` #646. |
+| FIXED | A publication could use inputs that changed after preview. | `agentic-framework` v0.1.18, and `fyso-ext-biz` v0.8.5 |
+| FIXED | Versions sorted as text, so `v10` could never become current after `v9`. | `fyso-business` #644 |
+| FIXED | Fake-fyso lacked the team record reads for changelog, skills and native agents. | `fyso-business` #646 |
+| FIXED | Registered members were missing from the recipients list and pending count. | `fyso-business` #644 |
 | OPEN | The local HTTP sweep leaves secure cookies and remote MCP tokens untested. | Local end-to-end coverage |
 | OPEN | Schedules, SSE invalidations and cloud runs from the separate scheduler worker are outside the sweep. | Local end-to-end coverage |
 
