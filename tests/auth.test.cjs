@@ -132,3 +132,46 @@ test('profile OAuth failures report the failing step without saving a grant', as
   await assert.rejects(h.store.finishProfile(pending, 'code'), {message: 'invalid_profile_token'});
   assert.deepEqual(h.store.profileStatus(), {connected: false});
 });
+
+test('a panel session renews its profile grant: a refusal is final, 429 and 5xx are outages', async t => {
+  const e = env();
+  t.after(() => fs.rmSync(e.FYSO_DATA, {recursive: true, force: true}));
+  let answer = null;
+  const {transport} = server();
+  const auth = store({env: e, now: () => 1000, transport: async (url, options = {}) => {
+    if (answer && url.endsWith('/oauth/token') && new URLSearchParams(options.body).get('grant_type') === 'refresh_token') {
+      return new Response(JSON.stringify(answer.body), {status: answer.status});
+    }
+    return transport(url, options);
+  }});
+  const profile = await auth.beginProfile('https://panel.demo.localhost/extensions/biz/oauth/callback');
+  const grant = await auth.finishProfile(profile, 'code');
+  // Hidden from readers of the token, available to the session that renews it.
+  assert.deepEqual([grant.refreshToken, grant.clientId, grant.lifetime], ['refresh-1', 'client-1', 3600000]);
+  for (const [status, error] of [[429, 'remote_unavailable'], [503, 'remote_unavailable'], [400, 'access_denied'], [401, 'access_denied']]) {
+    answer = {status, body: {error: status === 400 ? 'invalid_grant' : 'x'}};
+    await assert.rejects(auth.refreshProfile(grant), {message: error});
+  }
+  answer = null;
+  const renewed = await auth.refreshProfile(grant);
+  assert.deepEqual([renewed.accessToken, renewed.refreshToken, renewed.clientId], ['access-2', 'refresh-2', 'client-1']);
+});
+
+test('signing out revokes a panel grant at Biz only on its own origin, best effort', async t => {
+  const e = env();
+  t.after(() => fs.rmSync(e.FYSO_DATA, {recursive: true, force: true}));
+  const revoked = [];
+  for (const [endpoint, expected] of [[`${BIZ}/oauth/revoke`, true], ['https://elsewhere.invalid/oauth/revoke', false], [undefined, false]]) {
+    const {transport} = server();
+    const auth = store({env: e, now: () => 1000, transport: async (url, options = {}) => {
+      if (url.endsWith('/.well-known/oauth-authorization-server')) {
+        const meta = await (await transport(url, options)).json();
+        return new Response(JSON.stringify({...meta, ...(endpoint && {revocation_endpoint: endpoint})}));
+      }
+      if (url.endsWith('/oauth/revoke')) { revoked.push(new URLSearchParams(options.body).get('token')); return new Response(null, {status: 200}); }
+      return transport(url, options);
+    }});
+    assert.equal(await auth.revokeProfile({clientId: 'client-1', refreshToken: 'refresh-x'}), expected);
+  }
+  assert.deepEqual(revoked, ['refresh-x']);
+});

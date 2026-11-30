@@ -32,6 +32,7 @@ Versions are the Git tags of this repository. Earlier releases are described in 
 - Fix: stopping an environment removes the panel API socket (`/tmp/fyso-ext-biz-<port>.sock`). A leftover socket made the desktop installer treat that port block as in use.
 - Fix: people sync reported every failure it did not name itself as `connection_failed`. A refusal from Biz is now recorded with the client's code (`remote_error`, `tool_denied`, `access_denied`, `biz_http_error`) and Biz's own error code as `detail` in `.data/ext/biz/people-sync.json` and the hook's output; `connection_failed` means Biz could not be reached. A JSON-RPC refusal now carries Biz's code like a denied tool, so managed teams name it too (`acceso_denegado` instead of `-32000`). Only the code is kept, never Biz's text.
 - Fix: `biz:check` and `doctor` said only `Fyso Biz: remote_error` or `access_denied` when Biz refused the connection. They now name what Biz answered: its code, and the HTTP status for an HTTP error (`Fyso Biz: remote_error (acceso_denegado)`, `Fyso Biz: access_denied (reauthorize_required)`).
+- Fix: a token-endpoint 429 no longer counts as a refused grant. It read as `access_denied`, which ends a grant on a rate limit; it is now `remote_unavailable`, like a 5xx, for the project connection and the panel grant.
 
 ## v0.7.1
 
