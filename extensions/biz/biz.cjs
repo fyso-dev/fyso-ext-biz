@@ -67,7 +67,9 @@ function client(origin, token, transport = fetch, {oauth = false} = {}) {
   }
   const unwrap = message => {
     // The JSON-RPC error stays attached for callers that relay it (mcp-proxy.cjs).
-    if (message.error) throw Object.assign(Error('remote_error'), {rpc:message.error});
+    // Biz refuses with its code first (`acceso_denegado: …`); keep only that code, as for a denied tool.
+    if (message.error) throw Object.assign(Error('remote_error'), {rpc:message.error,
+      bizCode: bizCode(/^([a-z][a-z0-9_-]{0,63})(?=:|$)/.exec(String(message.error?.message ?? ''))?.[1])});
     if (!('result' in message)) throw Error('invalid_response');
     return message.result;
   };

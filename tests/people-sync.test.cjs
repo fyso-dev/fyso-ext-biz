@@ -141,6 +141,15 @@ test('run records the outcome for GET /status and keeps the last good count on f
   assert.equal(fs.existsSync(path.join(e.FYSO_DATA, 'ext/biz/people-sync.lock')), false);
 });
 
+test('a refusal from Biz is recorded with Biz\'s code, not as a lost connection', async () => {
+  const e = env();
+  const refused = Object.assign(Error('remote_error'), {rpc: {code: -32000, message: 'acceso_denegado: la credencial no tiene departamentos vigentes.'}, bizCode: 'acceso_denegado'});
+  const failed = await people.run({env: e, mcp: biz(null, {fail: refused}), directory: directory(), now: () => 'T1'});
+  assert.deepEqual([failed.ok, failed.error, failed.detail], [false, 'remote_error', 'acceso_denegado']);
+  const lost = await people.run({env: e, mcp: biz(null, {fail: Error('connection_failed')}), directory: directory(), now: () => 'T2'});
+  assert.deepEqual([lost.error, lost.detail], ['connection_failed', undefined]);
+});
+
 test('without a people project nothing runs and /status is unchanged', async () => {
   for (const e of [{}, {FYSO_BIZ_ACCESS_ORGANIZATION: ORG}, {FYSO_BIZ_ACCESS_ORGANIZATION: ORG, FYSO_BIZ_PEOPLE_PROJECT: ''}]) {
     assert.deepEqual(await people.run({env: e, mcp: {call: () => assert.fail('called Biz')}}), {managed: false});

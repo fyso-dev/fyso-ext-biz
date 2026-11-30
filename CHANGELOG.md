@@ -30,6 +30,7 @@ Versions are the Git tags of this repository. Earlier releases are described in 
 - Fix: after a publish the Setup tab said "Setup v2 applied" and no notice was added. The version printed by `dist:publish` (or `dist:status`) is recorded as `version` and `selfPublished`, a `published` notice is added, and a publisher reads "Setup vN published by this project". The automatic republish does the same.
 - Fix: a failed publish only said `Command failed: mise run -q dist:key`. Commands now capture stderr; notices and the panel include its last 300 characters (secrets redacted), and `dist:key` is retried once.
 - Fix: stopping an environment removes the panel API socket (`/tmp/fyso-ext-biz-<port>.sock`). A leftover socket made the desktop installer treat that port block as in use.
+- Fix: people sync reported every failure it did not name itself as `connection_failed`. A refusal from Biz is now recorded with the client's code (`remote_error`, `tool_denied`, `access_denied`, `biz_http_error`) and Biz's own error code as `detail` in `.data/ext/biz/people-sync.json` and the hook's output; `connection_failed` means Biz could not be reached. A JSON-RPC refusal now carries Biz's code like a denied tool, so managed teams name it too (`acceso_denegado` instead of `-32000`). Only the code is kept, never Biz's text.
 
 ## v0.7.1
 
