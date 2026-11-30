@@ -22,16 +22,45 @@ const messages = {
   es: {title: 'Ingresá con Fyso Biz', description: 'Usá tu cuenta de Fyso Biz para acceder a este proyecto.', button: 'Continuar con Fyso Biz'},
 };
 
+// The sign-in page is self-contained: it is shown before the person has a panel session, so it
+// loads nothing from the panel. Fyso's product tokens (the panel's values) in both themes, the
+// mark inlined, and the one stylesheet admitted by its hash, so the policy needs no 'unsafe-inline'.
+const SIGN_IN_CSS = `:root{--bg:#f5f5f6;--surface:#fff;--text:#26252d;--mute:#6b6a75;--line:rgba(38,37,45,.12);--accent:#6e1fff;--accent-hover:#5a14d6;--focus:#6e1fff;--shadow:0 1px 2px rgba(10,10,15,.06),0 8px 24px -16px rgba(10,10,15,.18);--mark:none}
+@media (prefers-color-scheme:dark){:root{color-scheme:dark;--bg:#0e0e12;--surface:#26252d;--text:#fff;--mute:#9c9ba5;--line:rgba(255,255,255,.10);--accent-hover:#8f55ff;--focus:#e0d0ff;--shadow:none;--mark:brightness(0) invert(1)}}
+*{box-sizing:border-box}
+body{margin:0;min-height:100vh;display:grid;place-items:center;padding:24px;background:var(--bg);color:var(--text);font:400 14px/21px "Gilroy",ui-sans-serif,system-ui,-apple-system,"Segoe UI",sans-serif}
+main{width:100%;max-width:400px;background:var(--surface);border:1px solid var(--line);border-radius:12px;box-shadow:var(--shadow);padding:28px;display:flex;flex-direction:column;gap:14px}
+.brand{display:flex;align-items:center;gap:8px;font-weight:700;font-size:15px;line-height:20px}
+.brand img{width:28px;height:auto;filter:var(--mark)}
+h1{margin:6px 0 0;font:700 20px/26px "Demo","Gilroy",ui-sans-serif,system-ui,sans-serif;letter-spacing:-.015em}
+p{margin:0;color:var(--mute)}
+form{margin:6px 0 0}
+button{appearance:none;width:100%;height:40px;padding:0 18px;border:0;border-radius:999px;background:var(--accent);color:#fff;font:inherit;font-weight:700;cursor:pointer;transition:background 220ms cubic-bezier(.6,0,.2,1)}
+button:hover{background:var(--accent-hover)}
+button:focus-visible{outline:2px solid var(--focus);outline-offset:2px}
+@media (prefers-reduced-motion:reduce){button{transition:none}}`;
+const SIGN_IN_CSS_HASH = createHash('sha256').update(SIGN_IN_CSS).digest('base64');
+let markUri;
+/** The Fyso mark the extension's panel already ships, inlined; absent if the file is not there. */
+function mark() {
+  if (markUri === undefined) {
+    try { markUri = `data:image/png;base64,${require('node:fs').readFileSync(path.join(__dirname, 'panel', 'fyso-mark.png')).toString('base64')}`; }
+    catch { markUri = ''; }
+  }
+  return markUri;
+}
+
 function signInPage(req, res, bizOrigin) {
   const language = /^en\b/i.test(req.headers['accept-language'] || '') ? 'en' : 'es';
   const {title, description, button} = messages[language];
   res.writeHead(200, {
     'Cache-Control': 'no-store',
     'Content-Type': 'text/html; charset=utf-8',
-    'Content-Security-Policy': `default-src 'none'; form-action 'self' ${bizOrigin}; frame-ancestors 'none'; base-uri 'none'`,
+    'Content-Security-Policy': `default-src 'none'; style-src 'sha256-${SIGN_IN_CSS_HASH}'; img-src data:; form-action 'self' ${bizOrigin}; frame-ancestors 'none'; base-uri 'none'`,
   });
+  const logo = mark();
   res.end(`<!doctype html><html lang="${language}"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-<title>${title}</title><main><h1>${title}</h1><p>${description}</p>
+<title>${title}</title><style>${SIGN_IN_CSS}</style><main><div class="brand">${logo ? `<img src="${logo}" alt="">` : ''}Fyso</div><h1>${title}</h1><p>${description}</p>
 <form method="post" action="/api/ext/biz/profile/login"><button type="submit">${button}</button></form></main></html>`);
 }
 

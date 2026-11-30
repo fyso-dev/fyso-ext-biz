@@ -137,6 +137,21 @@ test('renders a same-origin sign-in form in the browser language', async () => {
   assert.doesNotMatch(response.headers['Content-Security-Policy'], /\*/);
 });
 
+test('the sign-in page is styled without loosening its policy: one stylesheet by hash, the mark inlined', async () => {
+  const profiles = profileSessions({env, auth: {}, access: {}});
+  const response = await invoke(profiles, request('/profile/sign-in', 'ana'));
+  const csp = response.headers['Content-Security-Policy'];
+  const css = response.body.match(/<style>([\s\S]*?)<\/style>/)[1];
+  const hash = require('node:crypto').createHash('sha256').update(css).digest('base64');
+  assert.ok(csp.includes(`style-src 'sha256-${hash}'`), 'the policy admits exactly the stylesheet the page carries');
+  assert.match(csp, /default-src 'none'/);
+  assert.match(csp, /img-src data:;/);
+  assert.doesNotMatch(csp, /unsafe-inline|script-src|\*/);
+  assert.doesNotMatch(response.body, /<script|style="|https?:\/\/(?!biz\.test)/);
+  assert.match(response.body, /<img src="data:image\/png;base64,/);
+  assert.match(css, /prefers-color-scheme:dark/);
+});
+
 test('the sign-in CSP form-action covers the origin the login redirects to', async () => {
   const url = 'https://biz.test/oauth/authorize?state=s&code_challenge=c';
   const profiles = profileSessions({env, access: {}, auth: {async beginProfile() { return {state: 's', url}; }}});

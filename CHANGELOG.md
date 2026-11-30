@@ -4,6 +4,7 @@ Versions are the Git tags of this repository. Earlier releases are described in 
 
 ## Unreleased
 
+- The panel sign-in page ("Ingresá con Fyso Biz") follows the Fyso design system in light and dark. It stays self-contained: one stylesheet admitted by hash and the mark inlined, so its content security policy has no `unsafe-inline` and loads nothing remote.
 - Fix: the managed-teams hook tries once more when Fyso Biz could not be reached. A delivery makes three requests per team, so one dropped connection failed the hook and the install of an organization with many teams.
 - Fix: a team Fyso Biz has no package for no longer fails the managed-teams hook (`no_package`), which stopped the extension from installing in an organization with such a team. The team is skipped with a notice, the other teams are delivered, and the next run asks again.
 - Fix: Teams and Departments disable workflow actions when the required grants are missing and explain read-only access. A failed permissions lookup asks the user to reload, and a failed workflow start has its own translated message. Teams workflow grants resolve legacy wildcards through the gateway matcher.
