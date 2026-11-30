@@ -230,6 +230,53 @@ function failureOf(error) {
   return {code, detail: said ? ` (${said})` : ''};
 }
 Object.assign(module.exports, {failureOf});
+
+/**
+ * Whether this environment's own connection still reaches Biz, asked live (GET /access on the panel socket; the desktop
+ * app reads it). The agent's connection answers through MCP: Biz refuses a person who is not admin and has no
+ * departments (`acceso_denegado`), and with the legacy project binding lists the project only while the person keeps a
+ * level there. Without an agent connection, the managed-access grant answers through the access report (`frozen`: no
+ * departments). Only Biz's explicit refusals mean lost access; anything else, a timeout included, is `unreachable`.
+ */
+async function access(env = process.env, {open, transport = fetch, deadline = 15000} = {}) {
+  const checkedAt = new Date().toISOString();
+  const verdict = (answer, extra = {}) => ({access:answer, checkedAt, ...extra});
+  const unreachable = error => verdict('unreachable', {error:failureOf(error).code});
+  // A refusal Biz names (`reauthorize_required`) travels as `reason`; the verdict set stays closed.
+  const revoked = error => verdict('revoked', error?.bizCode === 'reauthorize_required' ? {reason:'reauthorize_required'} : {});
+  async function agent() {
+    const project = env.FYSO_BIZ_ACCESS_PROJECT || '';
+    try {
+      const mcp = await open();
+      await mcp.initialize();
+      if (!project) return verdict('connected');
+      const result = await mcp.call('proyectos_framework', {proyecto_id:project});
+      // Legacy project binding: Biz lists only the projects where the person still has a level.
+      return verdict(list(result.proyectos).some(p => p?.proyecto_id === project) ? 'connected' : 'no_access');
+    } catch (error) {
+      if (error.message === 'access_denied') return revoked(error);
+      if (error.message === 'remote_error' && error.bizCode === 'acceso_denegado') return verdict('no_access');
+      return unreachable(error);
+    }
+  }
+  async function managed(store) {
+    try {
+      const report = await require('./project-access.cjs').projectAccess({env, transport}).fetchReport(await store.profileAccessToken());
+      if (report.reauthorizeRequired) return verdict('revoked', {reason:'reauthorize_required'});
+      return verdict(report.frozen ? 'no_access' : 'connected');
+    } catch (error) {
+      if (error.message === 'not_connected') return verdict('not_connected');
+      if (error.message === 'access_denied' || [401, 403].includes(error.status)) return revoked(error);
+      return unreachable(error);
+    }
+  }
+  const store = auth.store({env, transport});
+  const ask = statusOf(env).connected ? agent() : store.profileStatus().connected ? managed(store) : verdict('not_connected');
+  let timer;
+  const late = new Promise(resolve => { timer = setTimeout(() => resolve(unreachable(Error('connection_failed'))), deadline); timer.unref?.(); });
+  try { return await Promise.race([ask, late]); } finally { clearTimeout(timer); }
+}
+Object.assign(module.exports, {access});
 if (require.main === module) (async()=>{
   const command = commandOf(process.argv);
   if (command === 'status') { console.log(JSON.stringify(statusOf())); return; }

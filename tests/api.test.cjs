@@ -127,3 +127,96 @@ test('mailbox requests carry the agent name from OpenMausBot and the project nam
   assert.equal(mailboxRequest('activate', 'b1', {name:'MausBot'}, env), null);
   assert.equal(mailboxRequest('reset', 'b1', null, env), null);
 });
+
+// GET /access: the environment's own connection, asked live each time (the desktop app reads it).
+function accessBiz(answer) {
+  const seen = [];
+  const transport = async (url, options) => {
+    const request = JSON.parse(options.body), {method, params} = request;
+    if (method === 'notifications/initialized') return new Response(null, {status:202});
+    seen.push(method === 'tools/call' ? [params.name, params.arguments] : method);
+    const reply = answer(method, params);
+    if (reply instanceof Response) return reply;
+    return new Response(JSON.stringify({jsonrpc:'2.0', id:request.id, ...reply}), {headers:{'content-type':'application/json'}});
+  };
+  return {transport, seen};
+}
+const organization = {FYSO_BIZ_ACCESS_ORGANIZATION:'acme'};
+const initialized = {result:{protocolVersion:'2025-03-26'}};
+const noDepartments = {error:{code:-32000, message:'acceso_denegado: la credencial no tiene departamentos vigentes.'}};
+
+test('access by department: connected while Biz serves the agent, no_access once it refuses a person without departments', async () => {
+  let answer = initialized;
+  const {transport, seen} = accessBiz(() => answer);
+  const handler = api({env:env({BOT_FYSO_BIZ_TOKEN:'TEST_ONLY', ...organization}), transport});
+  const first = await call(handler, 'GET', '/access');
+  assert.deepEqual([first.body.access, Number.isNaN(Date.parse(first.body.checkedAt))], ['connected', false]);
+  answer = noDepartments;
+  assert.deepEqual((await call(handler, 'GET', '/access')).body.access, 'no_access');
+  assert.equal(seen.filter(s => s === 'initialize').length, 2, 'asked again, not from a cached session');
+  assert.ok(!JSON.stringify(first.body).includes('TEST_ONLY'));
+});
+
+test('access with the legacy project binding: connected while Biz lists the project, no_access once it does not', async () => {
+  let projects = [{proyecto_id:'p1', nombre:'Demo'}];
+  const {transport, seen} = accessBiz(method => method === 'initialize' ? initialized : {result:text({organizacion:'acme', proyectos:projects})});
+  const handler = api({env:env({BOT_FYSO_BIZ_TOKEN:'TEST_ONLY', ...organization, FYSO_BIZ_ACCESS_PROJECT:'p1'}), transport});
+  assert.equal((await call(handler, 'GET', '/access')).body.access, 'connected');
+  assert.deepEqual(seen.at(-1), ['proyectos_framework', {proyecto_id:'p1'}]);
+  projects = [];
+  assert.equal((await call(handler, 'GET', '/access')).body.access, 'no_access');
+});
+
+test('access: a refused credential is revoked, with Biz\'s reason when it asks to authorize again', async () => {
+  const refused = accessBiz(() => new Response('{"error":"invalid_token"}', {status:401}));
+  assert.deepEqual((await call(api({env:env({BOT_FYSO_BIZ_TOKEN:'TEST_ONLY', ...organization}), transport:refused.transport}), 'GET', '/access')).body.access, 'revoked');
+  const expired = accessBiz(() => new Response('{"error":"reauthorize_required"}', {status:401}));
+  const body = (await call(api({env:env({BOT_FYSO_BIZ_TOKEN:'TEST_ONLY', ...organization}), transport:expired.transport}), 'GET', '/access')).body;
+  assert.deepEqual([body.access, body.reason], ['revoked', 'reauthorize_required']);
+});
+
+test('access: outages, timeouts and anything unrecognised are unreachable, never lost access', async () => {
+  const cases = [
+    async () => { throw Error('ECONNREFUSED'); },
+    async () => new Response('down', {status:503}),
+    accessBiz(() => ({error:{code:-32601, message:'Method not found'}})).transport,
+    accessBiz(method => method === 'initialize' ? initialized : {result:{isError:true, content:[{type:'text', text:'boom'}]}}).transport,
+  ];
+  for (const transport of cases) {
+    const result = await call(api({env:env({BOT_FYSO_BIZ_TOKEN:'TEST_ONLY', ...organization, FYSO_BIZ_ACCESS_PROJECT:'p1'}), transport}), 'GET', '/access');
+    assert.equal(result.body.access, 'unreachable'); assert.equal(typeof result.body.error, 'string');
+  }
+  const {access} = require('../extensions/biz/biz.cjs');
+  const hung = await access(env({BOT_FYSO_BIZ_TOKEN:'TEST_ONLY', ...organization}), {deadline:20, open:async () => ({initialize:() => new Promise(() => {})})});
+  assert.deepEqual([hung.access, hung.error], ['unreachable', 'connection_failed']);
+});
+
+test('access without an agent connection reads the managed-access grant\'s report, uncached', async () => {
+  const e = env(organization);
+  fs.mkdirSync(path.join(e.FYSO_DATA, 'ext/biz'), {recursive:true});
+  fs.writeFileSync(path.join(e.FYSO_DATA, 'ext/biz/profile-oauth.json'), JSON.stringify({origin:'https://example.invalid', clientId:'c1',
+    accessToken:'TEST_ONLY', refreshToken:'TEST_REFRESH', expiresAt:Date.now() + 3_600_000}));
+  let report = {status:200, body:{capabilities:['app:panel'], admin:true, departments:[]}};
+  const asked = [];
+  const transport = async url => {
+    asked.push(new URL(url).pathname);
+    return new Response(JSON.stringify(report.body), {status:report.status, headers:{'content-type':'application/json'}});
+  };
+  const handler = api({env:e, transport});
+  const verdict = async () => (await call(handler, 'GET', '/access')).body;
+  assert.equal((await verdict()).access, 'connected');
+  report = {status:200, body:{capabilities:[], admin:false, departments:[], frozen:true}};
+  assert.equal((await verdict()).access, 'no_access');
+  report = {status:200, body:{capabilities:[], reauthorize_required:true}};
+  assert.deepEqual([(await verdict()).access, (await verdict()).reason], ['revoked', 'reauthorize_required']);
+  report = {status:503, body:{error:'policy_unavailable'}};
+  assert.equal((await verdict()).access, 'unreachable');
+  assert.ok(asked.every(p => p === '/oauth/framework-access'));
+  assert.equal(asked.length, 5, 'every call asks Biz');
+});
+
+test('access: without a connection Biz is not contacted', async () => {
+  const none = accessBiz(() => { throw Error('never called'); });
+  assert.equal((await call(api({env:env(organization), transport:none.transport}), 'GET', '/access')).body.access, 'not_connected');
+  assert.equal(none.seen.length, 0);
+});

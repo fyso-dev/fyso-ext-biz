@@ -75,6 +75,11 @@ function api({env = process.env, transport = fetch, now = Date.now} = {}) {
     'GET /mail/addresses': () => require('./email.cjs').remote('addresses', undefined, env),
     // When the people sync is configured, the outcome of its last run (people-sync.cjs) as well.
     'GET /status': () => ({...biz.statusOf(env), ...require('./people-sync.cjs').status(env)}),
+    // Asked live on every call, never from the cached session, so a revocation shows at once.
+    'GET /access': () => biz.access(env, {transport, open: async () => {
+      const credential = await biz.token(env);
+      return biz.client(env.FYSO_BIZ_URL || '', credential.token, transport, {oauth:credential.oauth});
+    }}),
     'GET /teams': () => biz.overview(env, () => open()).catch(error => {
       if (RETRY.has(error.message)) { reset(); return biz.overview(env, () => open()); }
       throw error;

@@ -22,6 +22,25 @@ With Biz-managed access (`biz_access_organization` set; `biz_access_project` is 
 
 Creation of a request, authorization, execution, delivery verification and acceptance remain separate Biz decisions. No panel refresh mutates business records. Native bot mutations need an explicit human instruction and Biz authorization.
 
+## The environment's access, for local callers
+
+`GET /access` on the panel API socket (`/tmp/fyso-ext-biz-<FYSO_HTTP_PORT>.sock`, D79, owner-only) answers whether this environment's own connection still reaches Fyso Business. The desktop app reads it for running environments; through the panel gateway the managed-access policy refuses it like any undeclared route. Each call is live and bounded at 15 seconds: it renews the token when due and never uses a cached MCP session or access report. The answer is `{access, checkedAt}`, plus `error` (a code from `ERRORS`) when `unreachable` and `reason: "reauthorize_required"` when Biz asked to authorize again.
+
+Which connection answers:
+
+- **The agent's connection** (`.data/ext/biz/oauth.json`, scope `mcp`, or `BOT_FYSO_BIZ_TOKEN`) through MCP `initialize`. Biz refuses every MCP request of a person who is not admin and has no departments (`acceso_denegado`). With the legacy project binding (`biz_access_project`), `proyectos_framework` must also list the project.
+- **Without it, the managed-access grant** (`profile-oauth.json`, scope `framework_access`, kept by the Setup tab's connect) through the access report of `/oauth/framework-access`.
+
+| `access` | When |
+|---|---|
+| `connected` | Biz serves the agent (MCP `initialize` succeeds; with a legacy project, Biz lists it), or the access report is neither `frozen` nor `reauthorize_required` |
+| `no_access` | Biz refuses with `acceso_denegado` (not admin, no departments), no longer lists the legacy project, or reports `frozen`. An admin must restore it |
+| `revoked` | Biz refuses the grant or its renewal (401/403, `invalid_grant`), or the report asks to authorize again (`reason`). The connection was revoked, expired, or the person was deactivated through Biz, which revokes their grants |
+| `unreachable` | anything else: network errors, timeouts, 5xx and 429, unknown tools or answers. Never read as lost access |
+| `not_connected` | no connection is stored; Biz is not contacted |
+
+This is the person who brought or connected the environment, not whoever is signed in to the panel: a panel session is sealed under that person's browser cookie and cannot be checked without it.
+
 ## People of the Biz project
 
 `people-sync.cjs` mirrors the people Biz assigns to a project into the human-requests people directory. The project is the `biz_people_project` answer (`FYSO_BIZ_PEOPLE_PROJECT`), or `FYSO_BIZ_ACCESS_PROJECT` when that is empty (the answer defaults to `biz_access_project`, so managed installs need nothing new). Only the extension's own Biz connection is used: no framework access API, and the panel login, `panel-access.caddy`, `authorize.caddy`, `mcp-authorize` and the Workflows and feedback pages stay tied to `biz_access_project` alone. Flow, in this order, so that any failed read changes nothing:
