@@ -248,3 +248,24 @@ test('private listener rejects a socket bind error', async t => {
   t.mock.method(process, 'umask', () => 0o022);
   await assert.rejects(listenPrivate(() => {}, path.join(directory, 'api.sock')), error);
 });
+
+for (const signal of ['SIGTERM', 'SIGINT']) {
+  test(`the panel API socket is removed when the process stops (${signal})`, async t => {
+    const {spawn} = require('node:child_process');
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'biz-gw-'));
+    t.after(() => fs.rmSync(dir, {recursive: true, force: true}));
+    const socket = path.join(dir, 'api.sock');
+    const gateway = path.join(__dirname, '..', 'extensions', 'biz', 'gateway.cjs');
+    const child = spawn(process.execPath, ['-e',
+      `require(${JSON.stringify(gateway)}).listenPrivate((q, r) => r.end(), ${JSON.stringify(socket)}).then(() => console.log('ready'))`]);
+    await new Promise((resolve, reject) => {
+      child.stdout.on('data', chunk => { if (String(chunk).includes('ready')) resolve(); });
+      child.once('exit', code => reject(Error(`exited early: ${code}`)));
+    });
+    assert.ok(fs.existsSync(socket));
+    const exited = new Promise(resolve => child.once('exit', resolve));
+    child.kill(signal);
+    await exited;
+    assert.equal(fs.existsSync(socket), false, 'a stopped environment must not leave its socket behind');
+  });
+}

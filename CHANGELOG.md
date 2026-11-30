@@ -29,6 +29,7 @@ Versions are the Git tags of this repository. Earlier releases are described in 
 - Feature: preview before publishing. **Publish this project's setup** now opens the framework's `dist:publish --dry-run --json` (new route `POST /profile/setup/publish-preview`): versions, files, bots, extensions, MCP servers, secret names, recipients and checks, with **Confirm publication** / **Cancel**; no changes or a failed check offers no confirmation, a stale base offers **Update and merge**. `publish` now needs the preview's `version` and `digest` and answers 409 `preview_stale` when the project changed since (the panel shows the new preview). A framework without `--dry-run` answers `framework_update_required`.
 - Fix: after a publish the Setup tab said "Setup v2 applied" and no notice was added. The version printed by `dist:publish` (or `dist:status`) is recorded as `version` and `selfPublished`, a `published` notice is added, and a publisher reads "Setup vN published by this project". The automatic republish does the same.
 - Fix: a failed publish only said `Command failed: mise run -q dist:key`. Commands now capture stderr; notices and the panel include its last 300 characters (secrets redacted), and `dist:key` is retried once.
+- Fix: stopping an environment removes the panel API socket (`/tmp/fyso-ext-biz-<port>.sock`). A leftover socket made the desktop installer treat that port block as in use.
 
 ## v0.7.1
 
