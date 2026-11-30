@@ -185,7 +185,22 @@ async function markManaged({root, equipoIds, git, unflag = true}) {
   return changed ? sync.saveState(root, state, 'biz: record the departments Biz manages', git) : null;
 }
 
-module.exports = {OWNER, ERRORS, configured, deliver, managedBots, panelActions};
+/**
+ * One more attempt when Biz could not be reached. A delivery makes three requests per team, so a
+ * single dropped connection would otherwise fail the whole hook (and an install). Delivering
+ * again is safe: a team already applied is skipped. A refusal or any coded answer is not retried.
+ */
+async function retryUnreachable(run, {wait = 2000, sleep = ms => new Promise(r => setTimeout(r, ms))} = {}) {
+  try { return await run(); }
+  catch (error) {
+    if (error.message !== 'connection_failed') throw error;
+    console.error('Fyso Biz: managed teams: Fyso Biz did not answer; trying once more');
+    await sleep(wait);
+    return run();
+  }
+}
+
+module.exports = {OWNER, ERRORS, configured, deliver, managedBots, panelActions, retryUnreachable};
 
 if (require.main === module) (async () => {
   if (!configured()) return;
@@ -201,7 +216,8 @@ if (require.main === module) (async () => {
   // The guard reads the access report with the profile grant (scope framework_access), not the agent grant above.
   let profile;
   try { profile = await require('./auth.cjs').store().profileAccessToken(); } catch { /* not connected: the guard blocks destructive steps */ }
-  const result = await deliver({mcp, root: process.cwd(), access: require('./project-access.cjs').projectAccess(), credential: profile});
+  const result = await retryUnreachable(() =>
+    deliver({mcp, root: process.cwd(), access: require('./project-access.cjs').projectAccess(), credential: profile}));
   if (result.skipped) console.error(`Fyso Biz: managed teams skipped: ${result.skipped === 'frozen' ? 'access revoked' : 'reconnect Fyso Biz (reauthorize_required)'}`);
   else if (result.unreadable) console.error('Fyso Biz: managed teams: the access report could not be read; nothing was removed');
   for (const team of (result.teams || []).filter(t => t.skipped === 'no_package')) {

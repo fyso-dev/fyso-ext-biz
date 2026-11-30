@@ -445,7 +445,22 @@ test('the teams hook distinguishes Biz export errors from network failures and t
     const result = runHook(root, {NODE_OPTIONS: `--require "${preload}"`, BOT_FYSO_BIZ_TOKEN: token,
       FYSO_BIZ_ACCESS_PROJECT: PROJECT, EXPORT_FAILURE: failure});
     assert.equal(result.status, 1, result.stderr);
-    assert.equal(result.stderr.trim(), `Fyso Biz: managed teams failed: ${diagnostic}`, failure);
+    // An unreachable Biz is tried once more before the hook fails; a coded answer is not.
+    const retried = diagnostic === 'connection_failed' ? 'Fyso Biz: managed teams: Fyso Biz did not answer; trying once more\n' : '';
+    assert.equal(result.stderr.trim(), `${retried}Fyso Biz: managed teams failed: ${diagnostic}`, failure);
     assert.ok(!result.stdout.includes(token));
   }
+});
+
+test('an unreachable Biz gets one more attempt; a refusal or a second failure is not retried', async () => {
+  const sleep = async () => {};
+  let calls = 0;
+  assert.equal(await managed.retryUnreachable(async () => { if (++calls === 1) throw Error('connection_failed'); return 'ok'; }, {sleep}), 'ok');
+  assert.equal(calls, 2);
+  calls = 0;
+  await assert.rejects(managed.retryUnreachable(async () => { calls++; throw Error('connection_failed'); }, {sleep}), /connection_failed/);
+  assert.equal(calls, 2);
+  calls = 0;
+  await assert.rejects(managed.retryUnreachable(async () => { calls++; throw Error('access_denied'); }, {sleep}), /access_denied/);
+  assert.equal(calls, 1);
 });
