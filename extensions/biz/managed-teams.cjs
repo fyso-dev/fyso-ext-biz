@@ -129,7 +129,15 @@ async function deliver({mcp, root, env = process.env, tpl, helper, actions, git,
   }
   const teamFile = () => fs.readFileSync(path.join(root, 'project/bots/team.yaml'), 'utf8');
   for (const team of todo) {
-    const pulled = await sync.pull({mcp, root, tpl, equipoId: team.equipoId, overwrite: true, git, yaml});
+    let pulled;
+    try { pulled = await sync.pull({mcp, root, tpl, equipoId: team.equipoId, overwrite: true, git, yaml}); }
+    catch (error) {
+      // Biz has no package for this team yet (nothing was published for it): there is nothing
+      // to deliver, and it must not stop the organization's other teams or the connection.
+      if (error.message !== 'no_package') throw error;
+      results.push({equipoId: team.equipoId, skipped: 'no_package'});
+      continue;
+    }
     add(pulled.department, (pulled.bots || []).map(b => b.name));
     const params = {TEAM_B64: pulled.teamB64, TEAM_BASE_B64: pulled.teamBaseB64};
     await helper.record({root, owner: OWNER, teamYaml: Buffer.from(pulled.teamB64, 'base64').toString('utf8'), departments: [...departments], bots: [...bots]});
@@ -143,7 +151,8 @@ async function deliver({mcp, root, env = process.env, tpl, helper, actions, git,
     results.push({equipoId: team.equipoId, department: pulled.department, version: pulled.version, applied: true});
   }
   if (!todo.length && destructive) await helper.record({root, owner: OWNER, teamYaml: teamFile(), departments: [...departments], bots: [...bots]});
-  await markManaged({root, equipoIds: teams.map(t => t.equipoId), git, unflag: destructive});
+  const skippedIds = new Set(results.filter(r => r.skipped).map(r => r.equipoId));
+  await markManaged({root, equipoIds: teams.map(t => t.equipoId).filter(id => !skippedIds.has(id)), git, unflag: destructive});
   return {managed: true, project, departments: assigned, teams: results, ...(destructive ? {} : {unreadable: true})};
 }
 
@@ -195,6 +204,9 @@ if (require.main === module) (async () => {
   const result = await deliver({mcp, root: process.cwd(), access: require('./project-access.cjs').projectAccess(), credential: profile});
   if (result.skipped) console.error(`Fyso Biz: managed teams skipped: ${result.skipped === 'frozen' ? 'access revoked' : 'reconnect Fyso Biz (reauthorize_required)'}`);
   else if (result.unreadable) console.error('Fyso Biz: managed teams: the access report could not be read; nothing was removed');
+  for (const team of (result.teams || []).filter(t => t.skipped === 'no_package')) {
+    console.error(`Fyso Biz: managed teams: team ${team.equipoId} has no package in Fyso Biz yet; skipped`);
+  }
   console.log(JSON.stringify(result));
 })().catch(error => {
   const {stderrTail} = require('./managed-setup.cjs');

@@ -88,6 +88,7 @@ function biz({organizacion = ORG, proyectos, departamentos, teams, tools = ['pro
       if (name === 'listar_equipos') return {equipos: Object.entries(teams).map(([id, t]) => ({id, nombre: t.nombre, version: t.version}))};
       if (name === 'exportar_equipo') {
         const t = teams[args.equipo_id];
+        if (t.noPackage) return {equipo: {id: args.equipo_id, nombre: t.nombre, version: t.version}};
         return {equipo: {id: args.equipo_id, nombre: t.nombre, version: t.version},
           paquete: {formato: 'omb-team/1', departamento: t.nombre, firma: `${t.nombre}-v${t.version}`, team: t.team ?? `bots:\n${t.bots.map(b => `  - name: ${b}\n`).join('')}`, skills: []}};
       }
@@ -126,6 +127,20 @@ test('two teams: each is pulled, recorded as managed and applied in turn', async
   // The panel's status reads them as synchronized and managed.
   const rows = (await sync.status({mcp: s.mcp, root: s.root, tpl: templates(s.root)})).departments;
   assert.deepEqual(rows.map(r => [r.department, r.state, r.managed]).sort(), [['Soporte', 'synced', true], ['Ventas', 'synced', true]]);
+});
+
+test('a team Biz has no package for is skipped: the others are delivered and the hook succeeds', async () => {
+  const teams = {...twoTeams(), e1: {nombre: 'Ventas', version: 2, bots: [], noPackage: true}};
+  const s = setup({teams});
+  const result = await s.run();
+  assert.equal(result.managed, true);
+  assert.deepEqual(result.teams.map(t => [t.equipoId, t.skipped ?? t.applied]), [['e1', 'no_package'], ['e2', true]]);
+  assert.equal(teamFile(s.root), 'Soporte:Soporte-v5\n');
+  assert.deepEqual(Object.keys(sync.readState(s.root).departments), ['Soporte']);
+  assert.equal(s.git('status', '--porcelain').trim(), '');
+  // The next run asks again (a package may have been published since) and still succeeds.
+  const again = await s.run();
+  assert.deepEqual(again.teams.map(t => [t.equipoId, t.skipped ?? t.applied]), [['e2', false], ['e1', 'no_package']]);
 });
 
 test('running the hook again changes nothing; a new Biz version is delivered on the next run', async () => {

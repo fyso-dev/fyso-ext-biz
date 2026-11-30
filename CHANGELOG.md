@@ -4,6 +4,7 @@ Versions are the Git tags of this repository. Earlier releases are described in 
 
 ## Unreleased
 
+- Fix: a team Fyso Biz has no package for no longer fails the managed-teams hook (`no_package`), which stopped the extension from installing in an organization with such a team. The team is skipped with a notice, the other teams are delivered, and the next run asks again.
 - Fix: Teams and Departments disable workflow actions when the required grants are missing and explain read-only access. A failed permissions lookup asks the user to reload, and a failed workflow start has its own translated message. Teams workflow grants resolve legacy wildcards through the gateway matcher.
 - Fix: setup locks record their owning process and recover immediately after it exits. Scheduled sync skips a held lock successfully. Atomic writes clean up their own abandoned temporary files older than a day.
 - Known limitation: in legacy project mode, the framework panel still matches exact capabilities. Wildcard grants for workflows outside the three Teams workflows may require explicit grants for the panel to expose them.
