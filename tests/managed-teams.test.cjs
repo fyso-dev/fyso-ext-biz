@@ -89,7 +89,7 @@ function biz({organizacion = ORG, proyectos, departamentos, teams, tools = ['pro
       if (name === 'exportar_equipo') {
         const t = teams[args.equipo_id];
         return {equipo: {id: args.equipo_id, nombre: t.nombre, version: t.version},
-          paquete: {formato: 'omb-team/1', departamento: t.nombre, firma: `${t.nombre}-v${t.version}`, team: `bots:\n${t.bots.map(b => `  - name: ${b}\n`).join('')}`, skills: []}};
+          paquete: {formato: 'omb-team/1', departamento: t.nombre, firma: `${t.nombre}-v${t.version}`, team: t.team ?? `bots:\n${t.bots.map(b => `  - name: ${b}\n`).join('')}`, skills: []}};
       }
       throw Error(`unexpected ${name}`);
     }};
@@ -144,6 +144,73 @@ test('running the hook again changes nothing; a new Biz version is delivered on 
   assert.deepEqual(next.teams.map(t => [t.equipoId, t.applied]), [['e1', false], ['e2', true]]);
   assert.equal(teamFile(s.root), 'Ventas:Ventas-v2\nSoporte:Soporte-v6\n');
   assert.deepEqual(s.h.calls.at(-1).bots, ['Vendedor', 'Agente', 'Triage']);
+});
+
+// The template module over real team YAML, with OpenMausBot's read-back: the applied team
+// file holds each department's team as `name:<base64>`, and an export names a room's first
+// member as its responder when the file named none, as OpenMausBot 0.1.141 does.
+function runtimeTemplates(root) {
+  const yaml = require('../extensions/biz/team.cjs').yamlModule();
+  const {createHash} = require('node:crypto');
+  const digest = pkg => createHash('sha256').update(JSON.stringify(yaml.parse(pkg.team))).digest('hex');
+  const applied = name => {
+    const line = lines(teamFile(root)).find(l => l.split(':')[0] === name);
+    return line && Buffer.from(line.split(':')[1], 'base64').toString('utf8');
+  };
+  return {
+    departments: () => lines(teamFile(root)).map(l => l.split(':')[0]),
+    exportDepartment: async name => {
+      const text = applied(name);
+      if (!text) throw Error('unknown');
+      const team = yaml.parse(text);
+      for (const room of team.rooms || []) if (room.responder === undefined && room.members?.length) room.responder = room.members[0];
+      const pkg = {formato: 'omb-team/1', departamento: name, team: yaml.stringify(team), skills: []};
+      return {package: pkg, digest: digest(pkg)};
+    },
+    validate: () => {},
+    digest,
+    importPackage: async pkg => {
+      const current = teamFile(root);
+      const kept = lines(current).filter(l => l.split(':')[0] !== pkg.departamento);
+      return {proposedTeamYaml: [...kept, `${pkg.departamento}:${Buffer.from(pkg.team).toString('base64')}`].join('\n') + '\n', currentTeamYaml: current, commit: 'files'};
+    },
+  };
+}
+
+test('a team applied without a room responder stays applied: the next run changes nothing, a real edit still shows', async () => {
+  const team = 'bots:\n  - name: Agente\n  - name: Triage\nrooms:\n  - name: Soporte\n    members: [Agente, Triage]\n';
+  const s = setup({teams: {e2: {nombre: 'Soporte', version: 5, bots: ['Agente', 'Triage'], team}}});
+  const first = await s.run({tpl: runtimeTemplates(s.root)});
+  assert.deepEqual(first.teams.map(t => t.applied), [true]);
+  assert.equal(sync.readState(s.root).departments.Soporte.pending, undefined, 'the applied team must not stay pending');
+  const head = s.head(), exports = s.mcp.calls.filter(c => c[0] === 'exportar_equipo').length, applies = s.ui.calls.length;
+  const again = await s.run({tpl: runtimeTemplates(s.root)});
+  assert.deepEqual(again.teams.map(t => t.applied), [false], 'a second run must not apply the team again');
+  assert.equal(s.mcp.calls.filter(c => c[0] === 'exportar_equipo').length, exports);
+  assert.equal(s.ui.calls.length, applies);
+  assert.equal(s.head(), head);
+  const status = async () => (await sync.status({mcp: s.mcp, root: s.root, tpl: runtimeTemplates(s.root)})).departments.map(r => r.state);
+  assert.deepEqual(await status(), ['synced']);
+  // A person makes the second member answer the room: that is a local change.
+  const edited = team.replace('members: [Agente, Triage]', 'members: [Agente, Triage]\n    responder: Triage');
+  fs.writeFileSync(path.join(s.root, 'project/bots/team.yaml'), `Soporte:${Buffer.from(edited).toString('base64')}\n`);
+  assert.deepEqual(await status(), ['propose']);
+});
+
+test('a team recorded pending by an earlier release settles on the next run', async () => {
+  const team = 'bots:\n  - name: Agente\nrooms:\n  - name: Soporte\n    members: [Agente]\n';
+  const s = setup({teams: {e2: {nombre: 'Soporte', version: 5, bots: ['Agente'], team}}});
+  // The team is applied, but the record holds the digest of the package as Biz sent it.
+  const tpl = runtimeTemplates(s.root);
+  fs.writeFileSync(path.join(s.root, 'project/bots/team.yaml'), `Soporte:${Buffer.from(team).toString('base64')}\n`);
+  fs.writeFileSync(path.join(s.root, sync.STATE), JSON.stringify({departments: {Soporte: {equipoId: 'e2', version: 5,
+    digest: tpl.digest({team}), pending: true, bots: ['Agente'], managed: true}}}, null, 2) + '\n');
+  s.git('add', '.'); s.git('commit', '-qm', 'earlier release');
+  assert.deepEqual((await s.run({tpl})).teams.map(t => t.applied), [true]);
+  assert.equal(sync.readState(s.root).departments.Soporte.pending, undefined);
+  const head = s.head();
+  assert.deepEqual((await s.run({tpl})).teams.map(t => t.applied), [false]);
+  assert.equal(s.head(), head);
 });
 
 test('a failed apply is retried by the next run (the Mac app reruns the hook once)', async () => {

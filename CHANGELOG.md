@@ -56,6 +56,7 @@ Versions are the Git tags of this repository. Earlier releases are described in 
 - New panel tab **Your departments**: the person's departments with role, and their framework-freedom level.
 - With a policy present, MCP server management also requires `framework:mcp_servers:catalog`.
 - Template slot file names now depend on `biz_access_organization`.
+- Fix: a pulled Biz team whose rooms name no responder no longer stays "waiting for apply" after it is applied. OpenMausBot gives such a room its first member as responder, so the pull now records the package as it reads back once applied. With managed access, the next connection hook no longer pulls and applies the team again. A record already stuck is pulled and settled once by the next hook run.
 
 ## v0.5.2
 
