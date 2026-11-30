@@ -94,7 +94,9 @@ function store({env = process.env, transport = fetch, now = Date.now} = {}) {
         headers: {'Content-Type': 'application/x-www-form-urlencoded'}, body: new URLSearchParams(params).toString()});
     } catch { throw Error('connection_failed'); }
     const body = response.ok ? await json(response) : null;
-    if (!body?.access_token || String(body.token_type).toLowerCase() !== 'bearer') throw Error(response.status >= 400 && response.status < 500 ? 'access_denied' : 'remote_unavailable');
+    // A refused grant (invalid_grant, an unknown client) is final; 429 and 5xx are worth retrying.
+    const refused = response.status >= 400 && response.status < 500 && response.status !== 429;
+    if (!body?.access_token || String(body.token_type).toLowerCase() !== 'bearer') throw Error(refused ? 'access_denied' : 'remote_unavailable');
     return body;
   }
   const save = (body, clientId, previous = {}, file = tokensFile) => writePrivate(file, {
@@ -102,6 +104,7 @@ function store({env = process.env, transport = fetch, now = Date.now} = {}) {
     refreshToken: body.refresh_token || previous.refreshToken || null,
     expiresAt: now() + Math.max(60, Number(body.expires_in) || 3600) * 1000,
     connectedAt: previous.connectedAt || new Date(now()).toISOString(),
+    ...(previous.ref && {ref: previous.ref}),
   });
 
   async function exchange(pending, code, scope) {
@@ -115,14 +118,36 @@ function store({env = process.env, transport = fetch, now = Date.now} = {}) {
     save(await exchange(pending, code, AGENT_SCOPE), pending.clientId);
   }
 
-  async function finishProfile(pending, code) {
-    const body = await exchange(pending, code, PROFILE_SCOPE);
+  function profileGrant(body, clientId, previousRefreshToken = null) {
     const seconds = Number(body.expires_in);
     if (!Number.isFinite(seconds) || seconds <= 0) throw Error('invalid_profile_token');
     const grant = {accessToken: body.access_token, expiresAt: now() + seconds * 1000};
-    // What only an explicit connect keeps (saveProfile); invisible to everything that just reads the token.
-    Object.defineProperties(grant, {refreshToken: {value: body.refresh_token || null}, clientId: {value: pending.clientId}});
+    // What only the panel session and an explicit connect keep (saveProfile); invisible to everything that just reads the token.
+    Object.defineProperties(grant, {refreshToken: {value: body.refresh_token || previousRefreshToken}, clientId: {value: clientId},
+      lifetime: {value: seconds * 1000}});
     return grant;
+  }
+
+  async function finishProfile(pending, code) {
+    return profileGrant(await exchange(pending, code, PROFILE_SCOPE), pending.clientId);
+  }
+
+  /** Spend a panel session's rotating refresh token once; the caller stores the new one before using it. */
+  async function refreshProfile({clientId, refreshToken}) {
+    const body = await grant(await metadata(), {grant_type: 'refresh_token', refresh_token: refreshToken, client_id: clientId});
+    return profileGrant(body, clientId, refreshToken);
+  }
+
+  /** RFC 7009, best effort: ends the grant in Biz where it offers a revocation endpoint. */
+  async function revokeProfile({clientId, refreshToken}) {
+    try {
+      const meta = await metadata();
+      if (!meta.revocation_endpoint || new URL(meta.revocation_endpoint).origin !== bizOrigin()) return false;
+      const response = await transport(meta.revocation_endpoint, {method: 'POST', redirect: 'error', signal: AbortSignal.timeout(5000),
+        headers: {'Content-Type': 'application/x-www-form-urlencoded'},
+        body: new URLSearchParams({token: refreshToken, token_type_hint: 'refresh_token', client_id: clientId}).toString()});
+      return response.ok;
+    } catch { return false; }
   }
 
   /**
@@ -132,7 +157,21 @@ function store({env = process.env, transport = fetch, now = Date.now} = {}) {
   function saveProfile(grant) {
     if (!grant?.accessToken || !grant.refreshToken) throw Error('not_renewable');
     writePrivate(profileFile, {origin: bizOrigin(), clientId: grant.clientId, accessToken: grant.accessToken,
-      refreshToken: grant.refreshToken, expiresAt: grant.expiresAt, connectedAt: new Date(now()).toISOString()});
+      refreshToken: grant.refreshToken, expiresAt: grant.expiresAt, connectedAt: new Date(now()).toISOString(),
+      ...(typeof grant.ref === 'string' && grant.ref && {ref: grant.ref})});
+  }
+
+  /**
+   * Biz keeps only the current and the previous refresh token of a grant, so a grant has one owner. Once a panel
+   * session hands its grant to the explicit connect (`ref`, the session's index), the saved grant is the owner and the
+   * session renews through it; null when the saved grant is not that session's.
+   */
+  const profileRef = () => readJson(profileFile)?.ref ?? null;
+  async function sharedProfile(ref) {
+    if (!ref || profileRef() !== ref) return null;
+    const accessToken = await profileAccessToken();
+    const saved = readJson(profileFile);
+    return saved?.ref === ref && saved.accessToken === accessToken ? {accessToken, expiresAt: saved.expiresAt} : null;
   }
 
   // One refresh at a time: Biz rotates refresh tokens.
@@ -185,8 +224,8 @@ function store({env = process.env, transport = fetch, now = Date.now} = {}) {
   const profileLogout = () => fs.rmSync(profileFile, {force: true});
 
   return {begin: redirectUri => begin(redirectUri), finish, accessToken, status, logout, metadata,
-    beginProfile: redirectUri => begin(redirectUri, PROFILE_SCOPE), finishProfile,
-    saveProfile, profileAccessToken, profileStatus, profileLogout};
+    beginProfile: redirectUri => begin(redirectUri, PROFILE_SCOPE), finishProfile, refreshProfile, revokeProfile,
+    saveProfile, profileAccessToken, profileStatus, profileLogout, profileRef, sharedProfile};
 }
 
 module.exports = {origin, addresses, store, dataDir};

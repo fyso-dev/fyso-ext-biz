@@ -63,7 +63,7 @@ After installation and once services are available, its connection hook creates 
 
 With a framework that supports department templates (D82), the **Teams** tab lists this project's departments (OpenMausBot teams) with their sync state. **Fyso Business is the source of truth**: its teams flow down one way. A department with no Biz team yet is published once (*Publish to Biz*, `publicar_equipo`), which creates the team. After that a local change is never written back: *Send proposal* sends it as a change proposal (`proponer_cambio_equipo`, Biz ADR 0127) and a person accepts or rejects it on Biz. An accepted proposal is a new Biz version that comes down through the normal pull; a rejected one is shown with its reason. The panel reads the decision again every minute while a proposal waits, and on every *Check*.
 
-A department travels as the framework's native package (`omb-team/1`: shared instructions, bots with soul, model, approval and skills, and group chats). `project/biz-teams.json` records, per department and keyed by the Biz team's name, the Biz team id, its version, the package digest at the last publish or pull, its bots and the last proposal; every change to it is committed. The Biz team id is the department's one identity, and a department downloaded before packages (its `source.json`) is recorded under its Biz team id the first time the sync list is read (`biz: link department …`).
+A department travels as the framework's native package (`omb-team/1`: shared instructions, bots with soul, model, approval and skills, and group chats). `project/biz-teams.json` records, per department and keyed by the Biz team's name, the Biz team id, its version, the package digest at the last publish or pull (for a pull, as the package reads back once applied: OpenMausBot gives a room without a responder its first member), its bots and the last proposal; every change to it is committed. The Biz team id is the department's one identity, and a department downloaded before packages (its `source.json`) is recorded under its Biz team id the first time the sync list is read (`biz: link department …`).
 
 | Local change | New version in Biz | Synchronize |
 |---|---|---|
@@ -147,6 +147,10 @@ With managed project access, grant `action:biz:read-mailboxes` to view addresses
 The project gateway polls Biz over HTTPS every 30 seconds. Mail received while the project is offline stays pending on Biz. Delivery includes the SMTP sender, subject and decoded message body. Incoming attachments are saved in the project runtime data and delivered as local paths with their original names. The gateway acknowledges the message after OpenMausBot returns a receipt for the selected bot and thread. Retrying the same delivery uses the same native send ID.
 
 To send a text email from an active bot mailbox, pass a JSON object containing `bot`, `to`, `subject` and `text` on stdin to `framework/scripts/run-ext.sh biz -- node extensions/biz/email.cjs`. Biz chooses the From address from the authenticated project's mailbox. If the send is unconfirmed, verify delivery before retrying.
+
+### Signing in to the panel with managed access
+
+Each person signs in to the panel with their Fyso Business account. The session survives stopping and starting the environment and renews on its own until Fyso Biz asks to sign in again (8 hours today), at most 30 days. Sessions are stored encrypted in `.data/ext/biz/profile/` and can be opened only with the person's own browser cookie. See [the panel session](docs/integration.md#the-persons-panel-session).
 
 ### Running managed workflows from the panel
 

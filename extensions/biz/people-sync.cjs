@@ -194,7 +194,9 @@ async function run({env = process.env, mcp, directory, now = () => new Date().to
     }
     outcome = {ok: true, ...(await sync({mcp, directory: directory || wiki(env), env}))};
   } catch (error) {
-    outcome = {ok: false, error: ERRORS.includes(error.message) ? error.message : 'connection_failed'};
+    // A refusal from Biz is not a lost connection: keep the client's code and Biz's own code.
+    const code = ERRORS.includes(error.message) ? error.message : require('./biz.cjs').failureOf(error).code;
+    outcome = {ok: false, error: code, ...(error.bizCode && {detail: error.bizCode})};
   } finally { release(); }
   outcome = {managed: true, at: now(), ...outcome};
   const previous = read(env);
@@ -222,5 +224,5 @@ module.exports = {PREFIX, TOOL, ORGANIZATION_TOOL, ERRORS, project, configured, 
 
 if (require.main === module) run().then(result => {
   console.log(JSON.stringify(result));
-  if (result.managed && !result.ok) { console.error(`Fyso Biz: people sync failed: ${result.error}`); process.exitCode = 1; }
+  if (result.managed && !result.ok) { console.error(`Fyso Biz: people sync failed: ${result.error}${result.detail ? ` (${result.detail})` : ''}`); process.exitCode = 1; }
 }, error => { console.error(`Fyso Biz: people sync failed: ${ERRORS.includes(error.message) ? error.message : 'internal_error'}`); process.exitCode = 1; });

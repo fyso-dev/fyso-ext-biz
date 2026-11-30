@@ -21,6 +21,11 @@ const processAllowlist = {
     "const childProcess = require('node:child_process');",
     "test.mock.method(childProcess, 'execFile', (...args) => exec(...args))",
   ],
+  'gateway.test.cjs': [
+    // A local Node process holds the panel socket so the test can stop it with a signal.
+    "const {spawn} = require('node:child_process');",
+    "spawn(process.execPath, ['-e',",
+  ],
   'machine-paths.test.cjs': [
     // Read the repository file list, including new source files.
     gitImport,

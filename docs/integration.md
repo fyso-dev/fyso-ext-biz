@@ -22,6 +22,25 @@ With Biz-managed access (`biz_access_organization` set; `biz_access_project` is 
 
 Creation of a request, authorization, execution, delivery verification and acceptance remain separate Biz decisions. No panel refresh mutates business records. Native bot mutations need an explicit human instruction and Biz authorization.
 
+## The environment's access, for local callers
+
+`GET /access` on the panel API socket (`/tmp/fyso-ext-biz-<FYSO_HTTP_PORT>.sock`, D79, owner-only) answers whether this environment's own connection still reaches Fyso Business. The desktop app reads it for running environments; through the panel gateway the managed-access policy refuses it like any undeclared route. Each call is live and bounded at 15 seconds: it renews the token when due and never uses a cached MCP session or access report. The answer is `{access, checkedAt}`, plus `error` (a code from `ERRORS`) when `unreachable` and `reason: "reauthorize_required"` when Biz asked to authorize again.
+
+Which connection answers:
+
+- **The agent's connection** (`.data/ext/biz/oauth.json`, scope `mcp`, or `BOT_FYSO_BIZ_TOKEN`) through MCP `initialize`. Biz refuses every MCP request of a person who is not admin and has no departments (`acceso_denegado`). With the legacy project binding (`biz_access_project`), `proyectos_framework` must also list the project.
+- **Without it, the managed-access grant** (`profile-oauth.json`, scope `framework_access`, kept by the Setup tab's connect) through the access report of `/oauth/framework-access`.
+
+| `access` | When |
+|---|---|
+| `connected` | Biz serves the agent (MCP `initialize` succeeds; with a legacy project, Biz lists it), or the access report is neither `frozen` nor `reauthorize_required` |
+| `no_access` | Biz refuses with `acceso_denegado` (not admin, no departments), no longer lists the legacy project, or reports `frozen`. An admin must restore it |
+| `revoked` | Biz refuses the grant or its renewal (401/403, `invalid_grant`), or the report asks to authorize again (`reason`). The connection was revoked, expired, or the person was deactivated through Biz, which revokes their grants |
+| `unreachable` | anything else: network errors, timeouts, 5xx and 429, unknown tools or answers. Never read as lost access |
+| `not_connected` | no connection is stored; Biz is not contacted |
+
+This is the person who brought or connected the environment, not whoever is signed in to the panel: a panel session is sealed under that person's browser cookie and cannot be checked without it.
+
 ## People of the Biz project
 
 `people-sync.cjs` mirrors the people Biz assigns to a project into the human-requests people directory. The project is the `biz_people_project` answer (`FYSO_BIZ_PEOPLE_PROJECT`), or `FYSO_BIZ_ACCESS_PROJECT` when that is empty (the answer defaults to `biz_access_project`, so managed installs need nothing new). Only the extension's own Biz connection is used: no framework access API, and the panel login, `panel-access.caddy`, `authorize.caddy`, `mcp-authorize` and the Workflows and feedback pages stay tied to `biz_access_project` alone. Flow, in this order, so that any failed read changes nothing:
@@ -31,7 +50,7 @@ Creation of a request, authorization, execution, delivery verification and accep
 3. Wiki: all `fyso-people/` pages are listed and read through Dagu's REST API (`http://127.0.0.1:$FYSO_DAGU_PORT/api/v1/wiki…`, the API the panel reaches at `/api/dagu/wiki`) with the project's technical Dagu credential (`FYSO_ADMIN_USER`/`FYSO_ADMIN_PASSWORD`, passed by `run-ext.sh` like every `FYSO_*` variable and used the same way by the framework's `dagu-client.cjs`). Writing through Dagu, not the files under `project/wiki/`, keeps Dagu's own wiki handling in charge.
 4. Writes: a person's page is `fyso-people/<id>` where `<id>` is sha256(`fyso-biz-person:<organization>:<biz id>`), first 16 bytes, version 4 and variant 10xx, formatted as a UUID (unchanged since v0.5.0, so the same organization and Biz id keep their page). Its content is `{"version":1,"name":<name>,"source":"biz","biz_id":<biz id>}` and a newline; names are one line, trimmed, at most 80 characters. Missing pages are created (`POST /wiki`), pages whose content differs are rewritten (`PATCH`), and pages marked `"source":"biz"` whose person Biz no longer lists are deleted. Pages without that mark, or not valid JSON, are never written, even at a synced id (counted as `conflicts`).
 
-One run at a time (`.data/ext/biz/people-sync.lock`, stale after ten minutes). Each run records `{at, ok, count, created, updated, removed, conflicts}` or `{at, ok:false, error}` in `.data/ext/biz/people-sync.json`, keeping the last good count; `GET /status` adds `people_synced`, `people_count` and `people_sync` from it whenever a people project is configured. The connection hook runs the sync whenever a people project is configured, before the managed-access team delivery, and does not fail on it; the `ext-biz-people-sync` workflow and the `biz:people-sync` task (installed when `biz_people_project` or `biz_access_project` is set) run it hourly and on demand; the workflow fails visibly in Dagu and fails visibly in Dagu. Dagu's wiki has no compare-and-swap, so a person edited in the panel at the same moment can lose that edit; the panel shows synced people read-only.
+One run at a time (`.data/ext/biz/people-sync.lock`, stale after ten minutes). Each run records `{at, ok, count, created, updated, removed, conflicts}` or `{at, ok:false, error, detail?}` in `.data/ext/biz/people-sync.json` (`detail` is Biz's own error code, such as `acceso_denegado`, when Biz refused; `connection_failed` means Biz could not be reached), keeping the last good count; `GET /status` adds `people_synced`, `people_count` and `people_sync` from it whenever a people project is configured. The connection hook runs the sync whenever a people project is configured, before the managed-access team delivery, and does not fail on it; the `ext-biz-people-sync` workflow and the `biz:people-sync` task (installed when `biz_people_project` or `biz_access_project` is set) run it hourly and on demand; the workflow fails visibly in Dagu and fails visibly in Dagu. Dagu's wiki has no compare-and-swap, so a person edited in the panel at the same moment can lose that edit; the panel shows synced people read-only.
 
 ## Agent identity and the bot proxy
 
@@ -54,6 +73,18 @@ A downloaded Biz team becomes an OpenMausBot native team in `project/bots/team.y
 The project connection token stays in sops/process environment or `.data/ext/biz/`, never URL parameters, workflow params, browser storage, `.mcp.json` or generated page output. Gateway users share the connected token owner's department scope; separate projects are required for separate credentials. Dagu retains selected business fields under the project's access and retention rules.
 
 The page is trusted installed code on the authenticated project origin, not a separate identity or sandbox. Compiled assets import the shared SDK through native ES modules; source locales/styles remain owned by this repository.
+
+## The person's panel session
+
+With Biz-managed access each person signs in to the panel with Fyso Business (`profile-session.cjs`, OAuth scope `framework_access`, PKCE). The session survives stopping and starting the environment.
+
+- **Storage.** One file per session in `.data/ext/biz/profile/` (600 in a 700 folder), named by sha256 of the session cookie's secret (`profile-store.cjs`). The person's access and refresh tokens, gateway user and Biz subject are sealed with AES-256-GCM under a random per-session key. That key is stored only wrapped under keys derived (HKDF-SHA256) from the cookie's secret and, once issued, from the remote MCP token's digest. Neither secret is written anywhere, so someone who can read the project folder gets ciphertext and expiry times, not tokens. Opening a session needs the person's browser cookie (or remote MCP token) and the framework's web login for the same gateway user.
+- **Lifetimes.** The access token lives as long as Biz's `expires_in` says and is renewed with the rotating refresh token 5 minutes before expiry (at half its life when that is shorter). The session and its cookie last at most 30 days from sign-in. Biz ends it sooner by refusing a renewal, or by asking to authorize again (`reauthorize_required`; the embedded credential lasts 8 hours today, while the grant itself keeps renewing). Without a refresh token the session ends with its access token, after an hour at most.
+- **Rotation and one owner.** One renewal at a time per session; the new refresh token is written (fsync, then rename) before it is used. Biz keeps only a grant's current and previous refresh token, so a grant has one owner. When the session hands its grant to the managed setup (Connect, or signing in again after a paused sync), the saved grant (`profile-oauth.json`) records which session it came from; that session then renews through it under the setup's refresh lock, never hands its own copy over again, and never revokes it.
+- **What ends it.** Sign-out (`/api/session/logout`, `/profile/logout`) deletes the record and revokes a grant only the session holds, at the metadata's `revocation_endpoint` (best effort). A refused renewal (`invalid_grant`, any 4xx but 429) ends it and the panel shows the sign-in page on its next load. Outages (5xx, 429, network errors, timeouts) never end a session and never grant anything: the current access token is kept and the policy answers 503 when Biz cannot answer. Biz asking to authorize again (`reauthorize_required`, as the 200 flag or a 401 with that error) stops renewal: the session lasts until its current access token expires, the Setup tab offers **Authorize again** meanwhile, and then the panel shows the sign-in page. A new sign-in by the same person revokes their earlier grants for this installation in Biz, including another browser's session.
+- **Damaged store.** An unreadable or tampered record signs that person out and is deleted. A store that cannot be written keeps sessions in memory until the environment stops. App hosts (omb., dagu.) receive no cookie, so after a restart they find a person's session only once the panel was opened.
+
+`FYSO_BIZ_PROFILE_REFRESH_AHEAD` (seconds, development only) renews that long before expiry, to exercise rotation against a real Biz without waiting an hour.
 
 ## Feedback receipt recovery
 

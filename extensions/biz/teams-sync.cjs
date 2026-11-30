@@ -375,6 +375,19 @@ function preview(pkg, yaml = require('./team.cjs').yamlModule()) {
 }
 
 /**
+ * The package as the department reads back once applied. OpenMausBot (0.1.141,
+ * normalizeGroupDefaultResponder) gives a room the team file leaves without a responder its
+ * first member, and its export names it; without this, an applied pull never matches.
+ */
+function asApplied(pkg, yaml = require('./team.cjs').yamlModule()) {
+  const team = yaml.parse(pkg.team);
+  const rooms = (Array.isArray(team?.rooms) ? team.rooms : [])
+    .filter(room => room?.responder === undefined && Array.isArray(room?.members) && room.members.length);
+  for (const room of rooms) room.responder = room.members[0];
+  return rooms.length ? {...pkg, team: yaml.stringify(team)} : pkg;
+}
+
+/**
  * Pull a Biz team's package: write its files, commit them, and return the proposed team
  * file for the panel's review (the person applies it). Pulling over local changes needs
  * the person's explicit choice (`overwrite`).
@@ -396,7 +409,7 @@ async function pull({mcp, root, tpl = templates(root), equipoId, overwrite = fal
   }
   const imported = await tpl.importPackage(pkg, {root, source: {kind: 'biz', equipoId, version: Number(exported.equipo?.version)}});
   const name = entry?.[0] ?? pkg.departamento;
-  state.departments[name] = {equipoId: String(equipoId), version: Number(exported.equipo?.version), digest: tpl.digest(pkg), pending: true, bots: botsOf(pkg, yaml),
+  state.departments[name] = {equipoId: String(equipoId), version: Number(exported.equipo?.version), digest: tpl.digest(asApplied(pkg, yaml)), pending: true, bots: botsOf(pkg, yaml),
     ...(record?.managed && {managed: true})};
   const commit = saveState(root, state, `biz: pull department ${name} v${exported.equipo?.version}`, git);
   return {department: name, version: Number(exported.equipo?.version), commit, files: imported.commit,

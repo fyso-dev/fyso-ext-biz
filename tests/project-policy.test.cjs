@@ -50,6 +50,30 @@ test('keeps sign-in routes reachable and denies native hosts and unmapped operat
   assert.equal(await check(handler, '/api/omb/bots'), 403);
 });
 
+test('signs in at the navigation path the framework serves outside /api/, and the API path on an older framework', async () => {
+  // Firefox labels the redirect from / cross-site, and the gateway refuses cross-site /api/* (access API 2 adds the route).
+  const redirect = async (root, host = 'panel.project.test') => {
+    const out = [];
+    const handler = projectPolicy({env: {...env, FYSO_HTTP_PORT: '8080'}, root, profiles: {current: () => null, forUser: () => null}});
+    await handler({headers: {'remote-user': 'ana', 'x-fyso-policy-host': host, 'x-fyso-policy-path': '/', 'x-forwarded-method': 'GET'}},
+      {writeHead: (status, headers) => { out.push(status, headers.Location); return {end() {}}; }});
+    return out;
+  };
+  const root = projectRoot();
+  assert.deepEqual(await redirect(root), [303, '/api/ext/biz/profile/sign-in']);
+  fs.mkdirSync(path.join(root, 'framework/panel'), {recursive: true});
+  fs.writeFileSync(path.join(root, 'framework/panel/access-api.json'), '{"version":1}\n');
+  assert.deepEqual(await redirect(root), [303, '/api/ext/biz/profile/sign-in']);
+  fs.writeFileSync(path.join(root, 'framework/panel/access-api.json'), '{"version":2}\n');
+  assert.deepEqual(await redirect(root), [303, '/extensions/biz/sign-in']);
+  assert.deepEqual(await redirect(root, 'omb.project.test'), [303, 'http://panel.project.test:8080/extensions/biz/sign-in']);
+
+  const handler = projectPolicy({env, root, profiles: {current: () => null}});
+  assert.equal(await check(handler, '/extensions/biz/sign-in'), 204);
+  assert.equal(await check(handler, '/api/ext/biz/profile/sign-in'), 204);
+  assert.equal(await check(handler, '/extensions/biz/sign-in', {method: 'POST'}), 403);
+});
+
 test('the publish preview is a profile-session route: POST only, nothing else is opened', async () => {
   const handler = projectPolicy({env, profiles: {current: () => null}});
   assert.equal(await check(handler, '/api/ext/biz/profile/setup/publish-preview', {method: 'POST'}), 204);

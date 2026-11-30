@@ -5,9 +5,11 @@ const fs = require('node:fs');
 const path = require('node:path');
 const {addresses} = require('./auth.cjs');
 
-const signIn = '/api/ext/biz/profile/sign-in';
+const apiSignIn = '/api/ext/biz/profile/sign-in';
+const navigationSignIn = '/extensions/biz/sign-in';
 const profileRoutes = new Map([
-  [signIn, 'GET'],
+  [apiSignIn, 'GET'],
+  [navigationSignIn, 'GET'],
   ['/api/panel-access', 'GET'],
   ['/api/ext/biz/profile/login', 'POST'],
   ['/extensions/biz/oauth/callback', 'GET'],
@@ -20,6 +22,16 @@ const profileRoutes = new Map([
 ]);
 const shell = /^\/(?:index\.html|assets\/[a-z0-9_./-]+|favicon\.[a-z0-9]+)?$/i;
 const read = new Set(['GET', 'HEAD']);
+
+// Where an unsigned person is sent. Firefox labels the redirect from `/` cross-site and the gateway
+// refuses cross-site /api/*, so a framework with access API 2 serves the page outside /api/.
+function signInOf(root) {
+  try {
+    return JSON.parse(fs.readFileSync(path.join(root, 'framework/panel/access-api.json'), 'utf8')).version >= 2 ? navigationSignIn : apiSignIn;
+  } catch {
+    return apiSignIn;
+  }
+}
 
 const exact = new Map([
   ['GET /api/ext/biz/profile/feedback', 'action:feedback:submit'],
@@ -192,10 +204,10 @@ function projectPolicy({env = process.env, profiles, access = projectAccess({env
     if (login && !(method === 'GET' && (path === '/login' || path === '/callback'))) return reply(403);
     const permission = login ? 'page:extension:biz' : hostCapability(sub);
     if (!permission) return reply(403);
-    const session = profiles.forUser?.(req.headers['remote-user']) ?? null;
+    const session = await profiles.forUser?.(req.headers['remote-user']) ?? null;
     if (!session) {
       if (method === 'GET' && path === '/') {
-        try { return res.writeHead(303, {'Cache-Control': 'no-store', Location: new URL(signIn, addresses(env).page).href}).end(); } catch { /* no public address */ }
+        try { return res.writeHead(303, {'Cache-Control': 'no-store', Location: new URL(signInOf(root), addresses(env).page).href}).end(); } catch { /* no public address */ }
       }
       return reply(403);
     }
@@ -223,8 +235,10 @@ function projectPolicy({env = process.env, profiles, access = projectAccess({env
     if (path.includes('%') || path.includes('\\') || path.includes('//') ||
         path.split('/').some(segment => segment === '.' || segment === '..')) return reply(403);
     if (!panel) return appHost(req, res, {sub, method, path, reply});
-    if (method === 'GET' && path === '/' && !profiles.current(req)) {
-      return res.writeHead(303, {'Cache-Control': 'no-store', Location: signIn}).end();
+    // Opening the session renews its token; a session Biz ended reads as none, so `/` signs in again.
+    const session = await profiles.current(req);
+    if (method === 'GET' && path === '/' && !session) {
+      return res.writeHead(303, {'Cache-Control': 'no-store', Location: signInOf(root)}).end();
     }
     if (method === 'POST' && path === '/api/session/logout') {
       profiles.revoke(req);
@@ -232,7 +246,6 @@ function projectPolicy({env = process.env, profiles, access = projectAccess({env
     }
     if (profileRoutes.get(path) === method) return reply(204);
 
-    const session = profiles.current(req);
     if (!session) return reply(403);
     const entryOnly = read.has(method) && (shell.test(path) || panelMetadata.has(path) || path === '/api/session');
     const permission = capability(method, path);

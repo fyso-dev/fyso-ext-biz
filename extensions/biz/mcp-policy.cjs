@@ -21,7 +21,7 @@ function mcpPolicy({env = process.env, profiles, access = projectAccess({env})})
       }
       const {principal, method, tool} = JSON.parse(Buffer.concat(chunks).toString('utf8'));
       if (principal?.kind !== 'delegated' || principal.extension !== 'biz') return reply(403);
-      const session = profiles.remote(principal.digest);
+      const session = await profiles.remote(principal.digest);
       if (!session) return reply(403);
       if (method === 'authenticate') return reply(204);
 

@@ -57,6 +57,18 @@ test('a panel action failure is coded: its own codes stay, an HTTP error keeps i
   assert.deepEqual(failureOf(Error('connection_failed')),{code:'connection_failed',detail:''});
   assert.deepEqual(failureOf(Error('uncommitted_changes')),{code:'uncommitted_changes',detail:''});
   assert.deepEqual(failureOf(Object.assign(Error('Request failed'),{status:503})),{code:'biz_http_error',detail:' (HTTP 503)'});
+  assert.deepEqual(failureOf(Object.assign(Error('remote_error'),{bizCode:'acceso_denegado'})),{code:'remote_error',detail:' (acceso_denegado)'});
+  assert.deepEqual(failureOf(Object.assign(Error('access_denied'),{status:401,bizCode:'reauthorize_required'})),{code:'access_denied',detail:' (reauthorize_required)'});
   for(const error of [new TypeError('x is not a function'),Error('Command failed: git commit'),Object.assign(Error('weird'),{status:'nope'}),null,undefined])assert.equal(failureOf(error).code,'operation_failed');
   assert.ok(['biz_http_error','operation_failed'].every(code=>require('../extensions/biz/biz.cjs').ERRORS.includes(code)));
+});
+
+test('a JSON-RPC refusal keeps Biz\'s code and never its text', async () => {
+  const transport = async (url, options) => {
+    const {id} = JSON.parse(options.body);
+    return new Response(JSON.stringify({jsonrpc: '2.0', id, error: {code: -32000, message: 'acceso_denegado: SECRET la credencial no tiene departamentos vigentes.'}}), {headers: {'content-type': 'application/json'}});
+  };
+  const error = await client('https://example.invalid', 'TEST_ONLY', transport).initialize().catch(e => e);
+  assert.equal(error.message, 'remote_error');
+  assert.equal(error.bizCode, 'acceso_denegado');
 });

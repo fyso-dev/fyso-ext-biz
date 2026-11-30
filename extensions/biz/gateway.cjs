@@ -56,7 +56,11 @@ function listenPrivate(handler, socket) {
     handler(req, res);
   });
   return new Promise((resolve, reject) => private_.once('error', reject).listen(socket, () => {
-    process.umask(previous); fs.chmodSync(socket, 0o600); resolve(private_);
+    process.umask(previous); fs.chmodSync(socket, 0o600);
+    // `mise run down` stops this process with a signal; a socket left behind makes the
+    // installer read the project's port block as busy.
+    for (const signal of ['SIGTERM', 'SIGINT']) process.once(signal, () => { fs.rmSync(socket, {force: true}); process.exit(0); });
+    resolve(private_);
   }));
 }
 
