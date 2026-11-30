@@ -72,8 +72,8 @@ test('binds the one-time OAuth callback and session to the authenticated browser
   const sessionCookie = connected.headers['Set-Cookie'][1];
   assert.doesNotMatch(sessionCookie, /private-token|Domain=/);
   const session = sessionCookie.split(';')[0];
-  assert.equal(profiles.current(request('/', 'ana', {cookie: session})).subject, 'person-1');
-  assert.equal(profiles.current(request('/', 'luis', {cookie: session})), null);
+  assert.equal((await profiles.current(request('/', 'ana', {cookie: session}))).subject, 'person-1');
+  assert.equal((await profiles.current(request('/', 'luis', {cookie: session}))), null);
   const report = await invoke(profiles, request('/profile/access', 'ana', {cookie: session}));
   assert.deepEqual(JSON.parse(report.body), {
     capabilities: ['app:panel', 'app:mcp'], remoteCredentialPath: '/api/ext/biz/profile/mcp-token',
@@ -88,20 +88,20 @@ test('binds the one-time OAuth callback and session to the authenticated browser
   const minted = await issue();
   const secret = JSON.parse(minted.body).token.split('.')[1];
   const digest = createHash('sha256').update(secret).digest('hex');
-  assert.equal(profiles.remote(digest).subject, 'person-1');
+  assert.equal((await profiles.remote(digest)).subject, 'person-1');
   const replacement = JSON.parse((await issue()).body).token.split('.')[1];
-  assert.equal(profiles.remote(digest), null);
+  assert.equal((await profiles.remote(digest)), null);
   const replacementDigest = createHash('sha256').update(replacement).digest('hex');
-  assert.equal(profiles.remote(replacementDigest).subject, 'person-1');
+  assert.equal((await profiles.remote(replacementDigest)).subject, 'person-1');
   profiles.revoke(request('/', 'luis', {cookie: session}));
-  assert.equal(profiles.remote(replacementDigest).subject, 'person-1');
+  assert.equal((await profiles.remote(replacementDigest)).subject, 'person-1');
   assert.deepEqual(invalidated, ['private-token']); // login
   profiles.revoke(request('/', 'ana', {cookie: session}));
   assert.deepEqual(invalidated, ['private-token', 'private-token']); // logout/revoke
-  assert.equal(profiles.current(request('/', 'ana', {cookie: session})), null);
-  assert.equal(profiles.remote(replacementDigest), null);
+  assert.equal((await profiles.current(request('/', 'ana', {cookie: session}))), null);
+  assert.equal((await profiles.remote(replacementDigest)), null);
   now = 7000;
-  assert.equal(profiles.current(request('/', 'ana', {cookie: session})), null);
+  assert.equal((await profiles.current(request('/', 'ana', {cookie: session}))), null);
 });
 
 for (const url of ['https://other.test/oauth/authorize', 'https://biz.test/other']) {
@@ -307,16 +307,16 @@ test('forUser finds the latest live session of a web user, for hosts that never 
     const done = await invoke(profiles, request(`/profile/callback?state=s${now}&code=c`, user, {cookie: `__Host-fyso_biz_profile_state=${binding}`}));
     assert.equal(done.status, 303);
   };
-  assert.equal(profiles.forUser('ana'), null);
+  assert.equal((await profiles.forUser('ana')), null);
   await login('ana');
-  assert.equal(profiles.forUser('ana').accessToken, 'token-1000');
+  assert.equal((await profiles.forUser('ana')).accessToken, 'token-1000');
   now = 2000;
   await login('ana');
-  assert.equal(profiles.forUser('ana').accessToken, 'token-2000');
-  assert.equal(profiles.forUser('bob'), null);
-  assert.equal(profiles.forUser(''), null);
+  assert.equal((await profiles.forUser('ana')).accessToken, 'token-2000');
+  assert.equal((await profiles.forUser('bob')), null);
+  assert.equal((await profiles.forUser('')), null);
   now = 2000 + 61_000;
-  assert.equal(profiles.forUser('ana'), null);
+  assert.equal((await profiles.forUser('ana')), null);
 });
 
 test('signing in again after a paused sync clears the pause and starts a sync; a normal sign-in does neither', async () => {
@@ -408,7 +408,7 @@ test('OAuth callback rejects missing and expired state before exchanging the cod
   assert.equal((await callback()).status, 400);
   assert.equal(h.biz.count('oauth.token'), 0);
   assert.equal(h.biz.count('identity'), 0);
-  assert.equal(profiles.forUser('ana'), null);
+  assert.equal((await profiles.forUser('ana')), null);
 });
 
 test('profile cookies are host-only on HTTPS and local HTTP', async t => {
@@ -420,7 +420,8 @@ test('profile cookies are host-only on HTTPS and local HTTP', async t => {
       const result = await callback();
       assert.equal(result.status, 303);
       const [clear, session] = result.headers['Set-Cookie'];
-      const flags = ['Path=/', 'HttpOnly', 'SameSite=Lax', 'Max-Age=3600'];
+      // The session renews with its refresh token, so its cookie lasts the session's upper bound (30 days).
+      const flags = ['Path=/', 'HttpOnly', 'SameSite=Lax', 'Max-Age=2592000'];
       if (scheme === 'https') flags.push('Secure');
       const [pair, ...attributes] = session.split('; ');
       const prefix = scheme === 'https' ? '__Host-' : '';
@@ -436,7 +437,7 @@ test('profile cookies are host-only on HTTPS and local HTTP', async t => {
   }
 });
 
-test('forUser skips a newer short-lived session and returns the older live session', async t => {
+test('forUser skips a newer short-lived session and returns the older live session, which renews', async t => {
   const h = harness(t);
   const {begin, profiles} = browserLogin(h);
   const older = await begin();
@@ -444,11 +445,13 @@ test('forUser skips a newer short-lived session and returns the older live sessi
   const newer = await begin();
   h.biz.queue('oauth.token', fakeBiz.ok({access_token: 'short-lived', token_type: 'Bearer', expires_in: 2}));
   assert.equal((await newer()).status, 303);
-  assert.equal(profiles.forUser('ana').accessToken, 'short-lived');
+  assert.equal((await profiles.forUser('ana')).accessToken, 'short-lived');
   h.clock.advance(2_000);
-  assert.equal(profiles.forUser('ana').accessToken, 'access-1');
+  assert.equal((await profiles.forUser('ana')).accessToken, 'access-1');
   h.clock.advance(WINDOWS.SESSION_TTL_MS - 2_000);
-  assert.equal(profiles.forUser('ana'), null);
+  // The older session renews with its refresh token instead of ending with its first access token.
+  const renewed = await profiles.forUser('ana');
+  assert.ok(renewed && renewed.accessToken !== 'access-1');
 });
 
 test('sign-in saves the replacement credential and resumes the paused setup sync', async t => {
@@ -484,5 +487,120 @@ test('OAuth denial and credentials with less than a second of life cannot start 
   const short = await begin();
   h.biz.queue('oauth.token', fakeBiz.ok({access_token: 'short-lived', token_type: 'Bearer', expires_in: 0.5}));
   assert.equal((await short()).status, 403);
-  assert.equal(profiles.forUser('ana'), null);
+  assert.equal((await profiles.forUser('ana')), null);
+});
+
+// The lasting panel session: stored encrypted under .data/ext/biz/profile/, renewed with the rotating refresh token.
+const restart = h => profileSessions({env: h.env, auth: h.store, access: h.access, now: h.clock.now, managedSetup: h.managed});
+const refreshes = h => h.biz.callsTo('oauth.token').filter(call => call.body?.grant_type === 'refresh_token').map(call => call.body.refresh_token);
+const revocations = h => h.biz.callsTo('oauth.token').filter(call => call.body?.token_type_hint === 'refresh_token').map(call => call.body.token);
+async function signedIn(h) {
+  const {begin, profiles} = browserLogin(h);
+  const result = await (await begin())();
+  assert.equal(result.status, 303);
+  return {profiles, cookie: result.headers['Set-Cookie'][1].split(';')[0]};
+}
+const sessionFiles = h => {
+  const fs = require('node:fs');
+  try { return fs.readdirSync(h.project.path('.data/ext/biz/profile')).map(name => fs.readFileSync(h.project.path(`.data/ext/biz/profile/${name}`), 'utf8')); } catch { return []; }
+};
+
+test('a panel session survives a restart, renews ahead of expiry and keeps only ciphertext on disk', async t => {
+  const h = harness(t, {grant: false});
+  const {cookie} = await signedIn(h);
+  assert.equal(sessionFiles(h).length, 1);
+  assert.doesNotMatch(sessionFiles(h)[0], /access-1|refresh-1|ana/);
+
+  let profiles = restart(h);
+  assert.equal((await profiles.current(request('/', 'ana', {cookie}))).accessToken, 'access-1');
+  assert.equal(await profiles.current(request('/', 'luis', {cookie})), null);
+  assert.deepEqual(refreshes(h), []);
+
+  h.clock.advance(3_600_000 - 4 * 60_000);
+  const [one, two] = await Promise.all([profiles.current(request('/', 'ana', {cookie})), profiles.current(request('/', 'ana', {cookie}))]);
+  assert.deepEqual([one.accessToken, two.accessToken], ['access-2', 'access-2']);
+  assert.deepEqual(refreshes(h), ['refresh-1'], 'one renewal for concurrent requests');
+
+  // The rotated token was stored before use: a restart neither renews again nor spends the old one.
+  profiles = restart(h);
+  assert.equal((await profiles.current(request('/', 'ana', {cookie}))).accessToken, 'access-2');
+  assert.deepEqual(refreshes(h), ['refresh-1']);
+  const access = await invoke(profiles, request('/profile/access', 'ana', {cookie}));
+  assert.equal(JSON.parse(access.body).capabilities.includes('app:panel'), true);
+  assert.equal(h.biz.last('report').token, 'access-2');
+});
+
+test('an outage keeps the panel session; Biz refusing the renewal ends it and its stored record', async t => {
+  const h = harness(t, {grant: false});
+  const {profiles, cookie} = await signedIn(h);
+  h.clock.advance(3_600_000 - 60_000);
+  h.biz.queue('oauth.token', fakeBiz.http(503));
+  assert.equal((await profiles.current(request('/', 'ana', {cookie}))).accessToken, 'access-1');
+  h.biz.queue('oauth.token', fakeBiz.http(429));
+  assert.equal((await profiles.current(request('/', 'ana', {cookie}))).accessToken, 'access-1');
+  h.biz.refreshRefused = true;
+  assert.equal(await profiles.current(request('/', 'ana', {cookie})), null);
+  assert.deepEqual(sessionFiles(h), []);
+  assert.equal(await restart(h).current(request('/', 'ana', {cookie})), null);
+});
+
+test('Biz asking to authorize again with a 401 reads like its 200 flag: the session stays and the panel offers the sign-in', async t => {
+  const h = harness(t, {grant: false});
+  const {profiles, cookie} = await signedIn(h);
+  h.biz.queue('report', fakeBiz.http(401, {error: 'reauthorize_required'}));
+  const access = await invoke(profiles, request('/profile/access', 'ana', {cookie}));
+  assert.equal(access.status, 200);
+  assert.deepEqual([JSON.parse(access.body).reauthorizeRequired, JSON.parse(access.body).capabilities], [true, []]);
+  assert.ok(await profiles.current(request('/', 'ana', {cookie})));
+});
+
+test('a grant handed to the managed setup has one owner: the session renews through it and never revokes it', async t => {
+  const h = harness(t, {grant: false});
+  const {profiles, cookie} = await signedIn(h);
+  assert.equal((await invoke(profiles, request('/profile/setup/preview', 'ana', {method: 'POST', cookie}))).status, 200);
+  assert.equal(h.project.readProfileGrant().refreshToken, 'refresh-1');
+
+  // Four minutes before expiry the session would renew on its own; the saved grant is the owner now, and it renews
+  // within its own minute. Its refresh token is spent once, by the owner.
+  h.clock.advance(3_600_000 - 4 * 60_000);
+  assert.equal((await profiles.current(request('/', 'ana', {cookie}))).accessToken, 'access-1');
+  h.clock.advance(3 * 60_000 + 30_000);
+  assert.equal((await profiles.current(request('/', 'ana', {cookie}))).accessToken, 'access-2');
+  assert.deepEqual(refreshes(h), ['refresh-1']);
+  assert.equal(h.project.readProfileGrant().refreshToken, 'refresh-2');
+
+  // A second preview does not hand over the session's stale copy, and a restart still renews through the owner.
+  assert.equal((await invoke(profiles, request('/profile/setup/preview', 'ana', {method: 'POST', cookie}))).status, 200);
+  assert.equal(h.project.readProfileGrant().refreshToken, 'refresh-2');
+  assert.equal((await restart(h).current(request('/', 'ana', {cookie}))).accessToken, 'access-2');
+
+  assert.equal((await invoke(profiles, request('/profile/logout', 'ana', {method: 'POST', cookie}))).status, 204);
+  assert.deepEqual(revocations(h), []);
+  assert.equal(h.store.profileStatus().connected, true);
+});
+
+test('signing out revokes a grant only the session holds', async t => {
+  const h = harness(t, {grant: false});
+  const {profiles, cookie} = await signedIn(h);
+  assert.equal((await invoke(profiles, request('/profile/logout', 'ana', {method: 'POST', cookie}))).status, 204);
+  await new Promise(resolve => setImmediate(resolve));
+  assert.deepEqual(revocations(h), ['refresh-1']);
+  assert.equal(await restart(h).current(request('/', 'ana', {cookie})), null);
+});
+
+test('a tampered session record signs that person out; the remote MCP token survives a restart', async t => {
+  const fs = require('node:fs'), path = require('node:path');
+  const h = harness(t, {grant: false});
+  const {profiles, cookie} = await signedIn(h);
+  const issued = await invoke(profiles, request('/profile/mcp-token', 'ana', {method: 'POST', cookie}));
+  assert.equal(issued.status, 200);
+  const digest = createHash('sha256').update(JSON.parse(issued.body).token.slice('fyso-ext-biz.'.length)).digest('hex');
+  assert.equal((await restart(h).remote(digest)).accessToken, 'access-1');
+
+  const dir = h.project.path('.data/ext/biz/profile');
+  const [name] = fs.readdirSync(dir);
+  const record = JSON.parse(fs.readFileSync(path.join(dir, name), 'utf8'));
+  fs.writeFileSync(path.join(dir, name), JSON.stringify({...record, data: record.data.slice(0, -4) + 'AAAA'}));
+  assert.equal(await restart(h).current(request('/', 'ana', {cookie})), null);
+  assert.deepEqual(fs.readdirSync(dir), []);
 });

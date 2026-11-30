@@ -67,7 +67,11 @@ function projectAccess({env = process.env, transport = fetch, now = Date.now, ro
       redirect: 'error',
       signal: AbortSignal.timeout(timeout),
     });
-    if (!response.ok) throw Object.assign(Error('biz_access_unavailable'), {status: response.status});
+    if (!response.ok) {
+      let code = null;
+      try { code = (await response.json())?.error; } catch { /* the status is enough */ }
+      throw Object.assign(Error('biz_access_unavailable'), {status: response.status, ...(typeof code === 'string' && {bizCode: code})});
+    }
     return response.status === 204 ? null : response.json();
   }
 
@@ -157,7 +161,12 @@ function projectAccess({env = process.env, transport = fetch, now = Date.now, ro
     },
 
     async fetchReport(profileToken) {
-      const report = await get(query(), profileToken, {timeout: ACCESS_TIMEOUT});
+      let report;
+      try { report = await get(query(), profileToken, {timeout: ACCESS_TIMEOUT}); } catch (error) {
+        // A Biz that answers an expired grant with 401 `reauthorize_required` means what its 200 flag means.
+        if (error.status !== 401 || error.bizCode !== 'reauthorize_required') throw error;
+        report = {capabilities: [], reauthorize_required: true};
+      }
       if (!Array.isArray(report?.capabilities) ||
           report.capabilities.some(value => typeof value !== 'string')) throw Error('invalid_biz_access_decision');
       // `reauthorize_required`: an old grant whose identity Biz cannot recover. It is not "no

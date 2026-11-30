@@ -104,6 +104,7 @@ function store({env = process.env, transport = fetch, now = Date.now} = {}) {
     refreshToken: body.refresh_token || previous.refreshToken || null,
     expiresAt: now() + Math.max(60, Number(body.expires_in) || 3600) * 1000,
     connectedAt: previous.connectedAt || new Date(now()).toISOString(),
+    ...(previous.ref && {ref: previous.ref}),
   });
 
   async function exchange(pending, code, scope) {
@@ -156,7 +157,21 @@ function store({env = process.env, transport = fetch, now = Date.now} = {}) {
   function saveProfile(grant) {
     if (!grant?.accessToken || !grant.refreshToken) throw Error('not_renewable');
     writePrivate(profileFile, {origin: bizOrigin(), clientId: grant.clientId, accessToken: grant.accessToken,
-      refreshToken: grant.refreshToken, expiresAt: grant.expiresAt, connectedAt: new Date(now()).toISOString()});
+      refreshToken: grant.refreshToken, expiresAt: grant.expiresAt, connectedAt: new Date(now()).toISOString(),
+      ...(typeof grant.ref === 'string' && grant.ref && {ref: grant.ref})});
+  }
+
+  /**
+   * Biz keeps only the current and the previous refresh token of a grant, so a grant has one owner. Once a panel
+   * session hands its grant to the explicit connect (`ref`, the session's index), the saved grant is the owner and the
+   * session renews through it; null when the saved grant is not that session's.
+   */
+  const profileRef = () => readJson(profileFile)?.ref ?? null;
+  async function sharedProfile(ref) {
+    if (!ref || profileRef() !== ref) return null;
+    const accessToken = await profileAccessToken();
+    const saved = readJson(profileFile);
+    return saved?.ref === ref && saved.accessToken === accessToken ? {accessToken, expiresAt: saved.expiresAt} : null;
   }
 
   // One refresh at a time: Biz rotates refresh tokens.
@@ -210,7 +225,7 @@ function store({env = process.env, transport = fetch, now = Date.now} = {}) {
 
   return {begin: redirectUri => begin(redirectUri), finish, accessToken, status, logout, metadata,
     beginProfile: redirectUri => begin(redirectUri, PROFILE_SCOPE), finishProfile, refreshProfile, revokeProfile,
-    saveProfile, profileAccessToken, profileStatus, profileLogout};
+    saveProfile, profileAccessToken, profileStatus, profileLogout, profileRef, sharedProfile};
 }
 
 module.exports = {origin, addresses, store, dataDir};

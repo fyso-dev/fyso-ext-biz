@@ -1,12 +1,19 @@
 const {feedback} = require('./feedback.cjs');
+const path = require('node:path');
 const {createHash, randomBytes} = require('node:crypto');
-const {addresses, origin, store} = require('./auth.cjs');
+const {addresses, dataDir, origin, store} = require('./auth.cjs');
+const {profileStore} = require('./profile-store.cjs');
 const {projectAccess, reportOf} = require('./project-access.cjs');
 const {isFrozen} = require('./managed-setup.cjs');
 const {allows, concrete} = require('./department-capabilities.cjs');
 
 const LOGIN_TTL = 10 * 60 * 1000;
+// A session Biz gave no refresh token lasts as long as its access token, at most this.
 const SESSION_TTL = 60 * 60 * 1000;
+// Upper bound of a panel session, and of its cookie. Biz ends it sooner by refusing a renewal.
+const SESSION_MAX = 30 * 24 * 60 * 60 * 1000;
+// Renew the access token this long before it expires, or at half its life if that is shorter.
+const REFRESH_AHEAD = 5 * 60 * 1000;
 const AUTHORIZATION_PATH = '/oauth/authorize';
 const random = () => randomBytes(32).toString('base64url');
 
@@ -40,11 +47,13 @@ const SETUP_OPS = new Map([['status', 'GET'], ['preview', 'POST'], ['publish-pre
 const SETUP_STATUS = {setup_not_installed: 409, stale_base: 409, merge_conflict: 409, no_access: 403, not_connected: 409, reauthorize_required: 409, frozen: 403, access_required: 403, admin_required: 403, preview_changed: 409, preview_stale: 409, preview_required: 400, framework_update_required: 409, publish_failed: 502, unexpected_response: 502,
   busy: 409, not_renewable: 409, dist_failed: 502, key_unavailable: 502};
 
-function profileSessions({env = process.env, auth = store({env}), access = projectAccess({env}), now = Date.now, managedSetup} = {}) {
+function profileSessions({env = process.env, auth = store({env}), access = projectAccess({env}), now = Date.now, managedSetup,
+  sessionStore = profileStore({dir: env.FYSO_DATA ? path.join(dataDir(env), 'profile') : null, now}),
+  log = message => console.error(message)} = {}) {
   const submitFeedback = feedback({env, access});
   const pending = new Map();
-  const sessions = new Map();
-  const remoteTokens = new Map();
+  const sessions = new Map(); // cookie index -> unlocked session
+  const remoteTokens = new Map(); // remote token digest -> cookie index
   const secure = env.FYSO_WEB_SCHEME === 'https';
   const bindingCookie = secure ? '__Host-fyso_biz_profile_state' : 'fyso_biz_profile_state';
   const sessionCookie = secure ? '__Host-fyso_biz_profile' : 'fyso_biz_profile';
@@ -52,19 +61,92 @@ function profileSessions({env = process.env, auth = store({env}), access = proje
     `${name}=${value}; Path=/; HttpOnly; SameSite=Lax; Max-Age=${Math.floor(ms / 1000)}${secure ? '; Secure' : ''}`;
   const respond = (res, status, headers = {}) => res.writeHead(status, {'Cache-Control': 'no-store', ...headers}).end();
   const enabled = Boolean(env.FYSO_BIZ_ACCESS_ORGANIZATION);
+  // Development only: renew this many seconds before expiry, to exercise rotation without waiting.
+  const ahead = Number(env.FYSO_BIZ_PROFILE_REFRESH_AHEAD) * 1000;
 
-  function current(req) {
-    const id = cookieValue(req, sessionCookie);
-    const session = sessions.get(id);
-    return session && session.expiresAt > now() && session.user === req.headers['remote-user'] ? session : null;
+  // Persist before the new refresh token is used. A store that cannot be written keeps the
+  // session in memory only: it lasts until the environment stops.
+  function persist(session) {
+    try { sessionStore.write(session); } catch (error) { log(`Fyso Biz: panel session not saved (${error.code || 'error'})`); }
+  }
+
+  function end(session) {
+    if (session.ended) return;
+    session.ended = true;
+    sessions.delete(session.index);
+    for (const [digest, index] of remoteTokens) if (index === session.index) remoteTokens.delete(digest);
+    sessionStore.remove(session.index);
+    access.invalidate?.(session.accessToken);
+  }
+
+  // The grant the managed setup keeps (auth.sharedProfile) is renewed there, never revoked from here.
+  const handedOver = session => auth.profileRef?.() === session.index;
+
+  function live(session) {
+    if (!session || session.ended) return null;
+    if (session.endsAt <= now()) { end(session); return null; }
+    return session;
+  }
+
+  /** The session this browser's cookie opens, without asking Biz. */
+  function fromCookie(req) {
+    const secret = cookieValue(req, sessionCookie);
+    const index = sessionStore.cookieIndex(secret);
+    if (!index) return null;
+    let session = sessions.get(index);
+    if (!session) {
+      session = sessionStore.fromCookie(secret);
+      if (session) sessions.set(index, session);
+    }
+    return live(session);
+  }
+
+  // Single flight: concurrent calls share one renewal, so a rotating refresh token is spent once.
+  async function renew(session) {
+    let token;
+    try {
+      const shared = await auth.sharedProfile?.(session.index);
+      if (shared) token = {accessToken: shared.accessToken, expiresAt: shared.expiresAt, refreshToken: session.refreshToken, lifetime: session.accessLifetime};
+      // Without a refresh token (Biz sent none) the session ends with its access token (`endsAt`).
+      else if (session.refreshToken) token = await auth.refreshProfile({clientId: session.clientId, refreshToken: session.refreshToken});
+      else return;
+    } catch (error) {
+      // Biz refused the renewal: this person must sign in again. Anything else is an outage.
+      if (error.message === 'access_denied') end(session);
+      return;
+    }
+    if (session.ended) return;
+    access.invalidate?.(session.accessToken);
+    Object.assign(session, {accessToken: token.accessToken, refreshToken: token.refreshToken || session.refreshToken,
+      accessExpiresAt: token.expiresAt, accessLifetime: token.lifetime || session.accessLifetime});
+    persist(session);
+  }
+
+  /**
+   * A live session with an access token renewed ahead of expiry, or null once Biz refused the renewal.
+   * Outages never end it: the current token is kept and the Biz calls behind it fail as before.
+   */
+  async function fresh(session) {
+    if (!live(session)) return null;
+    const margin = ahead > 0 ? ahead : Math.min(REFRESH_AHEAD, (session.accessLifetime || 0) / 2);
+    if (session.accessExpiresAt - now() > margin) return session;
+    session.renewing ??= renew(session).finally(() => { session.renewing = null; });
+    await session.renewing;
+    return live(session);
+  }
+
+  /** The signed-in person of this browser and gateway user, with a usable access token, or null. */
+  async function current(req) {
+    const session = fromCookie(req);
+    return session && session.user === req.headers['remote-user'] ? fresh(session) : null;
   }
 
   function revoke(req) {
-    const session = current(req);
-    if (session) {
-      sessions.delete(cookieValue(req, sessionCookie));
-      access.invalidate?.(session.accessToken);
-      if (session.remoteDigest) remoteTokens.delete(session.remoteDigest);
+    const session = fromCookie(req);
+    if (session && session.user === req.headers['remote-user']) {
+      const shared = handedOver(session);
+      end(session);
+      if (session.refreshToken && !shared) auth.revokeProfile?.({clientId: session.clientId, refreshToken: session.refreshToken}).catch(() => {});
     }
     const binding = cookieValue(req, bindingCookie);
     if (binding) {
@@ -88,19 +170,25 @@ function profileSessions({env = process.env, auth = store({env}), access = proje
     if (url.searchParams.has('error')) { respond(res, 403); return; }
     const token = await auth.finishProfile(entry.request, url.searchParams.get('code'));
     const identity = await access.identity(token.accessToken);
-    const ttl = Math.min(SESSION_TTL, token.expiresAt - now());
-    if (ttl < 1000) { respond(res, 403); return; }
+    if (token.expiresAt - now() < 1000) { respond(res, 403); return; }
+    // Without a refresh token the session cannot outlive its access token.
+    const endsAt = token.refreshToken ? now() + SESSION_MAX : Math.min(now() + SESSION_TTL, token.expiresAt);
 
     revoke(req);
-    const id = random();
+    const secret = random();
     access.invalidate?.(token.accessToken);
-    sessions.set(id, {...identity, user, accessToken: token.accessToken, grant: token, expiresAt: now() + ttl});
+    const session = sessionStore.create(secret, {user, subject: identity.subject, clientId: token.clientId,
+      accessToken: token.accessToken, refreshToken: token.refreshToken || '', accessExpiresAt: token.expiresAt,
+      accessLifetime: token.lifetime, endsAt});
+    sessions.set(session.index, session);
+    if (token.refreshToken) persist(session);
     // A sync paused because the credential expired resumes with the new one: the pause is cleared before the
     // redirect lands, the sync itself runs right after the response (the panel only needs the state to refresh).
+    // The kept grant is this session's from now on (`ref`): the session renews through it.
     let resume = false;
-    try { resume = setupOf().reauthorized?.(token) === true; } catch { /* the sign-in itself succeeded */ }
+    try { resume = setupOf().reauthorized?.(Object.defineProperty(token, 'ref', {value: session.index})) === true; } catch { /* the sign-in itself succeeded */ }
     respond(res, 303, {Location: '/#/extensions/biz/overview', 'Set-Cookie': [
-      cookie(bindingCookie, '', 0), cookie(sessionCookie, id, ttl),
+      cookie(bindingCookie, '', 0), cookie(sessionCookie, secret, endsAt - now()),
     ]});
     if (resume) setImmediate(async () => {
       try { await setupOf().sync(); } catch { /* sync records its own failures */ }
@@ -109,25 +197,24 @@ function profileSessions({env = process.env, auth = store({env}), access = proje
   }
 
   async function issueRemoteToken(req, res) {
-    const session = current(req);
+    const session = await current(req);
     if (!secure || !session || !await access.can(session.accessToken, 'app:mcp')) {
       respond(res, 403);
       return;
     }
-    const id = cookieValue(req, sessionCookie);
     const secret = random();
     const digest = createHash('sha256').update(secret).digest('hex');
-    if (session.remoteDigest) remoteTokens.delete(session.remoteDigest);
-    session.remoteDigest = digest;
-    remoteTokens.set(digest, {id, expiresAt: session.expiresAt});
+    for (const [known, index] of remoteTokens) if (index === session.index) remoteTokens.delete(known);
+    sessionStore.attachRemote(session, digest);
+    remoteTokens.set(digest, session.index);
+    if (session.refreshToken || handedOver(session)) persist(session);
     res.writeHead(200, {'Cache-Control': 'no-store', 'Content-Type': 'application/json'});
-    res.end(JSON.stringify({token: `fyso-ext-biz.${secret}`, expiresAt: session.expiresAt}));
+    res.end(JSON.stringify({token: `fyso-ext-biz.${secret}`, expiresAt: session.endsAt}));
   }
 
   function expireSessions() {
-    for (const entries of [pending, sessions, remoteTokens]) {
-      for (const [id, item] of entries) if (item.expiresAt <= now()) entries.delete(id);
-    }
+    for (const [state, entry] of pending) if (entry.expiresAt <= now()) pending.delete(state);
+    for (const session of sessions.values()) live(session);
   }
 
   /**
@@ -135,7 +222,7 @@ function profileSessions({env = process.env, auth = store({env}), access = proje
    * its profile grant for the distribution commands and the sync; cancel and disconnect remove it.
    */
   async function setupRoute(req, res, op) {
-    const session = current(req);
+    const session = await current(req);
     const json = (status, body) => {
       res.writeHead(status, {'Cache-Control': 'no-store', 'Content-Type': 'application/json'});
       res.end(JSON.stringify(body));
@@ -149,9 +236,10 @@ function profileSessions({env = process.env, auth = store({env}), access = proje
         return json(200, {...managedSetup.status(), bizVersion: report?.setup?.version ?? null, admin: report?.admin === true, offered: report?.setup ?? null, remoteFrozen: report?.frozen === true, noAccess: report?.frozen === true && !managedSetup.status().version});
       }
       if (op === 'preview' || op === 'publish-preview') {
-        // The worker keeps the grant under the setup lock, before the distribution commands read it.
-        const {accessToken, refreshToken, clientId, expiresAt} = session.grant;
-        const grant = {accessToken, refreshToken, clientId, expiresAt};
+        // The worker keeps the grant under the setup lock, before the distribution commands read it. A grant it
+        // already keeps for this session is renewed there: handing over the session's copy again would replace it.
+        const {accessToken, refreshToken, clientId, accessExpiresAt: expiresAt, index: ref} = session;
+        const grant = handedOver(session) ? undefined : {accessToken, refreshToken, clientId, expiresAt, ref};
         return json(200, await (op === 'preview' ? managedSetup.preview({grant}) : managedSetup.publishPreview({grant})));
       }
       if (op === 'confirm') {
@@ -204,7 +292,7 @@ function profileSessions({env = process.env, auth = store({env}), access = proje
 
     try {
       if (url.pathname === '/profile/feedback') {
-        await submitFeedback(req, res, url, current(req));
+        await submitFeedback(req, res, url, await current(req));
         return true;
       }
       switch (req.method + ' ' + url.pathname) {
@@ -243,7 +331,7 @@ function profileSessions({env = process.env, auth = store({env}), access = proje
         await issueRemoteToken(req, res);
         break;
       case 'GET /profile/access': {
-        const session = current(req);
+        const session = await current(req);
         const report = session ? await reportOf(access, session.accessToken)
           : {capabilities: [], admin: false, departments: [], policy: null, reauthorizeRequired: false};
         // Keep the framework's exact-match response and resolve Teams' known workflow IDs
@@ -266,7 +354,7 @@ function profileSessions({env = process.env, auth = store({env}), access = proje
       }
       case 'GET /profile/status':
         res.writeHead(200, {'Cache-Control': 'no-store', 'Content-Type': 'application/json'});
-        res.end(JSON.stringify({connected: Boolean(current(req))}));
+        res.end(JSON.stringify({connected: Boolean(await current(req))}));
         break;
       default:
         respond(res, 405);
@@ -277,22 +365,31 @@ function profileSessions({env = process.env, auth = store({env}), access = proje
     return true;
   }
 
-  function remote(digest) {
-    const token = remoteTokens.get(digest);
-    const session = token && sessions.get(token.id);
-    return session && session.expiresAt > now() ? session : null;
+  /** The session a remote MCP token (its digest) belongs to, with a usable access token, or null. */
+  async function remote(digest) {
+    const index = remoteTokens.get(digest);
+    let session = index && sessions.get(index);
+    if (!session) {
+      session = sessionStore.fromRemote(digest);
+      if (!session) return null;
+      session = sessions.get(session.index) || session;
+      sessions.set(session.index, session);
+      remoteTokens.set(digest, session.index);
+    }
+    return fresh(session);
   }
 
   /**
    * The most recent live profile session of a web user, for requests that cannot carry the profile
    * cookie (it is host-only on the panel, so other app hosts never receive it). The gateway's
    * `Remote-User` is the credential; the session was bound to that user when it was created.
+   * Only sessions opened since this process started are known: a stored one needs its cookie first.
    */
-  function forUser(user) {
+  async function forUser(user) {
     if (typeof user !== 'string' || !user) return null;
     let found = null;
-    for (const session of sessions.values()) if (session.user === user && session.expiresAt > now()) found = session;
-    return found;
+    for (const session of sessions.values()) if (session.user === user && live(session)) found = session;
+    return found && fresh(found);
   }
 
   return {handle, current, forUser, remote, revoke};

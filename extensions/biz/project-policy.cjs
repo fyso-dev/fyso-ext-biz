@@ -192,7 +192,7 @@ function projectPolicy({env = process.env, profiles, access = projectAccess({env
     if (login && !(method === 'GET' && (path === '/login' || path === '/callback'))) return reply(403);
     const permission = login ? 'page:extension:biz' : hostCapability(sub);
     if (!permission) return reply(403);
-    const session = profiles.forUser?.(req.headers['remote-user']) ?? null;
+    const session = await profiles.forUser?.(req.headers['remote-user']) ?? null;
     if (!session) {
       if (method === 'GET' && path === '/') {
         try { return res.writeHead(303, {'Cache-Control': 'no-store', Location: new URL(signIn, addresses(env).page).href}).end(); } catch { /* no public address */ }
@@ -223,7 +223,9 @@ function projectPolicy({env = process.env, profiles, access = projectAccess({env
     if (path.includes('%') || path.includes('\\') || path.includes('//') ||
         path.split('/').some(segment => segment === '.' || segment === '..')) return reply(403);
     if (!panel) return appHost(req, res, {sub, method, path, reply});
-    if (method === 'GET' && path === '/' && !profiles.current(req)) {
+    // Opening the session renews its token; a session Biz ended reads as none, so `/` signs in again.
+    const session = await profiles.current(req);
+    if (method === 'GET' && path === '/' && !session) {
       return res.writeHead(303, {'Cache-Control': 'no-store', Location: signIn}).end();
     }
     if (method === 'POST' && path === '/api/session/logout') {
@@ -232,7 +234,6 @@ function projectPolicy({env = process.env, profiles, access = projectAccess({env
     }
     if (profileRoutes.get(path) === method) return reply(204);
 
-    const session = profiles.current(req);
     if (!session) return reply(403);
     const entryOnly = read.has(method) && (shell.test(path) || panelMetadata.has(path) || path === '/api/session');
     const permission = capability(method, path);
