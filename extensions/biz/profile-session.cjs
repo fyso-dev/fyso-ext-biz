@@ -103,9 +103,19 @@ function profileSessions({env = process.env, auth = store({env}), access = proje
 
   // Single flight: concurrent calls share one renewal, so a rotating refresh token is spent once.
   async function renew(session) {
+    // Biz asking to authorize again (its report) is not renewed away: Biz would keep renewing the grant, and the
+    // policy refuses that state. The session ends with its current access token and the panel signs in again, as
+    // before sessions lasted. An unreadable report changes nothing here.
+    const report = await reportOf(access, session.accessToken).catch(() => null);
+    if (report?.reauthorizeRequired) {
+      if (session.endsAt > session.accessExpiresAt) { session.endsAt = session.accessExpiresAt; persist(session); }
+      return;
+    }
     let token;
     try {
       const shared = await auth.sharedProfile?.(session.index);
+      // The setup renews its grant in its last minute; until then it hands back the token the session has.
+      if (shared?.accessToken === session.accessToken) return;
       if (shared) token = {accessToken: shared.accessToken, expiresAt: shared.expiresAt, refreshToken: session.refreshToken, lifetime: session.accessLifetime};
       // Without a refresh token (Biz sent none) the session ends with its access token (`endsAt`).
       else if (session.refreshToken) token = await auth.refreshProfile({clientId: session.clientId, refreshToken: session.refreshToken});

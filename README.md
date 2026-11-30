@@ -150,7 +150,7 @@ To send a text email from an active bot mailbox, pass a JSON object containing `
 
 ### Signing in to the panel with managed access
 
-Each person signs in to the panel with their Fyso Business account. The session survives stopping and starting the environment and renews on its own until Fyso Biz stops renewing it (8 hours today), at most 30 days. Sessions are stored encrypted in `.data/ext/biz/profile/` and can be opened only with the person's own browser cookie. See [the panel session](docs/integration.md#the-persons-panel-session).
+Each person signs in to the panel with their Fyso Business account. The session survives stopping and starting the environment and renews on its own until Fyso Biz asks to sign in again (8 hours today), at most 30 days. Sessions are stored encrypted in `.data/ext/biz/profile/` and can be opened only with the person's own browser cookie. See [the panel session](docs/integration.md#the-persons-panel-session).
 
 ### Running managed workflows from the panel
 

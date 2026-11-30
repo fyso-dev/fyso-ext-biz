@@ -604,3 +604,22 @@ test('a tampered session record signs that person out; the remote MCP token surv
   assert.equal(await restart(h).current(request('/', 'ana', {cookie})), null);
   assert.deepEqual(fs.readdirSync(dir), []);
 });
+
+test('a session Biz asks to authorize again is not renewed: it ends with its token and the panel signs in again', async t => {
+  const {projectPolicy} = require('../extensions/biz/project-policy.cjs');
+  const h = harness(t, {grant: false});
+  const {profiles, cookie} = await signedIn(h);
+  h.biz.scenario('reauthorize');
+  h.clock.advance(3_600_000 - 4 * 60_000);
+  // Still signed in for the rest of the token's life (the Setup tab offers Authorize again), never renewed.
+  assert.equal((await profiles.current(request('/', 'ana', {cookie}))).accessToken, 'access-1');
+  assert.deepEqual(refreshes(h), []);
+  h.clock.advance(4 * 60_000);
+  assert.equal(await profiles.current(request('/', 'ana', {cookie})), null);
+  assert.equal(await restart(h).current(request('/', 'ana', {cookie})), null);
+  const policy = projectPolicy({env: h.env, profiles, access: h.access, root: h.root, now: h.clock.now});
+  const out = {};
+  await policy({headers: {'remote-user': 'ana', cookie, 'x-fyso-policy-host': 'panel.demo.test', 'x-forwarded-method': 'GET', 'x-fyso-policy-path': '/'}},
+    {writeHead(status, headers) { Object.assign(out, {status, headers}); return this; }, end() {}});
+  assert.deepEqual([out.status, out.headers?.Location], [303, '/api/ext/biz/profile/sign-in']);
+});
