@@ -221,12 +221,13 @@ const sync = require('./teams-sync.cjs');
 /**
  * The structured code of a failed panel action. `connection_failed` is what the client itself throws for a network
  * failure; anything else that is not a coded error is not "could not reach Biz": an HTTP error keeps its status, the
- * rest is `operation_failed`.
+ * rest is `operation_failed`. The detail names what Biz answered: the HTTP status and Biz's own code (`bizCode`).
  */
 function failureOf(error) {
   const http = Number.isInteger(error?.status) && error.status >= 400 && error.status <= 599;
   const code = ERRORS.includes(error?.message) ? error.message : http ? 'biz_http_error' : 'operation_failed';
-  return {code, detail: code === 'biz_http_error' ? ` (HTTP ${error.status})` : ''};
+  const said = [code === 'biz_http_error' ? `HTTP ${error.status}` : null, error?.bizCode].filter(Boolean).join(', ');
+  return {code, detail: said ? ` (${said})` : ''};
 }
 Object.assign(module.exports, {failureOf});
 if (require.main === module) (async()=>{
