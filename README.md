@@ -148,6 +148,10 @@ The project gateway polls Biz over HTTPS every 30 seconds. Mail received while t
 
 To send a text email from an active bot mailbox, pass a JSON object containing `bot`, `to`, `subject` and `text` on stdin to `framework/scripts/run-ext.sh biz -- node extensions/biz/email.cjs`. Biz chooses the From address from the authenticated project's mailbox. If the send is unconfirmed, verify delivery before retrying.
 
+### Signing in to the panel with managed access
+
+Each person signs in to the panel with their Fyso Business account. The session survives stopping and starting the environment and renews on its own until Fyso Biz stops renewing it (8 hours today), at most 30 days. Sessions are stored encrypted in `.data/ext/biz/profile/` and can be opened only with the person's own browser cookie. See [the panel session](docs/integration.md#the-persons-panel-session).
+
 ### Running managed workflows from the panel
 
 A project with managed access enabled adds a **Workflows** panel page. Grant
