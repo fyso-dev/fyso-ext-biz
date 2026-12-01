@@ -8,10 +8,6 @@ const tempGit = "execFileSync('git', args, {cwd: root, encoding: 'utf8'})";
 
 // Remove only the approved source fragments, so new process calls in these files are also scanned.
 const processAllowlist = {
-  'biz-bot.test.cjs': [
-    // The VM supplies a fake process module to the bot entry point.
-    "if (id === 'node:child_process') return {execFileSync: exec};",
-  ],
   'dispatch-config.test.cjs': [
     // Git commits are confined to the temporary dispatch repository.
     gitImport, "execFileSync('git', args, {cwd: project.root, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe']})",
