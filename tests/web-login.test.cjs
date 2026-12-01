@@ -1,7 +1,7 @@
 const {test} = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs'), os = require('node:os'), path = require('node:path');
-const {webLogin, openLogin, callback, enabled} = require('../extensions/biz/web-login.cjs');
+const {webLogin, openLogin, callback, enabled, restartOnWindows} = require('../extensions/biz/web-login.cjs');
 const yaml = require('../extensions/biz/team.cjs').yamlModule();
 
 const TINYAUTH = `# Native Tinyauth configuration. Project-owned.
@@ -150,4 +150,25 @@ test('does nothing without Biz-managed access', async t => {
   const sh = tools();
   assert.deepEqual(await webLogin({env, root, transport: biz().transport, run: sh.run, yaml})(), {enabled: false});
   assert.deepEqual(sh.calls, []);
+});
+
+test("native Windows restarts the login through the supervisor's authenticated loopback, never through Bash", async t => {
+  const {root, env} = project(t);
+  const {transport} = biz(), sh = tools();
+  let restarts = 0;
+  const result = await webLogin({env, root, transport, run: sh.run, yaml, platform: 'win32', restartWindows: async () => (restarts++, true)})();
+  assert.deepEqual(result, {enabled: true, registered: true, opened: true});
+  assert.equal(restarts, 1);
+  assert.ok(sh.calls.every(call => !call.startsWith('bash ')));
+  // The request itself: the supervisor's port and token from the project's state, process-compose's restart route.
+  const asked = [];
+  const request = async (url, init) => (asked.push([url, init.method, init.headers['X-PC-Token-Key']]), {ok: true, status: 200});
+  assert.equal(await restartOnWindows(env, request), false, 'no supervisor: nothing to restart');
+  const state = path.join(env.FYSO_DATA, 'windows-supervisor');
+  fs.mkdirSync(state, {recursive: true});
+  fs.writeFileSync(path.join(state, 'port'), '41234');
+  fs.writeFileSync(path.join(state, 'token'), 'abc123');
+  assert.equal(await restartOnWindows(env, request), true);
+  assert.deepEqual(asked, [['http://127.0.0.1:41234/process/restart/web-auth', 'POST', 'abc123']]);
+  await assert.rejects(restartOnWindows(env, async () => ({ok: false, status: 500})), /answered 500/);
 });

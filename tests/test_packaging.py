@@ -117,6 +117,27 @@ class Packaging(unittest.TestCase):
             self.assertNotEqual(refused.returncode, 0)
             self.assertIn('Set the organization too', refused.stderr)
 
+    def test_panel_api_6_reaches_the_extension_through_the_framework_snippets(self):
+        for version, forward, upstream in ((5, 'forward_auth unix//tmp/fyso-ext-biz-{$FYSO_HTTP_PORT}.sock {',
+                                              'reverse_proxy unix//tmp/fyso-ext-biz-{$FYSO_HTTP_PORT}.sock'),
+                                           (6, 'import fyso_ext_forward_auth biz /project-access/check {',
+                                              'import fyso_ext_upstream biz')):
+            with self.subTest(version=version), tempfile.TemporaryDirectory(prefix='biz-api-') as temporary:
+                project = Path(temporary)
+                self.host(project)
+                (project / 'framework/panel/extension-api.json').write_text(f'{{"version":{version}}}\n')
+                (project / 'framework/panel/access-api.json').write_text('{"version":1}\n')
+                result = self.copy(project, '--data', 'biz_access_organization=fixture')
+                self.assertEqual(result.returncode, 0, result.stderr)
+                authorize = (project / 'extensions/biz/authorize.caddy').read_text()
+                self.assertIn(forward, authorize)
+                self.assertIn('header_up X-Fyso-Policy-Path {path}', authorize)
+                self.assertIn('@bizStripProfileCookie', authorize)
+                self.assertIn(upstream, (project / 'extensions/biz/panel-access.caddy').read_text())
+                # One readiness check for every system: Node, not curl in a shell.
+                self.assertIn('framework/scripts/run-ext.sh biz -- node extensions/biz/ready.cjs',
+                              (project / 'extensions/biz/process.yaml').read_text())
+
     def host(self, project):
         api = project / 'framework/panel/extension-api.json'
         api.parent.mkdir(parents=True)

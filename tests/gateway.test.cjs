@@ -4,7 +4,7 @@ const http = require('node:http');
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
-const {server, listenPrivate} = require('../extensions/biz/gateway.cjs');
+const {server, listenPrivate, listenLoopback} = require('../extensions/biz/gateway.cjs');
 
 const env = {FYSO_WEB_DOMAIN: 'project.test', FYSO_WEB_SCHEME: 'https'};
 const callback = 'https://biz.project.test/callback';
@@ -269,3 +269,31 @@ for (const signal of ['SIGTERM', 'SIGINT']) {
     assert.equal(fs.existsSync(socket), false, 'a stopped environment must not leave its socket behind');
   });
 }
+
+test('loopback listener (native Windows) answers health openly and the API only with the token', async t => {
+  const token = 'a'.repeat(43);
+  const fake = new (require('node:events').EventEmitter)();
+  fake.listen = (options, ready) => {
+    assert.deepEqual(options, {host: '127.0.0.1', port: 51234, exclusive: true});
+    ready();
+  };
+  const create = t.mock.method(http, 'createServer', () => fake);
+  const handler = t.mock.fn((req, res) => res.writeHead(200).end(JSON.stringify({url: req.url, token: req.headers['x-fyso-ext-token'] ?? null})));
+  assert.equal(await listenLoopback(handler, '127.0.0.1:51234', token), fake);
+  const dispatch = create.mock.calls[0].arguments[0];
+  const ask = (url, headers = {}) => {
+    const result = {};
+    dispatch({method: 'GET', url, headers}, {writeHead(status) { result.status = status; return this; }, end(body) { result.body = body; }});
+    return result;
+  };
+  assert.equal(ask('/health').status, 204);
+  assert.equal(ask('/access').status, 401);
+  assert.equal(ask('/access', {'x-fyso-ext-token': 'b'.repeat(43)}).status, 401);
+  assert.equal(ask('/access', {'x-fyso-ext-token': token.slice(1)}).status, 401);
+  const ok = ask('/access', {'x-fyso-ext-token': token});
+  assert.equal(ok.status, 200);
+  assert.deepEqual(JSON.parse(ok.body), {url: '/access', token: null});
+  assert.equal(handler.mock.callCount(), 1);
+  await assert.rejects(listenLoopback(handler, '0.0.0.0:51234', token), /127\.0\.0\.1/);
+  await assert.rejects(listenLoopback(handler, '127.0.0.1:51234', 'short'), /FYSO_EXT_TOKEN/);
+});

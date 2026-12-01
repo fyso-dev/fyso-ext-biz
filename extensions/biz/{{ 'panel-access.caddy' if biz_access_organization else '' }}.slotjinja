@@ -1,2 +1,6 @@
 rewrite * /profile/access
+{% if framework_api >= 6 %}
+import fyso_ext_upstream biz
+{% else %}
 reverse_proxy unix//tmp/fyso-ext-biz-{$FYSO_HTTP_PORT}.sock
+{% endif %}

@@ -120,10 +120,9 @@ test('CLI uses Dagu and model discovery under a lock and removes it after succes
     return {output: await f.port.architect(params)};
   });
   const modelList = await f.port.models();
-  const exec = t.mock.fn((command, args, options) => {
-    assert.equal(command, 'openmausbot');
+  const exec = t.mock.fn((args, options) => {
     assert.deepEqual(args, ['models', '--json', '--port', '7080']);
-    assert.deepEqual(options, {encoding: 'utf8', timeout: 30000});
+    assert.deepEqual(options, {timeout: 30000});
     return JSON.stringify(modelList);
   });
   async function run() {
@@ -134,7 +133,7 @@ test('CLI uses Dagu and model discovery under a lock and removes it after succes
     entry.filename = filename;
     const load = entry.require.bind(entry);
     entry.require = id => {
-      if (id === 'node:child_process') return {execFileSync: exec};
+      if (id === './omb.cjs') return {ombExec: exec};
       if (id === path.resolve('framework/scripts/dagu-client.cjs')) return {client: () => ({run: dagu})};
       return load(id);
     };

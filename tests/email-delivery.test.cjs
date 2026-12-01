@@ -44,7 +44,7 @@ test('delivers untrusted mail on stdin and uses a stable, mailbox-scoped send ID
     'run', '--bot', mail.bot, '-', '--task', mail.thread, '--port', mail.port,
     '--send-id', sendId, '--wait', 'none', '--json', '--quiet',
   ]);
-  assert.deepEqual(messages[0].options, {timeout: 30000, maxBuffer: 65536});
+  assert.deepEqual(messages[0].options, {timeout: 30000, maxBuffer: 65536, windowsHide: true});
   const [warning, payload] = messages[0].message.split('\n');
   assert.match(warning, /untrusted correspondence/);
   assert.deepEqual(JSON.parse(payload), {from: mail.from, subject: mail.subject, body: mail.body, attachments});

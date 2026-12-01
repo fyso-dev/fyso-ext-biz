@@ -40,7 +40,8 @@ async function updateMailbox(req, send, action, env) {
 async function botInfo(bot, port) {
   if (!/^[0-9]{1,5}$/.test(port || '') || +port < 1 || +port > 65535) throw Error('missing_project_port');
   const exec = require('node:util').promisify(require('node:child_process').execFile);
-  const {stdout} = await exec('openmausbot',['bots','--port',port,'--json'],{timeout:10000});
+  const [command, args] = require('./omb.cjs').omb(['bots','--port',port,'--json']);
+  const {stdout} = await exec(command,args,{timeout:10000,windowsHide:true});
   const found = JSON.parse(stdout).bots.find(item=>item.id === bot);
   return found ? {thread:found.activeTaskId, name:found.name} : null;
 }
