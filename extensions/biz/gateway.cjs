@@ -64,15 +64,38 @@ function listenPrivate(handler, socket) {
   }));
 }
 
-module.exports = {server, listenPrivate};
+/**
+ * The same panel API on authenticated loopback, where the framework has no Unix sockets (native
+ * Windows): `FYSO_EXT_LISTEN` is `127.0.0.1:<port>` and every request but GET /health must carry
+ * `X-Fyso-Ext-Token: <FYSO_EXT_TOKEN>`, which only the gateway and the desktop app hold. The
+ * header never reaches the handler.
+ */
+function listenLoopback(handler, address, token) {
+  const match = /^127\.0\.0\.1:(\d{4,5})$/.exec(address || '');
+  const port = Number(match?.[1]);
+  if (!match || port < 1024 || port > 65535) return Promise.reject(Error('FYSO_EXT_LISTEN must be 127.0.0.1:<port>'));
+  if (typeof token !== 'string' || token.length < 32) return Promise.reject(Error('FYSO_EXT_TOKEN is required with FYSO_EXT_LISTEN'));
+  const expected = Buffer.from(token);
+  const private_ = http.createServer((req, res) => {
+    if (req.method === 'GET' && req.url === '/health') { res.writeHead(204).end(); return; }
+    const given = Buffer.from(String(req.headers['x-fyso-ext-token'] || ''));
+    delete req.headers['x-fyso-ext-token'];
+    if (given.length !== expected.length || !crypto.timingSafeEqual(given, expected)) { res.writeHead(401).end(); return; }
+    handler(req, res);
+  });
+  return new Promise((resolve, reject) => private_.once('error', reject).listen({host: '127.0.0.1', port, exclusive: true}, () => resolve(private_)));
+}
+
+module.exports = {server, listenPrivate, listenLoopback};
 if (require.main === module) {
   const port = Number(process.env.FYSO_EXT_BIZ_PORT);
   if (!port) { console.error('FYSO_EXT_BIZ_PORT is required'); process.exit(1); }
   require("./email.cjs").startReceiver();
   server().listen(port, '127.0.0.1', () => console.log(`Fyso Biz login on 127.0.0.1:${port}`));
-  // Older frameworks do not pass a socket; the panel then reads through Dagu.
-  const socket = process.env.FYSO_EXT_SOCKET;
-  if (socket) {
+  // Older frameworks do not pass a socket; the panel then reads through Dagu. Native Windows
+  // passes an authenticated loopback address instead (FYSO_EXT_LISTEN).
+  const socket = process.env.FYSO_EXT_SOCKET, loopback = process.env.FYSO_EXT_LISTEN;
+  if (socket || loopback) {
     const api = require('./api.cjs').api();
     const profiles = require('./profile-session.cjs').profileSessions();
     const policy = require('./project-policy.cjs').projectPolicy({profiles});
@@ -83,6 +106,7 @@ if (require.main === module) {
       if (req.method === 'GET' && pathname === '/project-access/check') return policy(req, res);
       if (!await profiles.handle(req, res)) await api(req, res);
     };
-    listenPrivate(handler, socket).then(() => console.log(`Fyso Biz panel API on ${socket}`), error => { console.error(`Fyso Biz panel API: ${error.message}`); process.exit(1); });
+    (loopback ? listenLoopback(handler, loopback, process.env.FYSO_EXT_TOKEN) : listenPrivate(handler, socket))
+      .then(() => console.log(`Fyso Biz panel API on ${loopback || socket}`), error => { console.error(`Fyso Biz panel API: ${error.message}`); process.exit(1); });
   }
 }
