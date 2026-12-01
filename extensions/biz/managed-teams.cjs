@@ -28,10 +28,15 @@ function managedBots(root) {
   return require(file);
 }
 
-/** The panel's own plan/apply (framework panel-actions.sh); stdout's last line is its JSON. */
+/**
+ * The panel's own plan/apply; stdout's last line is its JSON. Its Node form (panel-actions.cjs)
+ * where the framework has it, the only one native Windows can run; panel-actions.sh on older ones.
+ */
 function panelActions(root, env = process.env) {
+  const node = fs.existsSync(path.join(root, 'framework/scripts/panel-actions.cjs'));
+  const [command, prefix] = node ? [process.execPath, ['framework/scripts/panel-actions.cjs']] : ['framework/scripts/panel-actions.sh', []];
   return (op, params) => {
-    const out = execFileSync('framework/scripts/panel-actions.sh', [op], {cwd: root, encoding: 'utf8',
+    const out = execFileSync(command, [...prefix, op], {cwd: root, encoding: 'utf8', windowsHide: true,
       env: {...env, FYSO_ROOT: env.FYSO_ROOT || root, ...params}, stdio: ['ignore', 'pipe', 'inherit'], timeout: 300000});
     return JSON.parse(out.trim().split('\n').at(-1));
   };

@@ -11,7 +11,11 @@ const slug = value => String(value || '').normalize('NFKD').replace(/[̀-ͯ]/g, 
 const text = (value, max = 200000) => typeof value === 'string' ? value.slice(0, max) : '';
 
 function yamlModule() {
-  // The project's pinned `yaml` CLI (npm:yaml in mise.toml) carries the library.
+  // The project's pinned `yaml` CLI (npm:yaml in mise.toml) carries the library. Windows has no
+  // `which`: mise names the package's folder there, as the framework's yaml-lib.cjs does.
+  if (process.platform === 'win32') {
+    return require(path.join(execFileSync('mise.exe', ['where', 'npm:yaml'], {encoding: 'utf8', windowsHide: true}).trim(), 'node_modules', 'yaml'));
+  }
   return createRequire(fs.realpathSync(execFileSync('which', ['yaml'], {encoding: 'utf8'}).trim()))('yaml');
 }
 
