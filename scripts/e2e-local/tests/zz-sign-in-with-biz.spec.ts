@@ -22,6 +22,7 @@ async function signInWithBiz(page: Page, who: { email: string; password: string 
     if (url.host !== biz) continue;
     const email = page.locator('input[type="email"]');
     if (await email.isVisible().catch(() => false)) {
+      if (actions.includes("biz login")) { actions.push("biz refused the sign-in"); break; }
       actions.push("biz login");
       await email.fill(who.email);
       await page.locator('input[type="password"]').fill(who.password);
@@ -62,7 +63,7 @@ test.describe("sign in with Fyso Business", () => {
     await context.close();
   });
 
-  test("someone outside the organization opens nothing", async ({ browser }) => {
+  test("someone no longer in the organization opens nothing", async ({ browser }) => {
     await membership(creds.member.email, false);
     try {
       const context = await browser.newContext();
