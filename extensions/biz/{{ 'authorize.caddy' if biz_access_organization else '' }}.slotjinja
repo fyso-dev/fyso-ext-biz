@@ -1,7 +1,16 @@
+{% if framework_api >= 6 %}
+# The framework's own way to reach this extension's panel API (Unix socket, or authenticated
+# loopback on native Windows): panel API 6.
+import fyso_ext_forward_auth biz /project-access/check {
+	header_up X-Fyso-Policy-Host {host}
+	header_up X-Fyso-Policy-Path {path}
+}
+{% else %}
 forward_auth unix//tmp/fyso-ext-biz-{$FYSO_HTTP_PORT}.sock {
 	uri /project-access/check
 	header_up X-Fyso-Policy-Host {host}
 	header_up X-Fyso-Policy-Path {path}
 }
+{% endif %}
 @bizStripProfileCookie not path /api/panel-access /api/ext/biz/profile/login /extensions/biz/oauth/callback /api/ext/biz/profile/status /api/ext/biz/profile/logout /api/ext/biz/profile/mcp-token /api/ext/biz/profile/feedback /api/ext/biz/profile/setup/*
 request_header @bizStripProfileCookie Cookie "(^|;[ \t]*)(__Host-)?fyso_biz_profile(_state)?=[^;]*" ""

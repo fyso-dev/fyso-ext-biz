@@ -38,9 +38,9 @@ const processAllowlist = {
     "spawnSync(process.execPath, [require.resolve('../extensions/biz/managed-setup.cjs'), 'sync'],",
   ],
   'managed-teams.test.cjs': [
-    // Git in a temporary project, connect.sh with a fake node on PATH, and the disconnected Node entry point.
+    // Git in a temporary project, connect.sh (handing over to connect.cjs) with a fake node on PATH, and the disconnected Node entry point.
     gitImport, tempGit,
-    "execFileSync('bash', ['extensions/biz/connect.sh'], {cwd: repo, env: {PATH: `${bin}:${process.env.PATH}`, ...env}})",
+    "execFileSync('bash', ['extensions/biz/connect.sh'], {cwd: repo, env: {PATH: `${bin}:${process.env.PATH}`, ...ENV}})",
     "require('node:child_process').spawnSync(process.execPath, [path.join(__dirname, '../extensions/biz/managed-teams.cjs')], {",
   ],
   'regressions.test.cjs': [

@@ -123,7 +123,7 @@ test('CLI uses Dagu and model discovery under a lock and removes it after succes
   const exec = t.mock.fn((command, args, options) => {
     assert.equal(command, 'openmausbot');
     assert.deepEqual(args, ['models', '--json', '--port', '7080']);
-    assert.deepEqual(options, {encoding: 'utf8', timeout: 30000});
+    assert.deepEqual(options, {encoding: 'utf8', timeout: 30000, windowsHide: true});
     return JSON.stringify(modelList);
   });
   async function run() {

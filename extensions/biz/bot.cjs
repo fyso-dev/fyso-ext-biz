@@ -52,7 +52,7 @@ if(require.main===module)(async()=>{
     const retry={delayMs:Number.isFinite(Number(process.env.FYSO_BIZ_BOT_RETRY_MS))&&process.env.FYSO_BIZ_BOT_RETRY_MS!==''?Number(process.env.FYSO_BIZ_BOT_RETRY_MS):3000};
     const result=await provisionWithRetry({origin:process.env.FYSO_BIZ_URL,
       architect:async params=>(await dagu.run('fyso-bot-architect',params,{output:'RESULT',timeoutMs:180000})).output,
-      models:async()=>JSON.parse(execFileSync('openmausbot',['models','--json','--port',process.env.FYSO_OMB_PORT],{encoding:'utf8',timeout:30000})),
+      models:async()=>{const [command,args]=require('./omb.cjs').omb(['models','--json','--port',process.env.FYSO_OMB_PORT]);return JSON.parse(execFileSync(command,args,{encoding:'utf8',timeout:30000,windowsHide:true}));},
     },retry);console.log(JSON.stringify(result));
   } finally {fs.rmdirSync(lock);}
 })().catch(error=>{console.error(`Biz Partner setup failed: ${error?.message||error}`);process.exitCode=1;});

@@ -282,24 +282,33 @@ test('without managed access the delivery does nothing', async () => {
   assert.equal(s.mcp.calls.length + s.ui.calls.length + s.h.calls.length, 0);
 });
 
-test('connect.sh runs the web-login setup, people sync and managed delivery only when managed access is configured', () => {
+test('the connection hook runs the web-login setup, people sync and managed delivery only when managed access is configured', () => {
+  const {steps, connect} = require('../extensions/biz/connect.cjs');
+  const scripts = env => steps(env).map(step => step.script);
+  assert.deepEqual(scripts({}), ['extensions/biz/bot.cjs']);
+  assert.deepEqual(scripts({FYSO_BIZ_ACCESS_ORGANIZATION: '', FYSO_BIZ_ACCESS_PROJECT: ''}), ['extensions/biz/bot.cjs']);
+  const W = 'extensions/biz/web-login.cjs';
+  assert.deepEqual(scripts(ENV), [W, 'extensions/biz/bot.cjs', 'extensions/biz/people-sync.cjs', 'extensions/biz/managed-teams.cjs']);
+  // The organization alone is enough: no project, so no people sync.
+  assert.deepEqual(scripts({FYSO_BIZ_ACCESS_ORGANIZATION: ORG}), [W, 'extensions/biz/bot.cjs', 'extensions/biz/managed-teams.cjs']);
+  // A failed people sync or web-login setup does not stop the hook; a failed bot or team delivery fails it.
+  const ran = [];
+  const run = failing => script => (ran.push(script), script.includes(failing) ? 3 : 0);
+  assert.equal(connect({env: ENV, run: run('people-sync')}), 0);
+  assert.deepEqual(ran.splice(0), [W, 'extensions/biz/bot.cjs', 'extensions/biz/people-sync.cjs', 'extensions/biz/managed-teams.cjs']);
+  assert.equal(connect({env: ENV, run: run('web-login')}), 0);
+  ran.splice(0);
+  assert.equal(connect({env: ENV, run: run('managed-teams')}), 3);
+  assert.equal(connect({env: ENV, run: run('bot.cjs')}), 3);
+  assert.deepEqual(ran.splice(0).at(-1), 'extensions/biz/bot.cjs');
+});
+
+test('connect.sh hands over to the Node hook for frameworks that run Bash hooks', () => {
   const repo = path.resolve(__dirname, '..');
   const bin = fs.mkdtempSync(path.join(os.tmpdir(), 'biz-connect-')), log = path.join(bin, 'log');
   fs.writeFileSync(path.join(bin, 'node'), `#!/bin/sh\necho "$@" >> "${log}"\n`, {mode: 0o755});
-  const run = env => {
-    fs.rmSync(log, {force: true});
-    execFileSync('bash', ['extensions/biz/connect.sh'], {cwd: repo, env: {PATH: `${bin}:${process.env.PATH}`, ...env}});
-    return fs.readFileSync(log, 'utf8').trim().split('\n');
-  };
-  assert.deepEqual(run({}), ['extensions/biz/bot.cjs']);
-  assert.deepEqual(run({FYSO_BIZ_ACCESS_ORGANIZATION: '', FYSO_BIZ_ACCESS_PROJECT: ''}), ['extensions/biz/bot.cjs']);
-  const W = 'extensions/biz/web-login.cjs';
-  assert.deepEqual(run(ENV), [W, 'extensions/biz/bot.cjs', 'extensions/biz/people-sync.cjs', 'extensions/biz/managed-teams.cjs']);
-  // The organization alone is enough: no project, so no people sync.
-  assert.deepEqual(run({FYSO_BIZ_ACCESS_ORGANIZATION: ORG}), [W, 'extensions/biz/bot.cjs', 'extensions/biz/managed-teams.cjs']);
-  // A failed people sync, or a failed web-login setup, does not stop the hook.
-  fs.writeFileSync(path.join(bin, 'node'), `#!/bin/sh\necho "$@" >> "${log}"\ncase "$1" in *people-sync*|*web-login*) exit 1;; esac\n`, {mode: 0o755});
-  assert.deepEqual(run(ENV), [W, 'extensions/biz/bot.cjs', 'extensions/biz/people-sync.cjs', 'extensions/biz/managed-teams.cjs']);
+  execFileSync('bash', ['extensions/biz/connect.sh'], {cwd: repo, env: {PATH: `${bin}:${process.env.PATH}`, ...ENV}});
+  assert.deepEqual(fs.readFileSync(log, 'utf8').trim().split('\n'), ['extensions/biz/connect.cjs']);
 });
 
 test('without a project the teams come from the person\'s departments, each once', async () => {

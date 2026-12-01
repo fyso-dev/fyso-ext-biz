@@ -14,7 +14,7 @@ The connected server is authoritative. The adapter discovers tools, accepts JSON
 
 ## Bot and connection lifecycle
 
-The framework invokes `extensions/biz/connect.sh` after installation into a running project and on startup once required secrets are configured. Native Bot Architect owns the guarded create plan/apply, snapshots and project team commit. Biz Partner receives business instructions and root cwd for the native `fyso-biz` MCP, an offered model, ask approval and computer off.
+The framework invokes the connection hook after installation into a running project and on startup once required secrets are configured: `extensions/biz/connect.cjs` on frameworks that run Node hooks (every system, native Windows included), `extensions/biz/connect.sh` (which hands over to it) on older ones. Native Bot Architect owns the guarded create plan/apply, snapshots and project team commit. Biz Partner receives business instructions and root cwd for the native `fyso-biz` MCP, an offered model, ask approval and computer off.
 
 Repeated connections preserve the same owned bot without overwriting customizations. A conflicting unrelated name fails safely. Removing the extension hides its tab and removes slots while retaining its project-owned bot, encrypted secret and runtime data. Delete that bot explicitly through Bot Architect when desired.
 
