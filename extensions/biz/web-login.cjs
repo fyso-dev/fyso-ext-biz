@@ -93,8 +93,10 @@ function webLogin({env = process.env, root = process.cwd(), transport = fetch, r
     const present = storedSecrets();
     if (record?.origin === bizOrigin && record.redirectUri === redirectUri &&
         Object.values(SECRETS).every(name => present.includes(name))) return false;
-    if (dirty('secrets.enc.yaml')) throw Error('pending_secrets');
     const client = await register({env, transport, redirectUri});
+    // The framework's first start leaves the file re-encrypted for the project key and asks the person to
+    // commit it: the values are added to the same pending change then, not committed on their behalf.
+    const pending = dirty('secrets.enc.yaml');
     // One writer of secrets.enc.yaml at a time: the framework's own lock for panel-saved secrets.
     const lock = path.join(env.FYSO_DATA, 'connector-settings.lock');
     try { fs.mkdirSync(lock); } catch { throw Error('busy'); }
@@ -102,7 +104,8 @@ function webLogin({env = process.env, root = process.cwd(), transport = fetch, r
       for (const [key, name] of Object.entries(SECRETS)) {
         sh('sops', ['set', '--value-stdin', 'secrets.enc.yaml', JSON.stringify([name])], {input: JSON.stringify(client[key])});
       }
-      commit('secrets.enc.yaml', 'biz: sign in to this environment with Fyso Business');
+      if (pending) log('Fyso Biz: the sign-in client is in secrets.enc.yaml; commit that file with its other pending change');
+      else commit('secrets.enc.yaml', 'biz: sign in to this environment with Fyso Business');
     } finally { fs.rmSync(lock, {recursive: true, force: true}); }
     writePrivate(recordFile(), {origin: bizOrigin, redirectUri, clientId: client.clientId});
     return true;

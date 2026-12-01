@@ -122,9 +122,17 @@ test("keeps the project's own login rules and pending edits", async t => {
   const sh = tools();
   sh.touch('project/auth/tinyauth.yaml');
   await assert.rejects(webLogin({env, root, transport: biz().transport, run: sh.run, yaml})(), /pending_login_rules/);
-  const pending = tools();
-  pending.touch('secrets.enc.yaml');
-  await assert.rejects(webLogin({env, root, transport: biz().transport, run: pending.run, yaml})(), /pending_secrets/);
+});
+
+test("adds the client to secrets the framework left pending, without committing that change for the person", async t => {
+  const {root, env} = project(t);
+  const sh = tools(), logged = [];
+  sh.touch('secrets.enc.yaml');
+  const result = await webLogin({env, root, transport: biz().transport, run: sh.run, yaml, log: line => logged.push(line)})();
+  assert.equal(result.registered, true);
+  assert.deepEqual(Object.keys(sh.secrets), ['FYSO_AUTH_BIZ_LOGIN_CLIENT_ID', 'FYSO_AUTH_BIZ_LOGIN_SECRET']);
+  assert.ok(!sh.calls.some(call => call.startsWith('git commit') && call.endsWith('secrets.enc.yaml')));
+  assert.match(logged.join('\n'), /commit that file/);
 });
 
 test('a failed registration stores nothing and keeps the password login', async t => {
