@@ -55,4 +55,4 @@ if(require.main===module)(async()=>{
       models:async()=>JSON.parse(execFileSync('openmausbot',['models','--json','--port',process.env.FYSO_OMB_PORT],{encoding:'utf8',timeout:30000})),
     },retry);console.log(JSON.stringify(result));
   } finally {fs.rmdirSync(lock);}
-})().catch(()=>{console.error('Biz Partner setup failed; inspect Bot Architect runs and check for a name conflict.');process.exitCode=1;});
+})().catch(error=>{console.error(`Biz Partner setup failed: ${error?.message||error}`);process.exitCode=1;});

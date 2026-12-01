@@ -170,9 +170,12 @@ test('CLI uses Dagu and model discovery under a lock and removes it after succes
   await run();
   assert.equal(process.exitCode, 1);
   assert.equal(dagu.mock.callCount(), 7, 'the successful run, then the failing one three times');
-  assert.deepEqual(errors, Array(4).fill(
-    'Biz Partner setup failed; inspect Bot Architect runs and check for a name conflict.',
-  ));
+  assert.deepEqual(errors, [
+    'Biz Partner setup failed: internal detail',
+    `Biz Partner setup failed: EEXIST: file already exists, mkdir '${lock}'`,
+    'Biz Partner setup failed: project environment required',
+    'Biz Partner setup failed: project environment required',
+  ]);
 });
 
 test('a transient Bot Architect failure is retried and the bot is made once', async () => {
