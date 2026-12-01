@@ -4,6 +4,7 @@ Versions are the Git tags of this repository. Earlier releases are described in 
 
 ## Unreleased
 
+- Fix: when the Biz Partner bot could not be set up, the connection step only said "Biz Partner setup failed; inspect Bot Architect runs and check for a name conflict.", whatever the cause. It now prints the error that stopped it (`Biz Partner setup failed: <message>`), so a failure on a person's machine says what went wrong.
 - Fix: in Firefox (Zen included), signing in to the local web login of a Biz-bound panel ended on "403 Forbidden" at `/api/ext/biz/profile/sign-in`, and only a reload showed the page. Firefox sends the redirect from `/` to that page as `Sec-Fetch-Site: cross-site`, which the gateway refuses for `/api/*`. On a framework with access API 2 the policy now sends people to `/extensions/biz/sign-in`, which the gateway serves outside that guard; older frameworks keep the previous path.
 - The panel sign-in page ("Ingresá con Fyso Biz") follows the Fyso design system in light and dark. It stays self-contained: one stylesheet admitted by hash and the mark inlined, so its content security policy has no `unsafe-inline` and loads nothing remote.
 - Fix: the managed-teams hook tries once more when Fyso Biz could not be reached. A delivery makes three requests per team, so one dropped connection failed the hook and the install of an organization with many teams.
