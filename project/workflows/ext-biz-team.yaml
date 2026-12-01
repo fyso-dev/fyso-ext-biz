@@ -1,5 +1,5 @@
 description: Connect to Fyso Biz, download teams, sync this project's departments and propose their changes
-working_dir: ${FYSO_ROOT}
+working_dir: ../..
 max_active_runs: 1
 params:
   - FYSO_BIZ_OP: status
@@ -9,5 +9,5 @@ params:
   - FYSO_BIZ_MESSAGE: ""
 steps:
   - id: team
-    command: framework/scripts/run-ext.sh biz -- node extensions/biz/biz.cjs panel
+    command: mise exec -- node framework/scripts/extensions.cjs run biz -- node extensions/biz/biz.cjs panel
     output: RESULT

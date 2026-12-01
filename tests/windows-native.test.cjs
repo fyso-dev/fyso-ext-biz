@@ -62,3 +62,20 @@ test('openmausbot runs through the framework helper where it has one', t => {
   fs.writeFileSync(path.join(root, 'framework', 'scripts', 'omb-cli.cjs'), 'module.exports={ombExec:(args,options)=>JSON.stringify({args,options})};');
   assert.deepEqual(JSON.parse(ombExec(['models', '--json'], {timeout: 5, root})), {args: ['models', '--json'], options: {timeout: 5}});
 });
+
+test('workflow steps start the same way on every system: no Bash, the project root from the workflow file', () => {
+  const fs = require('node:fs'), path = require('node:path');
+  const dir = path.join(__dirname, '..', 'project', 'workflows');
+  const files = fs.readdirSync(dir);
+  assert.ok(files.length >= 8);
+  for (const name of files) {
+    const text = fs.readFileSync(path.join(dir, name), 'utf8');
+    // Dagu resolves a relative working_dir from the workflow file, on every system; native Windows
+    // does not expand ${FYSO_ROOT} there.
+    assert.match(text, /^working_dir: \.\.\/\.\.$/m, name);
+    assert.doesNotMatch(text, /\.sh\b/, `${name}: native Windows has no Bash`);
+    for (const [, command] of text.matchAll(/^\s+command: (.+)$/gm)) {
+      assert.match(command, /^mise exec -- node framework\/scripts\/extensions\.cjs run biz -- node extensions\/biz\/[a-z-]+\.cjs\b/, name);
+    }
+  }
+});
