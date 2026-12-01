@@ -14,7 +14,7 @@ test.describe.serial("@preflight panel before connecting", () => {
 
   test("@preflight panel root sends an unconnected admin to the sign-in page, not to an error", async ({ page }) => {
     await webLogin(page, admin);
-    await expect(page).toHaveURL(/\/api\/ext\/biz\/profile\/sign-in/);
+    await expect(page).toHaveURL(/\/(api\/ext\/biz\/profile|extensions\/biz)\/sign-in/);   // access API 2 serves it outside /api/
     await expect(signInButton(page)).toBeVisible();
   });
 
