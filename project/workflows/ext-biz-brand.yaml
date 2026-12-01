@@ -7,7 +7,7 @@ max_active_runs: 1
 params:
   - OP: read
   - SETTINGS_B64: ""
-working_dir: ${FYSO_ROOT}
+working_dir: ../..
 steps:
   - id: operate
     run: node framework/scripts/brand.cjs operate
