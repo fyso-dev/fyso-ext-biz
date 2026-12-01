@@ -72,7 +72,10 @@ function openLogin(text, organization, yaml) {
 }
 
 function webLogin({env = process.env, root = process.cwd(), transport = fetch, run = execFileSync, yaml, log = console.log} = {}) {
-  const sh = (command, args, options = {}) => run(command, args, {cwd: root, env, encoding: 'utf8', stdio: ['pipe', 'pipe', 'pipe'], timeout: 120000, ...options});
+  // The administrator's age key, where the framework keeps it (lib.sh `admin_age_key`).
+  const ageKey = env.SOPS_AGE_KEY_FILE || env.MISE_SOPS_AGE_KEY_FILE || (env.HOME ? path.join(env.HOME, '.config/mise/age.txt') : undefined);
+  const sh = (command, args, options = {}) => run(command, args, {cwd: root, env: {...env, ...(ageKey ? {SOPS_AGE_KEY_FILE: ageKey} : {})},
+    encoding: 'utf8', stdio: ['pipe', 'pipe', 'pipe'], timeout: 120000, ...options});
   const recordFile = () => path.join(dataDir(env), 'web-login-client.json');
   const read = file => { try { return JSON.parse(fs.readFileSync(file, 'utf8')); } catch { return null; } };
   const storedSecrets = () => {
