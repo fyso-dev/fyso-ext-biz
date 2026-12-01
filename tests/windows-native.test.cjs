@@ -52,3 +52,13 @@ test('openmausbot: the command on PATH, or its Node entry on native Windows', ()
   assert.match(args[0].split('\\').join('/'), /npm-openmausbot\/0\.1\.141\/node_modules\/openmausbot\/cli\.js$/);
   assert.deepEqual(args.slice(1), ['bots', '--json']);
 });
+
+test('openmausbot runs through the framework helper where it has one', t => {
+  const fs = require('node:fs'), os = require('node:os'), path = require('node:path');
+  const {ombExec} = require('../extensions/biz/omb.cjs');
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'biz-omb-'));
+  t.after(() => fs.rmSync(root, {recursive: true, force: true}));
+  fs.mkdirSync(path.join(root, 'framework', 'scripts'), {recursive: true});
+  fs.writeFileSync(path.join(root, 'framework', 'scripts', 'omb-cli.cjs'), 'module.exports={ombExec:(args,options)=>JSON.stringify({args,options})};');
+  assert.deepEqual(JSON.parse(ombExec(['models', '--json'], {timeout: 5, root})), {args: ['models', '--json'], options: {timeout: 5}});
+});
