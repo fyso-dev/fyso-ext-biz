@@ -37,20 +37,23 @@ export const hasGrant = (p: Project) => existsSync(grantFile(p));
 export const readFile = (p: Project, rel: string) => readFileSync(join(p.dir, rel), "utf8");
 
 /**
- * The project's own web login (tinyauth at auth.<domain>). Without a Biz profile session the policy then
- * redirects the panel to the extension's sign-in page, so the page may end up there.
+ * The project's own web login (tinyauth at auth.<domain>) with the local password. The login page opens Fyso Business
+ * by itself when reached with a return address, so the password form is opened directly, as the emergency key would be.
+ * Without a Biz profile session the policy then redirects the panel to the extension's sign-in page.
  */
 export async function webLogin(page: Page, p: Project, path = "/?lang=en") {
-  await page.goto(`${p.panel}${path}`);
-  const user = page.getByPlaceholder("username");
-  // Either the login form (no session yet) or, with a session, straight back on the panel host.
-  await Promise.race([user.waitFor({ timeout: 30_000 }), page.waitForURL((u) => u.hostname.startsWith("panel."), { timeout: 30_000 })]).catch(() => undefined);
+  await page.goto(p.panel.replace("//panel.", "//auth.") + "/login");
+  const user = page.getByPlaceholder(/username|usuario/i);
+  // Either the login form (no session yet) or, with a session, the login's signed-in page.
+  await user.waitFor({ timeout: 30_000 }).catch(() => undefined);
   if (await user.isVisible()) {
     await user.fill(p.user);
-    await page.getByPlaceholder("password").fill(p.password);
-    await page.getByRole("button", { name: /^log ?in$/i }).click();
-    await page.waitForURL((u) => u.hostname.startsWith("panel."), { timeout: 30_000 });
+    await page.getByPlaceholder(/password|contraseña/i).fill(p.password);
+    await page.getByRole("button", { name: /^(log ?in|iniciar sesión)$/i }).click();
+    await page.waitForURL((u) => !u.pathname.startsWith("/login"), { timeout: 30_000 });
   }
+  await page.goto(`${p.panel}${path}`);
+  await page.waitForURL((u) => u.hostname.startsWith("panel."), { timeout: 30_000 });
 }
 
 export const signInButton = (page: Page) => page.getByRole("button", { name: /continue with fyso biz|continuar con fyso biz/i });

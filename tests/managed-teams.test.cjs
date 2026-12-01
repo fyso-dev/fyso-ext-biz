@@ -282,19 +282,22 @@ test('without managed access the delivery does nothing', async () => {
   assert.equal(s.mcp.calls.length + s.ui.calls.length + s.h.calls.length, 0);
 });
 
-test('the connection hook runs the people sync and managed delivery only when managed access is configured', () => {
+test('the connection hook runs the web-login setup, people sync and managed delivery only when managed access is configured', () => {
   const {steps, connect} = require('../extensions/biz/connect.cjs');
   const scripts = env => steps(env).map(step => step.script);
   assert.deepEqual(scripts({}), ['extensions/biz/bot.cjs']);
   assert.deepEqual(scripts({FYSO_BIZ_ACCESS_ORGANIZATION: '', FYSO_BIZ_ACCESS_PROJECT: ''}), ['extensions/biz/bot.cjs']);
-  assert.deepEqual(scripts(ENV), ['extensions/biz/bot.cjs', 'extensions/biz/people-sync.cjs', 'extensions/biz/managed-teams.cjs']);
+  const W = 'extensions/biz/web-login.cjs';
+  assert.deepEqual(scripts(ENV), [W, 'extensions/biz/bot.cjs', 'extensions/biz/people-sync.cjs', 'extensions/biz/managed-teams.cjs']);
   // The organization alone is enough: no project, so no people sync.
-  assert.deepEqual(scripts({FYSO_BIZ_ACCESS_ORGANIZATION: ORG}), ['extensions/biz/bot.cjs', 'extensions/biz/managed-teams.cjs']);
-  // A failed people sync does not stop the hook; a failed bot or team delivery fails it.
+  assert.deepEqual(scripts({FYSO_BIZ_ACCESS_ORGANIZATION: ORG}), [W, 'extensions/biz/bot.cjs', 'extensions/biz/managed-teams.cjs']);
+  // A failed people sync or web-login setup does not stop the hook; a failed bot or team delivery fails it.
   const ran = [];
   const run = failing => script => (ran.push(script), script.includes(failing) ? 3 : 0);
   assert.equal(connect({env: ENV, run: run('people-sync')}), 0);
-  assert.deepEqual(ran.splice(0), ['extensions/biz/bot.cjs', 'extensions/biz/people-sync.cjs', 'extensions/biz/managed-teams.cjs']);
+  assert.deepEqual(ran.splice(0), [W, 'extensions/biz/bot.cjs', 'extensions/biz/people-sync.cjs', 'extensions/biz/managed-teams.cjs']);
+  assert.equal(connect({env: ENV, run: run('web-login')}), 0);
+  ran.splice(0);
   assert.equal(connect({env: ENV, run: run('managed-teams')}), 3);
   assert.equal(connect({env: ENV, run: run('bot.cjs')}), 3);
   assert.deepEqual(ran.splice(0).at(-1), 'extensions/biz/bot.cjs');
