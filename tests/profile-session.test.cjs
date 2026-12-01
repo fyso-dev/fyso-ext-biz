@@ -638,3 +638,46 @@ test('a session Biz asks to authorize again is not renewed: it ends with its tok
     {writeHead(status, headers) { Object.assign(out, {status, headers}); return this; }, end() {}});
   assert.deepEqual([out.status, out.headers?.Location], [303, '/api/ext/biz/profile/sign-in']);
 });
+
+// Sign-in with Fyso Business at the web login (web-login.cjs): that provider names the person by their Biz
+// subject in Remote-User and Remote-Email; a local user's address is `<user>@<domain>`.
+function fromBizLogin({identity = 'subject-1'} = {}) {
+  return profileSessions({
+    env, now: () => 1000,
+    auth: {
+      async beginProfile() { return {state: 'auto-state', url: 'https://biz.test/oauth/authorize?state=auto-state'}; },
+      async finishProfile() { return {accessToken: 'token', refreshToken: 'refresh', expiresAt: 9_000_000}; },
+    },
+    access: {invalidate() {}, async identity() { return {subject: identity}; }},
+    sessionStore: {cookieIndex: () => null, create: (_, fields) => ({...fields, index: 'i'}), write() {}, remove() {}},
+  });
+}
+const bizRequest = (path, subject, cookie) => ({url: path, method: 'GET', headers: {'remote-user': subject, 'remote-email': subject, cookie}});
+
+test('someone the web login signed in with Fyso Business goes straight on to Biz, without the button page', async () => {
+  const profiles = fromBizLogin();
+  const started = await invoke(profiles, bizRequest('/profile/sign-in', 'subject-1'));
+  assert.equal(started.status, 303);
+  assert.equal(started.headers.Location, 'https://biz.test/oauth/authorize?state=auto-state');
+  assert.match(started.headers['Set-Cookie'], /^__Host-fyso_biz_profile_state=/);
+  // A local user (the emergency password) still sees the page and chooses.
+  const local = await invoke(profiles, {url: '/profile/sign-in', method: 'GET', headers: {'remote-user': 'admin', 'remote-email': 'admin@demo.test'}});
+  assert.equal(local.status, 200);
+  assert.match(local.body, /<form method="post" action="\/api\/ext\/biz\/profile\/login">/);
+});
+
+test('a panel sign-in after a Fyso Business web login must be the same Biz person', async () => {
+  for (const [identity, status] of [['subject-1', 303], ['someone-else', 403]]) {
+    const profiles = fromBizLogin({identity});
+    const started = await invoke(profiles, bizRequest('/profile/sign-in', 'subject-1'));
+    const cookie = started.headers['Set-Cookie'].split(';')[0];
+    const back = await invoke(profiles, bizRequest('/profile/callback?state=auto-state&code=c', 'subject-1', cookie));
+    assert.equal(back.status, status, identity);
+  }
+});
+
+test('panel publication declares its own provider: its users keep the sign-in page', async () => {
+  const profiles = profileSessions({env: {...env, FYSO_PUBLICATION_SERVICE: 'https://publish.test'}, auth: {}, access: {}});
+  const page = await invoke(profiles, bizRequest('/profile/sign-in', 'ana@example.com'));
+  assert.equal(page.status, 200);
+});

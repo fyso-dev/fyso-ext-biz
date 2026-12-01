@@ -1,5 +1,10 @@
 #!/usr/bin/env bash
 set -euo pipefail
+# Biz-managed access: the web login signs people in with Fyso Business. It needs no Biz
+# connection, so it runs first; a failure keeps the password login and is reported.
+if [[ -n "${FYSO_BIZ_ACCESS_ORGANIZATION:-}" ]]; then
+  node extensions/biz/web-login.cjs || true
+fi
 node extensions/biz/bot.cjs
 # The Biz project's people into the people directory, whenever a people project is
 # configured (`biz_people_project`, or managed access). It uses the project's own Biz

@@ -195,6 +195,35 @@ function profileSessions({env = process.env, auth = store({env}), access = proje
     }
   }
 
+  /**
+   * Whether the web login signed this person in with its Fyso Business provider (web-login.cjs). That
+   * provider names the person by their Biz subject in both `Remote-User` and `Remote-Email`; a local
+   * user's address is `<user>@<domain>`. Panel publication declares its own provider and is left out.
+   */
+  const fromBiz = req => !env.FYSO_PUBLICATION_SERVICE && typeof req.headers['remote-user'] === 'string' &&
+    req.headers['remote-user'] !== '' && req.headers['remote-user'] === req.headers['remote-email'];
+
+  /** Start the `framework_access` sign-in for this gateway user: a 303 to Biz's authorization page. */
+  async function startLogin(res, user) {
+    const callback = new URL('/extensions/biz/oauth/callback', addresses(env).page).href;
+    const request = await auth.beginProfile(callback);
+    const destination = new URL(request.url);
+    const bizOrigin = origin(env.FYSO_BIZ_URL || '');
+    if (destination.origin !== bizOrigin ||
+        destination.protocol !== new URL(bizOrigin).protocol ||
+        destination.pathname !== AUTHORIZATION_PATH) {
+      throw new Error('invalid_authorization_url');
+    }
+    const query = destination.searchParams.toString();
+    const binding = random();
+    pending.set(request.state, {request, user, binding, expiresAt: now() + LOGIN_TTL});
+    res.writeHead(303, {
+      'Cache-Control': 'no-store',
+      Location: `${bizOrigin}${AUTHORIZATION_PATH}?${query}`,
+      'Set-Cookie': cookie(bindingCookie, binding, LOGIN_TTL),
+    }).end();
+  }
+
   // The long operations run in a worker thread (setup-offload.cjs): this process also answers the readiness probe.
   const setupOf = () => (managedSetup ??= require('./setup-offload.cjs').offload(require('./managed-setup.cjs').setup({env, access}), {env}));
 
@@ -210,6 +239,8 @@ function profileSessions({env = process.env, auth = store({env}), access = proje
     const token = await auth.finishProfile(entry.request, url.searchParams.get('code'));
     const identity = await access.identity(token.accessToken);
     if (token.expiresAt - now() < 1000) { respond(res, 403); return; }
+    // A web login made with Fyso Business names the person by their Biz subject: the panel session must be theirs.
+    if (fromBiz(req) && identity.subject !== user) { respond(res, 403); return; }
     // Without a refresh token the session cannot outlive its access token.
     const endsAt = token.refreshToken ? now() + SESSION_MAX : Math.min(now() + SESSION_TTL, token.expiresAt);
 
@@ -336,29 +367,15 @@ function profileSessions({env = process.env, auth = store({env}), access = proje
       }
       switch (req.method + ' ' + url.pathname) {
       case 'GET /profile/sign-in':
+        // Someone the web login just signed in with Fyso Business goes straight on to Biz: the page
+        // would only ask them to choose Fyso Business again.
+        if (fromBiz(req)) { await startLogin(res, user); break; }
         // The login answers 303 to Biz; Chrome applies form-action to that redirect, so the Biz origin must be allowed (never a wildcard).
         signInPage(req, res, origin(env.FYSO_BIZ_URL || ''));
         break;
-      case 'POST /profile/login': {
-        const callback = new URL('/extensions/biz/oauth/callback', addresses(env).page).href;
-        const request = await auth.beginProfile(callback);
-        const destination = new URL(request.url);
-        const bizOrigin = origin(env.FYSO_BIZ_URL || '');
-        if (destination.origin !== bizOrigin ||
-            destination.protocol !== new URL(bizOrigin).protocol ||
-            destination.pathname !== AUTHORIZATION_PATH) {
-          throw new Error('invalid_authorization_url');
-        }
-        const query = destination.searchParams.toString();
-        const binding = random();
-        pending.set(request.state, {request, user, binding, expiresAt: now() + LOGIN_TTL});
-        res.writeHead(303, {
-          'Cache-Control': 'no-store',
-          Location: `${bizOrigin}${AUTHORIZATION_PATH}?${query}`,
-          'Set-Cookie': cookie(bindingCookie, binding, LOGIN_TTL),
-        }).end();
+      case 'POST /profile/login':
+        await startLogin(res, user);
         break;
-      }
       case 'GET /profile/callback':
         await finishLogin(req, res, url, user);
         break;

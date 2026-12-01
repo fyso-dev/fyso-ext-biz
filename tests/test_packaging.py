@@ -102,6 +102,12 @@ class Packaging(unittest.TestCase):
             config = tomllib.loads((project / '.config/mise/conf.d/ext-biz.toml').read_text())
             self.assertEqual(config['env']['FYSO_BIZ_ACCESS_ORGANIZATION'], 'fixture')
             self.assertEqual(config['env']['FYSO_BIZ_ACCESS_PROJECT'], '')
+            # The web login signs people in with Fyso Business through the provider slot; the hook stores both values.
+            provider = (project / 'extensions/biz/tinyauth.providers.yaml').read_text()
+            self.assertIn('scopes: [framework_access]', provider)
+            self.assertIn('clientId: "${FYSO_AUTH_BIZ_LOGIN_CLIENT_ID}"', provider)
+            self.assertIn('clientSecret: "${FYSO_AUTH_BIZ_LOGIN_SECRET}"', provider)
+            self.assertIn('authUrl: "https://fyso.biz/oauth/authorize"', provider)
             # The project is optional; a project without an organization is still refused.
         with tempfile.TemporaryDirectory(prefix='biz-lone-') as temporary:
             lone = Path(temporary)
