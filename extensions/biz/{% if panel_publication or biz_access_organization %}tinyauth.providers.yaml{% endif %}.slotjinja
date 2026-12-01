@@ -1,0 +1,32 @@
+{% if panel_publication %}
+fyso-biz:
+  name: Fyso Biz
+  clientId: {{ biz_sso_client_id | to_json }}
+  clientSecret: "${FYSO_AUTH_BIZ_SSO_SECRET}"
+  authUrl: {{ (biz_url ~ '/oauth/authorize') | to_json }}
+  tokenUrl: {{ (biz_url ~ '/oauth/token') | to_json }}
+  userinfoUrl: {{ (biz_url ~ '/oauth/userinfo') | to_json }}
+  scopes: [perfil]
+  whitelist: [{{ biz_sso_email | to_json }}]
+  claims:
+    username: email
+    name: nombre
+{% elif biz_access_organization %}
+# Sign in to the web login with Fyso Business (web-login.cjs registers the client and stores
+# both values). `framework_access` is the scope every member of the organization can grant;
+# its userinfo names the person by `sub` and their organization. The extension's policy, not
+# this whitelist, decides what each person may open.
+fyso-biz:
+  name: Fyso Business
+  clientId: "${FYSO_AUTH_BIZ_LOGIN_CLIENT_ID}"
+  clientSecret: "${FYSO_AUTH_BIZ_LOGIN_SECRET}"
+  authUrl: {{ (biz_url ~ '/oauth/authorize') | to_json }}
+  tokenUrl: {{ (biz_url ~ '/oauth/token') | to_json }}
+  userinfoUrl: {{ (biz_url ~ '/oauth/userinfo') | to_json }}
+  scopes: [framework_access]
+  whitelist: ["/.+/"]
+  claims:
+    username: sub
+    email: sub
+    groups: organization
+{% endif %}
