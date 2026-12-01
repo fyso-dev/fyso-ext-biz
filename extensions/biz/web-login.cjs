@@ -71,7 +71,27 @@ function openLogin(text, organization, yaml) {
   return changed ? doc.toString() : null;
 }
 
-function webLogin({env = process.env, root = process.cwd(), transport = fetch, run = execFileSync, yaml, log = console.log} = {}) {
+/**
+ * Native Windows has no Bash and no supervisor socket: restart the login through the project's
+ * process-compose on its authenticated loopback (the address and token the framework keeps in
+ * `.data/windows-supervisor`). Nothing to do when the stack is not running.
+ */
+async function restartOnWindows(env, request = fetch) {
+  const state = path.join(env.FYSO_DATA || '.data', 'windows-supervisor');
+  let port, token;
+  try {
+    port = Number(fs.readFileSync(path.join(state, 'port'), 'utf8').trim());
+    token = fs.readFileSync(path.join(state, 'token'), 'utf8').trim();
+  } catch { return false; }
+  if (!Number.isInteger(port) || port < 1024 || port > 65535 || !token) return false;
+  const response = await request(`http://127.0.0.1:${port}/process/restart/web-auth`,
+    {method: 'POST', headers: {'X-PC-Token-Key': token}, redirect: 'error', signal: AbortSignal.timeout(30000)});
+  if (!response.ok) throw Error(`login restart answered ${response.status}`);
+  return true;
+}
+
+function webLogin({env = process.env, root = process.cwd(), transport = fetch, run = execFileSync, yaml, log = console.log,
+  platform = process.platform, restartWindows = () => restartOnWindows(env)} = {}) {
   // The administrator's age key, where the framework keeps it (lib.sh `admin_age_key`).
   const ageKey = env.SOPS_AGE_KEY_FILE || env.MISE_SOPS_AGE_KEY_FILE || (env.HOME ? path.join(env.HOME, '.config/mise/age.txt') : undefined);
   const sh = (command, args, options = {}) => run(command, args, {cwd: root, env: {...env, ...(ageKey ? {SOPS_AGE_KEY_FILE: ageKey} : {})},
@@ -125,7 +145,8 @@ function webLogin({env = process.env, root = process.cwd(), transport = fetch, r
   }
 
   /** The login reads its configuration only when it starts; sessions survive the restart. */
-  function reloadLogin() {
+  async function reloadLogin() {
+    if (platform === 'win32') return void await restartWindows();
     sh('bash', ['-c', 'source framework/scripts/lib.sh && if stack_running; then pc process restart web-auth >/dev/null; fi']);
   }
 
@@ -133,12 +154,12 @@ function webLogin({env = process.env, root = process.cwd(), transport = fetch, r
     if (!enabled(env)) return {enabled: false};
     const registered = await ensureClient();
     const opened = ensureRules();
-    if (registered || opened) reloadLogin();
+    if (registered || opened) await reloadLogin();
     return {enabled: true, registered, opened};
   };
 }
 
-module.exports = {webLogin, openLogin, callback, enabled, PROVIDER, SECRETS};
+module.exports = {webLogin, openLogin, callback, enabled, restartOnWindows, PROVIDER, SECRETS};
 
 if (require.main === module) {
   webLogin()().then(result => {
