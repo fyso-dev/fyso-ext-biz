@@ -4,6 +4,7 @@ Versions are the Git tags of this repository. Earlier releases are described in 
 
 ## Unreleased
 
+- Feature: the Fyso desktop app opens a Biz-managed panel inside its window after a single sign-in in the person's browser, where their Biz session and SSO already are. New route `POST /api/ext/biz/profile/handoff?redirect_uri=http://127.0.0.1:<port>/callback` answers the Biz authorization address as JSON for a loopback redirect (RFC 8252, its own public client `profile-loopback-client.json`); the app brings the code back to the existing callback from its window, so the state, binding cookie, PKCE and organization checks are unchanged. See [Fyso desktop app](docs/integration.md#sign-in-with-fyso-business).
 Native Windows support below needs the framework with panel API 6 and must be released as v0.8.8; the other entries shipped in v0.8.7.
 
 - Native Windows: the extension's workflows (the scheduled sync and dispatch included) start the same way on every system: `working_dir: ../..` (Dagu resolves it from the workflow file; native Windows does not expand `${FYSO_ROOT}` there) and `mise exec -- node framework/scripts/extensions.cjs run biz -- node extensions/biz/<script>.cjs`, the Node entry of `run-ext.sh` (in every framework with extensions). Before, PowerShell handed `run-ext.sh` to the `.sh` file association: the step "succeeded" in a second without running. Linux and macOS run the same programs as before.

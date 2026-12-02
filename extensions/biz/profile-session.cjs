@@ -1,7 +1,7 @@
 const {feedback} = require('./feedback.cjs');
 const path = require('node:path');
 const {createHash, randomBytes} = require('node:crypto');
-const {addresses, dataDir, origin, store} = require('./auth.cjs');
+const {addresses, dataDir, loopbackRedirect, origin, store} = require('./auth.cjs');
 const {profileStore} = require('./profile-store.cjs');
 const {projectAccess, reportOf} = require('./project-access.cjs');
 const {isFrozen} = require('./managed-setup.cjs');
@@ -203,10 +203,17 @@ function profileSessions({env = process.env, auth = store({env}), access = proje
   const fromBiz = req => !env.FYSO_PUBLICATION_SERVICE && typeof req.headers['remote-user'] === 'string' &&
     req.headers['remote-user'] !== '' && req.headers['remote-user'] === req.headers['remote-email'];
 
-  /** Start the `framework_access` sign-in for this gateway user: a 303 to Biz's authorization page. */
-  async function startLogin(res, user) {
-    const callback = new URL('/extensions/biz/oauth/callback', addresses(env).page).href;
-    const request = await auth.beginProfile(callback);
+  /**
+   * Start the `framework_access` sign-in for this gateway user: a 303 to Biz's authorization page.
+   * With `handoff`, the Fyso desktop app's loopback redirect (`http://127.0.0.1:<port>/callback`),
+   * the app opens that page in the person's browser instead, where their Biz session already is,
+   * receives the code on its loopback and brings it back to the callback below from its own window,
+   * which holds the binding cookie. The answer is the page's address, as JSON.
+   */
+  async function startLogin(res, user, handoff = null) {
+    const request = handoff
+      ? await auth.beginLoopbackProfile(handoff)
+      : await auth.beginProfile(new URL('/extensions/biz/oauth/callback', addresses(env).page).href);
     const destination = new URL(request.url);
     const bizOrigin = origin(env.FYSO_BIZ_URL || '');
     if (destination.origin !== bizOrigin ||
@@ -214,14 +221,16 @@ function profileSessions({env = process.env, auth = store({env}), access = proje
         destination.pathname !== AUTHORIZATION_PATH) {
       throw new Error('invalid_authorization_url');
     }
-    const query = destination.searchParams.toString();
+    const location = `${bizOrigin}${AUTHORIZATION_PATH}?${destination.searchParams.toString()}`;
     const binding = random();
     pending.set(request.state, {request, user, binding, expiresAt: now() + LOGIN_TTL});
-    res.writeHead(303, {
-      'Cache-Control': 'no-store',
-      Location: `${bizOrigin}${AUTHORIZATION_PATH}?${query}`,
-      'Set-Cookie': cookie(bindingCookie, binding, LOGIN_TTL),
-    }).end();
+    const bound = cookie(bindingCookie, binding, LOGIN_TTL);
+    if (!handoff) {
+      res.writeHead(303, {'Cache-Control': 'no-store', Location: location, 'Set-Cookie': bound}).end();
+      return;
+    }
+    res.writeHead(200, {'Cache-Control': 'no-store', 'Content-Type': 'application/json', 'Set-Cookie': bound});
+    res.end(JSON.stringify({url: location, state: request.state}));
   }
 
   // The long operations run in a worker thread (setup-offload.cjs): this process also answers the readiness probe.
@@ -350,7 +359,7 @@ function profileSessions({env = process.env, auth = store({env}), access = proje
       await setupRoute(req, res, setupOp);
       return true;
     }
-    if (!['/profile/sign-in', '/profile/login', '/profile/callback', '/profile/logout', '/profile/status', '/profile/mcp-token', '/profile/feedback', '/profile/access'].includes(url.pathname)) return false;
+    if (!['/profile/sign-in', '/profile/login', '/profile/handoff', '/profile/callback', '/profile/logout', '/profile/status', '/profile/mcp-token', '/profile/feedback', '/profile/access'].includes(url.pathname)) return false;
     if (!enabled) {
       respond(res, url.pathname === '/profile/access' ? 204 : 404);
       return true;
@@ -376,6 +385,12 @@ function profileSessions({env = process.env, auth = store({env}), access = proje
       case 'POST /profile/login':
         await startLogin(res, user);
         break;
+      case 'POST /profile/handoff': {
+        const redirect = loopbackRedirect(url.searchParams.get('redirect_uri'));
+        if (!redirect) { respond(res, 400); break; }
+        await startLogin(res, user, redirect);
+        break;
+      }
       case 'GET /profile/callback':
         await finishLogin(req, res, url, user);
         break;

@@ -43,6 +43,8 @@ test('keeps sign-in routes reachable and denies native hosts and unmapped operat
   assert.equal(await check(handler, '/'), 303);
   assert.equal(await check(handler, '/api/ext/biz/profile/sign-in'), 204);
   assert.equal(await check(handler, '/api/ext/biz/profile/login', {method: 'POST'}), 204);
+  assert.equal(await check(handler, '/api/ext/biz/profile/handoff', {method: 'POST'}), 204);
+  assert.equal(await check(handler, '/api/ext/biz/profile/handoff'), 403);
   assert.equal(await check(handler, '/extensions/biz/oauth/callback'), 204);
   assert.equal(await check(handler, '/assets/../config/team.yaml'), 403);
   assert.equal(await check(handler, '/api/agent/remote', {method: 'POST'}), 403);

@@ -109,6 +109,28 @@ test('profile sign-in has its own registration and does not replace the agent gr
   assert.ok(fs.existsSync(path.join(e.FYSO_DATA, 'ext/biz/profile-client.json')));
 });
 
+test('the desktop app\'s loopback sign-in registers its own port-less client and exchanges on the port it used', async (t) => {
+  const e = env(), {transport, calls} = server();
+  t.after(() => fs.rmSync(e.FYSO_DATA, {recursive: true, force: true}));
+  const auth = store({env: e, transport, now: () => 1000});
+  const web = await auth.beginProfile('https://panel.demo.localhost/extensions/biz/oauth/callback');
+  const app = await auth.beginLoopbackProfile('http://127.0.0.1:53111/callback');
+  const register = calls.filter(c => c.url.endsWith('/oauth/register')).map(c => JSON.parse(c.options.body).redirect_uris);
+  assert.deepEqual(register, [['https://panel.demo.localhost/extensions/biz/oauth/callback'], ['http://127.0.0.1/callback']]);
+  assert.equal(new URL(app.url).searchParams.get('redirect_uri'), 'http://127.0.0.1:53111/callback');
+  assert.equal(new URL(app.url).searchParams.get('scope'), 'framework_access');
+  await auth.finishProfile(app, 'code');
+  assert.equal(new URLSearchParams(calls.at(-1).options.body).get('redirect_uri'), 'http://127.0.0.1:53111/callback');
+  // Another port reuses the client; the web callback's client is untouched.
+  await auth.beginLoopbackProfile('http://127.0.0.1:60000/callback');
+  await auth.beginProfile(web.redirectUri);
+  assert.equal(calls.filter(c => c.url.endsWith('/oauth/register')).length, 2);
+  for (const bad of ['http://localhost:53111/callback', 'http://127.0.0.1/callback', 'http://127.0.0.1:80/callback', 'https://127.0.0.1:53111/callback',
+    'http://127.0.0.1:53111/other', 'http://127.0.0.1:53111/callback?x=1', 'http://127.0.0.1:99999/callback', null]) {
+    assert.throws(() => auth.beginLoopbackProfile(bad), {message: 'invalid_redirect'}, String(bad));
+  }
+});
+
 test('profile OAuth failures report the failing step without saving a grant', async t => {
   const {fakeBiz, harness} = require('./helpers/index.cjs');
   const h = harness(t, {grant: false});
