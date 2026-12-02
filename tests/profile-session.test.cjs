@@ -119,6 +119,40 @@ for (const url of ['https://other.test/oauth/authorize', 'https://biz.test/other
   });
 }
 
+test('the desktop app signs in through the person\'s browser and brings the code back from its own window', async () => {
+  const begun = [];
+  const profiles = profileSessions({
+    env, now: () => 1000,
+    auth: {
+      async beginProfile() { throw Error('not the web callback'); },
+      async beginLoopbackProfile(redirect) {
+        begun.push(redirect);
+        return {state: 'app-state', url: 'https://biz.test/oauth/authorize?state=app-state&redirect_uri=x'};
+      },
+      async finishProfile(request, code) {
+        assert.equal(request.state, 'app-state');
+        assert.equal(code, 'app-code');
+        return {accessToken: 'app-token', expiresAt: 7000};
+      },
+    },
+    access: {invalidate() {}, async identity() { return {subject: 'person-1'}; }},
+  });
+  const handoff = (query, user = 'admin') => invoke(profiles, request(`/profile/handoff${query}`, user, {method: 'POST'}));
+  for (const bad of ['', '?redirect_uri=https://evil.test/callback', '?redirect_uri=http://127.0.0.1/callback']) {
+    assert.equal((await handoff(bad)).status, 400, bad);
+  }
+  assert.equal((await invoke(profiles, request('/profile/handoff?redirect_uri=http://127.0.0.1:53111/callback', 'admin'))).status, 405);
+  const started = await handoff('?redirect_uri=http://127.0.0.1:53111/callback');
+  assert.deepEqual(begun, ['http://127.0.0.1:53111/callback']);
+  assert.equal(started.status, 200);
+  assert.deepEqual(JSON.parse(started.body), {url: 'https://biz.test/oauth/authorize?state=app-state&redirect_uri=x', state: 'app-state'});
+  const binding = started.headers['Set-Cookie'].split(';')[0];
+  assert.match(binding, /^__Host-fyso_biz_profile_state=/);
+  // The browser that received the code holds neither the binding nor the app's gateway user.
+  assert.equal((await invoke(profiles, request('/profile/callback?state=app-state&code=app-code', 'person-1'))).status, 400);
+  assert.equal((await invoke(profiles, request('/profile/callback?state=app-state&code=app-code', 'admin', {cookie: binding}))).status, 303);
+});
+
 test('requires a gateway identity on profile routes', async () => {
   const profiles = profileSessions({env, auth: {}, access: {}});
   const result = await invoke(profiles, request('/profile/login', undefined, {method: 'POST'}));

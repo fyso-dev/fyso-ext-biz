@@ -7,6 +7,16 @@ const {writePrivate} = require('./atomic-write.cjs');
 const AGENT_SCOPE = 'mcp';
 const PROFILE_SCOPE = 'framework_access';
 const LOOPBACK = new Set(['localhost', '127.0.0.1', '[::1]']);
+// A native app's redirect (RFC 8252 §7.3): registered without a port, used with the one the app
+// listens on. Only the Fyso desktop app's panel sign-in uses it (profile-session.cjs, handoff).
+const LOOPBACK_CALLBACK = 'http://127.0.0.1/callback';
+const LOOPBACK_REDIRECT = /^http:\/\/127\.0\.0\.1:([1-9][0-9]{3,4})\/callback$/;
+
+/** The app's loopback redirect, or null: `http://127.0.0.1:<port>/callback`, port 1024–65535. */
+function loopbackRedirect(value) {
+  const port = typeof value === 'string' ? Number(LOOPBACK_REDIRECT.exec(value)?.[1]) : NaN;
+  return port >= 1024 && port <= 65535 ? value : null;
+}
 
 /** Biz origin: HTTPS, or HTTP only on a loopback host for local development. */
 function origin(value) {
@@ -59,9 +69,13 @@ function store({env = process.env, transport = fetch, now = Date.now} = {}) {
     return meta;
   }
 
-  /** A public client registered once per Biz origin and callback address. */
+  /**
+   * A public client registered once per Biz origin and callback address. The desktop app's loopback
+   * client has its own file, so it never replaces the panel's web callback client.
+   */
   async function client(meta, redirectUri, scope) {
-    const clientFile = path.join(dir, scope === PROFILE_SCOPE ? 'profile-client.json' : 'client.json');
+    const name = redirectUri === LOOPBACK_CALLBACK ? 'profile-loopback-client.json' : scope === PROFILE_SCOPE ? 'profile-client.json' : 'client.json';
+    const clientFile = path.join(dir, name);
     const saved = readJson(clientFile);
     if (saved?.origin === bizOrigin() && saved.redirectUri === redirectUri && saved.clientId) return saved.clientId;
     let response;
@@ -78,8 +92,8 @@ function store({env = process.env, transport = fetch, now = Date.now} = {}) {
   }
 
   /** Authorization request for the browser; the verifier stays with the caller. */
-  async function begin(redirectUri, scope = AGENT_SCOPE) {
-    const meta = await metadata(), clientId = await client(meta, redirectUri, scope);
+  async function begin(redirectUri, scope = AGENT_SCOPE, registered = redirectUri) {
+    const meta = await metadata(), clientId = await client(meta, registered, scope);
     const verifier = crypto.randomBytes(32).toString('base64url'), state = crypto.randomBytes(24).toString('base64url');
     const url = new URL(meta.authorization_endpoint);
     url.search = new URLSearchParams({response_type: 'code', client_id: clientId, redirect_uri: redirectUri, scope,
@@ -224,8 +238,13 @@ function store({env = process.env, transport = fetch, now = Date.now} = {}) {
   const profileLogout = () => fs.rmSync(profileFile, {force: true});
 
   return {begin: redirectUri => begin(redirectUri), finish, accessToken, status, logout, metadata,
-    beginProfile: redirectUri => begin(redirectUri, PROFILE_SCOPE), finishProfile, refreshProfile, revokeProfile,
+    beginProfile: redirectUri => begin(redirectUri, PROFILE_SCOPE),
+    beginLoopbackProfile: redirectUri => {
+      if (!loopbackRedirect(redirectUri)) throw Error('invalid_redirect');
+      return begin(redirectUri, PROFILE_SCOPE, LOOPBACK_CALLBACK);
+    },
+    finishProfile, refreshProfile, revokeProfile,
     saveProfile, profileAccessToken, profileStatus, profileLogout, profileRef, sharedProfile};
 }
 
-module.exports = {origin, addresses, store, dataDir};
+module.exports = {origin, addresses, store, dataDir, loopbackRedirect};
