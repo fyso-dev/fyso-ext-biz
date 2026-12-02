@@ -14,6 +14,7 @@ const profileRoutes = new Map([
   ['/api/ext/biz/profile/login', 'POST'],
   // The Fyso desktop app's panel sign-in in the person's browser (profile-session.cjs, handoff).
   ['/api/ext/biz/profile/handoff', 'POST'],
+  ['/api/ext/biz/profile/handoff/claim', 'POST'],
   ['/extensions/biz/oauth/callback', 'GET'],
   ['/api/ext/biz/profile/status', 'GET'],
   ['/api/ext/biz/profile/logout', 'POST'],

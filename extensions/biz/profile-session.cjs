@@ -246,10 +246,31 @@ function profileSessions({env = process.env, auth = store({env}), access = proje
     pending.delete(state);
     if (url.searchParams.has('error')) { respond(res, 403); return; }
     const token = await auth.finishProfile(entry.request, url.searchParams.get('code'));
+    const opened = await openSession(req, user, token);
+    if (!opened) { respond(res, 403); return; }
+    respond(res, 303, {Location: '/#/extensions/biz/overview', 'Set-Cookie': [cookie(bindingCookie, '', 0), opened.cookie]});
+    opened.after();
+  }
+
+  /**
+   * The panel grant the Fyso desktop app left when it created this environment opens this window's
+   * session (auth.claimPanelGrant), with the same checks as the callback. 404 when there is none.
+   */
+  async function claimGrant(req, res, user) {
+    const token = await auth.claimPanelGrant?.();
+    if (!token) { respond(res, 404); return; }
+    const opened = await openSession(req, user, token);
+    if (!opened) { respond(res, 403); return; }
+    respond(res, 204, {'Set-Cookie': opened.cookie});
+    opened.after();
+  }
+
+  /** A panel session for this gateway user from a `framework_access` grant, or null when it may not open one. */
+  async function openSession(req, user, token) {
     const identity = await access.identity(token.accessToken);
-    if (token.expiresAt - now() < 1000) { respond(res, 403); return; }
+    if (token.expiresAt - now() < 1000) return null;
     // A web login made with Fyso Business names the person by their Biz subject: the panel session must be theirs.
-    if (fromBiz(req) && identity.subject !== user) { respond(res, 403); return; }
+    if (fromBiz(req) && identity.subject !== user) return null;
     // Without a refresh token the session cannot outlive its access token.
     const endsAt = token.refreshToken ? now() + SESSION_MAX : Math.min(now() + SESSION_TTL, token.expiresAt);
 
@@ -262,17 +283,19 @@ function profileSessions({env = process.env, auth = store({env}), access = proje
     sessions.set(session.index, session);
     if (token.refreshToken) persist(session);
     // A sync paused because the credential expired resumes with the new one: the pause is cleared before the
-    // redirect lands, the sync itself runs right after the response (the panel only needs the state to refresh).
+    // response, the sync itself runs right after it (the panel only needs the state to refresh).
     // The kept grant is this session's from now on (`ref`): the session renews through it.
     let resume = false;
     try { resume = setupOf().reauthorized?.(Object.defineProperty(token, 'ref', {value: session.index})) === true; } catch { /* the sign-in itself succeeded */ }
-    respond(res, 303, {Location: '/#/extensions/biz/overview', 'Set-Cookie': [
-      cookie(bindingCookie, '', 0), cookie(sessionCookie, secret, endsAt - now()),
-    ]});
-    if (resume) setImmediate(async () => {
-      try { await setupOf().sync(); } catch { /* sync records its own failures */ }
-      finally { access.invalidate?.(token.accessToken); }
-    });
+    return {
+      cookie: cookie(sessionCookie, secret, endsAt - now()),
+      after: () => {
+        if (resume) setImmediate(async () => {
+          try { await setupOf().sync(); } catch { /* sync records its own failures */ }
+          finally { access.invalidate?.(token.accessToken); }
+        });
+      },
+    };
   }
 
   async function issueRemoteToken(req, res) {
@@ -359,7 +382,7 @@ function profileSessions({env = process.env, auth = store({env}), access = proje
       await setupRoute(req, res, setupOp);
       return true;
     }
-    if (!['/profile/sign-in', '/profile/login', '/profile/handoff', '/profile/callback', '/profile/logout', '/profile/status', '/profile/mcp-token', '/profile/feedback', '/profile/access'].includes(url.pathname)) return false;
+    if (!['/profile/sign-in', '/profile/login', '/profile/handoff', '/profile/handoff/claim', '/profile/callback', '/profile/logout', '/profile/status', '/profile/mcp-token', '/profile/feedback', '/profile/access'].includes(url.pathname)) return false;
     if (!enabled) {
       respond(res, url.pathname === '/profile/access' ? 204 : 404);
       return true;
@@ -391,6 +414,9 @@ function profileSessions({env = process.env, auth = store({env}), access = proje
         await startLogin(res, user, redirect);
         break;
       }
+      case 'POST /profile/handoff/claim':
+        await claimGrant(req, res, user);
+        break;
       case 'GET /profile/callback':
         await finishLogin(req, res, url, user);
         break;

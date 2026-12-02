@@ -10,6 +10,8 @@ const LOOPBACK = new Set(['localhost', '127.0.0.1', '[::1]']);
 // A native app's redirect (RFC 8252 §7.3): registered without a port, used with the one the app
 // listens on. Only the Fyso desktop app's panel sign-in uses it (profile-session.cjs, handoff).
 const LOOPBACK_CALLBACK = 'http://127.0.0.1/callback';
+// How long a panel grant the desktop app left at creation may wait for the panel to open.
+const PANEL_GRANT_TTL = 24 * 60 * 60 * 1000;
 const LOOPBACK_REDIRECT = /^http:\/\/127\.0\.0\.1:([1-9][0-9]{3,4})\/callback$/;
 
 /** The app's loopback redirect, or null: `http://127.0.0.1:<port>/callback`, port 1024–65535. */
@@ -146,6 +148,29 @@ function store({env = process.env, transport = fetch, now = Date.now} = {}) {
     return profileGrant(await exchange(pending, code, PROFILE_SCOPE), pending.clientId);
   }
 
+  /**
+   * The panel session grant the Fyso desktop app left when it created this environment
+   * (`.data/ext/biz/panel-grant.json`): the person authorized it in the same browser tab as the
+   * agent's connection, so opening the panel in the app needs no second trip to the browser.
+   * One use: the file is removed before anything else. Null when there is none, it is not for
+   * this Biz, or it is older than a day; an access token about to expire is renewed first.
+   */
+  async function claimPanelGrant() {
+    const file = path.join(dir, 'panel-grant.json');
+    const saved = readJson(file);
+    if (!saved) return null;
+    fs.rmSync(file, {force: true});
+    const left = typeof saved.connectedAt === 'string' ? Date.parse(saved.connectedAt) : NaN;
+    if (saved.origin !== bizOrigin() || typeof saved.clientId !== 'string' || !saved.clientId ||
+        typeof saved.accessToken !== 'string' || !Number.isFinite(left) || now() - left > PANEL_GRANT_TTL) return null;
+    const refreshToken = typeof saved.refreshToken === 'string' && saved.refreshToken ? saved.refreshToken : null;
+    if (!(saved.expiresAt - now() > 60000)) return refreshToken ? refreshProfile({clientId: saved.clientId, refreshToken}) : null;
+    const grant = {accessToken: saved.accessToken, expiresAt: saved.expiresAt};
+    Object.defineProperties(grant, {refreshToken: {value: refreshToken}, clientId: {value: saved.clientId},
+      lifetime: {value: saved.expiresAt - now()}});
+    return grant;
+  }
+
   /** Spend a panel session's rotating refresh token once; the caller stores the new one before using it. */
   async function refreshProfile({clientId, refreshToken}) {
     const body = await grant(await metadata(), {grant_type: 'refresh_token', refresh_token: refreshToken, client_id: clientId});
@@ -243,7 +268,7 @@ function store({env = process.env, transport = fetch, now = Date.now} = {}) {
       if (!loopbackRedirect(redirectUri)) throw Error('invalid_redirect');
       return begin(redirectUri, PROFILE_SCOPE, LOOPBACK_CALLBACK);
     },
-    finishProfile, refreshProfile, revokeProfile,
+    finishProfile, claimPanelGrant, refreshProfile, revokeProfile,
     saveProfile, profileAccessToken, profileStatus, profileLogout, profileRef, sharedProfile};
 }
 

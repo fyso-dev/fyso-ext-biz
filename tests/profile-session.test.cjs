@@ -153,6 +153,32 @@ test('the desktop app signs in through the person\'s browser and brings the code
   assert.equal((await invoke(profiles, request('/profile/callback?state=app-state&code=app-code', 'admin', {cookie: binding}))).status, 303);
 });
 
+test('the panel grant the desktop app left opens its window\'s session once, with the callback\'s checks', async () => {
+  let left = [];
+  const grant = (subject = 'person-1') => {
+    const token = {accessToken: `token-${subject}`, expiresAt: 7000};
+    Object.defineProperties(token, {refreshToken: {value: 'refresh'}, clientId: {value: 'app-client'}, lifetime: {value: 6000}});
+    return token;
+  };
+  const profiles = profileSessions({
+    env, now: () => 1000,
+    auth: {async claimPanelGrant() { return left.shift() ?? null; }},
+    access: {invalidate() {}, async identity(token) { return {subject: token.slice('token-'.length)}; }},
+    sessionStore: {create: (secret, fields) => ({index: secret.slice(0, 8), ...fields}), write() {}, remove() {}, cookieIndex: () => null},
+  });
+  const claim = (user, headers = {}) => invoke(profiles, {url: '/profile/handoff/claim', method: 'POST', headers: {'remote-user': user, ...headers}});
+  assert.equal((await claim('admin')).status, 404, 'nothing left');
+  left = [grant()];
+  const claimed = await claim('admin');
+  assert.equal(claimed.status, 204);
+  assert.match(claimed.headers['Set-Cookie'], /^__Host-fyso_biz_profile=[^;]+; Path=\/; HttpOnly; SameSite=Lax/);
+  assert.equal((await claim('admin')).status, 404, 'one use');
+  // A web login made with Fyso Business must be the same person as the grant.
+  left = [grant('person-2')];
+  assert.equal((await claim('person-1', {'remote-email': 'person-1'})).status, 403);
+  assert.equal((await invoke(profiles, request('/profile/handoff/claim', 'admin'))).status, 405);
+});
+
 test('requires a gateway identity on profile routes', async () => {
   const profiles = profileSessions({env, auth: {}, access: {}});
   const result = await invoke(profiles, request('/profile/login', undefined, {method: 'POST'}));
