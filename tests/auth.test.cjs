@@ -131,6 +131,35 @@ test('the desktop app\'s loopback sign-in registers its own port-less client and
   }
 });
 
+test('the panel grant the desktop app left is used once, only for this Biz and within a day, renewed when about to expire', async (t) => {
+  const e = env(), {transport, calls} = server();
+  t.after(() => fs.rmSync(e.FYSO_DATA, {recursive: true, force: true}));
+  let now = Date.parse('2026-12-01T12:00:00Z');
+  const auth = store({env: e, transport, now: () => now});
+  const dir = path.join(e.FYSO_DATA, 'ext', 'biz'), file = path.join(dir, 'panel-grant.json');
+  fs.mkdirSync(dir, {recursive: true});
+  const leave = grant => fs.writeFileSync(file, JSON.stringify({origin: BIZ, clientId: 'app-client', accessToken: 'panel-access',
+    refreshToken: 'panel-refresh', expiresAt: now + 3600000, connectedAt: new Date(now).toISOString(), ...grant}));
+  assert.equal(await auth.claimPanelGrant(), null, 'none left');
+  leave({});
+  const grant = await auth.claimPanelGrant();
+  assert.deepEqual(grant, {accessToken: 'panel-access', expiresAt: now + 3600000});
+  assert.equal(grant.refreshToken, 'panel-refresh');
+  assert.equal(grant.clientId, 'app-client');
+  assert.equal(fs.existsSync(file), false, 'one use');
+  assert.equal(await auth.claimPanelGrant(), null);
+  for (const bad of [{origin: 'https://other.invalid'}, {connectedAt: new Date(now - 25 * 3600000).toISOString()}, {clientId: ''}]) {
+    leave(bad);
+    assert.equal(await auth.claimPanelGrant(), null, JSON.stringify(bad));
+    assert.equal(fs.existsSync(file), false);
+  }
+  leave({expiresAt: now + 1000});
+  const renewed = await auth.claimPanelGrant();
+  assert.equal(renewed.accessToken, 'access-1');
+  const form = new URLSearchParams(calls.at(-1).options.body);
+  assert.deepEqual([form.get('grant_type'), form.get('refresh_token'), form.get('client_id')], ['refresh_token', 'panel-refresh', 'app-client']);
+});
+
 test('profile OAuth failures report the failing step without saving a grant', async t => {
   const {fakeBiz, harness} = require('./helpers/index.cjs');
   const h = harness(t, {grant: false});

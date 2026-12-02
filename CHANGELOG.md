@@ -4,6 +4,10 @@ Versions are the Git tags of this repository. Earlier releases are described in 
 
 ## Unreleased
 
+- Feature: a new Fyso desktop app environment opens its panel without a second trip to the browser. The app asks for the person's panel session in the same browser tab as the environment's connection and leaves that grant in `.data/ext/biz/panel-grant.json`; `POST /api/ext/biz/profile/handoff/claim` opens the panel session from it once (same Biz origin, within a day, the callback's checks) and answers 404 when there is none. See [Desktop app: the grant left at creation](docs/integration.md#sign-in-with-fyso-business).
+
+## v0.8.9
+
 - Feature: the Fyso desktop app opens a Biz-managed panel inside its window after a single sign-in in the person's browser, where their Biz session and SSO already are. New route `POST /api/ext/biz/profile/handoff?redirect_uri=http://127.0.0.1:<port>/callback` answers the Biz authorization address as JSON for a loopback redirect (RFC 8252, its own public client `profile-loopback-client.json`); the app brings the code back to the existing callback from its window, so the state, binding cookie, PKCE and organization checks are unchanged. See [Fyso desktop app](docs/integration.md#sign-in-with-fyso-business).
 Native Windows support below needs the framework with panel API 6 and must be released as v0.8.8; the other entries shipped in v0.8.7.
 
