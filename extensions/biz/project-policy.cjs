@@ -6,34 +6,41 @@ const path = require('node:path');
 const {addresses} = require('./auth.cjs');
 
 const apiSignIn = '/api/ext/biz/profile/sign-in';
+const apiLogin = '/api/ext/biz/profile/login';
 const navigationSignIn = '/extensions/biz/sign-in';
 const profileRoutes = new Map([
-  [apiSignIn, 'GET'],
-  [navigationSignIn, 'GET'],
-  ['/api/panel-access', 'GET'],
-  ['/api/ext/biz/profile/login', 'POST'],
+  [apiSignIn, ['GET']],
+  [navigationSignIn, ['GET']],
+  ['/api/panel-access', ['GET']],
+  // GET goes straight to Biz (the policy's redirect); POST is the sign-in page's button.
+  [apiLogin, ['GET', 'POST']],
   // The Fyso desktop app's panel sign-in in the person's browser (profile-session.cjs, handoff).
-  ['/api/ext/biz/profile/handoff', 'POST'],
-  ['/api/ext/biz/profile/handoff/claim', 'POST'],
-  ['/extensions/biz/oauth/callback', 'GET'],
-  ['/api/ext/biz/profile/status', 'GET'],
-  ['/api/ext/biz/profile/logout', 'POST'],
-  ['/api/ext/biz/profile/mcp-token', 'POST'],
+  ['/api/ext/biz/profile/handoff', ['POST']],
+  ['/api/ext/biz/profile/handoff/claim', ['POST']],
+  ['/extensions/biz/oauth/callback', ['GET']],
+  ['/api/ext/biz/profile/status', ['GET']],
+  ['/api/ext/biz/profile/logout', ['POST']],
+  ['/api/ext/biz/profile/mcp-token', ['POST']],
   // Managed setup: the profile session is the credential; Biz decides what it may do.
-  ['/api/ext/biz/profile/setup/status', 'GET'],
-  ...['preview', 'publish-preview', 'confirm', 'cancel', 'publish', 'merge', 'disconnect'].map(op => [`/api/ext/biz/profile/setup/${op}`, 'POST']),
+  ['/api/ext/biz/profile/setup/status', ['GET']],
+  ...['preview', 'publish-preview', 'confirm', 'cancel', 'publish', 'merge', 'disconnect'].map(op => [`/api/ext/biz/profile/setup/${op}`, ['POST']]),
 ]);
 const shell = /^\/(?:index\.html|assets\/[a-z0-9_./-]+|favicon\.[a-z0-9]+)?$/i;
 const read = new Set(['GET', 'HEAD']);
 
-// Where an unsigned person is sent. Firefox labels the redirect from `/` cross-site and the gateway
-// refuses cross-site /api/*, so a framework with access API 2 serves the page outside /api/.
-function signInOf(root) {
+// Where an unsigned person is sent: the automatic login, which goes straight to Biz. Firefox labels the
+// redirect from `/` cross-site and the gateway refuses cross-site /api/*, so a framework with access API 2
+// serves it outside /api/: its sign-in path, where `auto=1` makes the page start the login by itself (and a
+// route that drops the query shows the page, which works as before).
+function signInOf(root, returnTo) {
+  let navigation = false;
   try {
-    return JSON.parse(fs.readFileSync(path.join(root, 'framework/panel/access-api.json'), 'utf8')).version >= 2 ? navigationSignIn : apiSignIn;
-  } catch {
-    return apiSignIn;
-  }
+    navigation = JSON.parse(fs.readFileSync(path.join(root, 'framework/panel/access-api.json'), 'utf8')).version >= 2;
+  } catch { /* an older framework */ }
+  const query = new URLSearchParams(navigation ? {auto: '1'} : {});
+  if (returnTo) query.set('return_to', returnTo);
+  const text = query.toString();
+  return `${navigation ? navigationSignIn : apiLogin}${text ? `?${text}` : ''}`;
 }
 
 const exact = new Map([
@@ -205,12 +212,19 @@ function projectPolicy({env = process.env, profiles, access = projectAccess({env
     // changes state, so it needs the Biz page and is refused while frozen.
     const login = sub === 'biz';
     if (login && !(method === 'GET' && (path === '/login' || path === '/callback'))) return reply(403);
-    const permission = login ? 'page:extension:biz' : hostCapability(sub);
+    // The agent's connection is the project's single grant (bots, Biz page reads): only a Biz administrator sets it.
+    const permission = login ? 'action:biz:connect-agent' : hostCapability(sub);
     if (!permission) return reply(403);
     const session = await profiles.forUser?.(req.headers['remote-user']) ?? null;
     if (!session) {
       if (method === 'GET' && path === '/') {
-        try { return res.writeHead(303, {'Cache-Control': 'no-store', Location: new URL(signInOf(root), addresses(env).page).href}).end(); } catch { /* no public address */ }
+        // The person comes back to this host once signed in.
+        try {
+          const page = new URL(addresses(env).page);
+          const back = new URL('/', page.origin);
+          back.hostname = `${sub}.${env.FYSO_WEB_DOMAIN}`;
+          return res.writeHead(303, {'Cache-Control': 'no-store', Location: new URL(signInOf(root, back.href), page).href}).end();
+        } catch { /* no public address */ }
       }
       return reply(403);
     }
@@ -247,7 +261,7 @@ function projectPolicy({env = process.env, profiles, access = projectAccess({env
       profiles.revoke(req);
       return reply(204);
     }
-    if (profileRoutes.get(path) === method) return reply(204);
+    if (profileRoutes.get(path)?.includes(method)) return reply(204);
 
     if (!session) return reply(403);
     const entryOnly = read.has(method) && (shell.test(path) || panelMetadata.has(path) || path === '/api/session');

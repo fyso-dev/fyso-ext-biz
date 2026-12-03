@@ -27,6 +27,7 @@
     "connectScope": "You will sign in at {{host}}. Everyone using this panel works with that account.",
     "connectionError": "We could not reach Fyso Business. Try again in a moment.",
     "restart": "Sign-in is not available yet. Restart the project (mise run down and mise run up) and try again.",
+    "connectAdminOnly": "Only a Fyso Biz administrator can connect this project's agent. Ask one to connect it; you sign in with your own account.",
     "credentialsTitle": "Prefer a personal token?",
     "credentialsDescription": "Create a token in Fyso Business → Connect my agents and save it with mise run secrets as BOT_FYSO_BIZ_TOKEN.",
     "configError": "Could not read the project configuration.",

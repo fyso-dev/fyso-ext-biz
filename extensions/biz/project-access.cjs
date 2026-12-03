@@ -1,6 +1,6 @@
 const {createHash} = require('node:crypto');
 const {origin} = require('./auth.cjs');
-const {allows, expandCapabilities, inventoryOf} = require('./department-capabilities.cjs');
+const {allows, expandCapabilities, inventoryOf, withLegacyConnectAgent} = require('./department-capabilities.cjs');
 
 const text = value => typeof value === 'string' && value ? value : null;
 const level = value => Number.isSafeInteger(value) && value >= 0 ? value : 0;
@@ -98,7 +98,8 @@ function projectAccess({env = process.env, transport = fetch, now = Date.now, ro
           profile.organization !== env.FYSO_BIZ_ACCESS_ORGANIZATION) {
         throw Error('invalid_biz_profile');
       }
-      return {subject: profile.sub};
+      // Biz's framework_access userinfo has no email today; when it sends one the panel session checks it.
+      return {subject: profile.sub, ...(typeof profile.email === 'string' && profile.email ? {email: profile.email} : {})};
     },
 
     async can(profileToken, capability) {
@@ -181,7 +182,7 @@ function projectAccess({env = process.env, transport = fetch, now = Date.now, ro
         ...(report.recipients_pending > 0 && Number.isSafeInteger(report.recipients_pending) ? {recipientsPending: report.recipients_pending} : {}),
         ...(report.frozen === true ? {frozen: true} : {})};
       // TEMPORARY: until Biz sends page/action capabilities (department mode only).
-      return env.FYSO_BIZ_ACCESS_PROJECT ? base : expandCapabilities(base, {inventory: inventoryOf(root)});
+      return env.FYSO_BIZ_ACCESS_PROJECT ? withLegacyConnectAgent(base) : expandCapabilities(base, {inventory: inventoryOf(root)});
     },
 
     /** Register this installation's age public key for the organization's setup (one per person). */

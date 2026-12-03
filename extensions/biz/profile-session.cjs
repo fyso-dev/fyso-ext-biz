@@ -12,6 +12,10 @@ const LOGIN_TTL = 10 * 60 * 1000;
 const SESSION_TTL = 60 * 60 * 1000;
 // Upper bound of a panel session, and of its cookie. Biz ends it sooner by refusing a renewal.
 const SESSION_MAX = 30 * 24 * 60 * 60 * 1000;
+// A session nobody used for this long ends (and its grant is revoked), whatever its absolute limit.
+const SESSION_IDLE = 7 * 24 * 60 * 60 * 1000;
+// Use is recorded (and stored) at most this often: the idle limit is that precise, and the store is not written per request.
+const TOUCH_EVERY = 10 * 60 * 1000;
 // Renew the access token this long before it expires, or at half its life if that is shorter.
 const REFRESH_AHEAD = 5 * 60 * 1000;
 const AUTHORIZATION_PATH = '/oauth/authorize';
@@ -21,12 +25,31 @@ const messages = {
   en: {title: 'Sign in with Fyso Biz', description: 'Use your Fyso Biz account to access this project.', button: 'Continue with Fyso Biz'},
   es: {title: 'Ingresá con Fyso Biz', description: 'Usá tu cuenta de Fyso Biz para acceder a este proyecto.', button: 'Continuar con Fyso Biz'},
 };
+// Why a sign-in ended without a session. The page shows it instead of redirecting again, so a refusal never loops.
+const errors = {
+  en: {
+    access_denied: 'Fyso Biz did not authorize the sign-in.',
+    identity_mismatch: 'This Fyso Biz account is not the person signed in to this project. Sign in with the same account.',
+    sign_in_refused: 'This Fyso Biz account cannot open a session here.',
+    invalid_state: 'The sign-in expired or was started in another browser. Start it again.',
+    sign_in_failed: 'Fyso Biz could not be reached to finish the sign-in. Try again.',
+  },
+  es: {
+    access_denied: 'Fyso Biz no autorizó el ingreso.',
+    identity_mismatch: 'Esta cuenta de Fyso Biz no es la persona que ingresó a este proyecto. Ingresá con la misma cuenta.',
+    sign_in_refused: 'Esta cuenta de Fyso Biz no puede abrir una sesión acá.',
+    invalid_state: 'El ingreso venció o se inició en otro navegador. Empezalo de nuevo.',
+    sign_in_failed: 'No se pudo contactar a Fyso Biz para terminar el ingreso. Probá de nuevo.',
+  },
+};
+const emailLike = value => typeof value === 'string' && /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(value);
+const DEFAULT_RETURN = '/#/extensions/biz/overview';
 
 // The sign-in page is self-contained: it is shown before the person has a panel session, so it
 // loads nothing from the panel. Fyso's product tokens (the panel's values) in both themes, the
 // mark inlined, and the one stylesheet admitted by its hash, so the policy needs no 'unsafe-inline'.
-const SIGN_IN_CSS = `:root{--bg:#f5f5f6;--surface:#fff;--text:#26252d;--mute:#6b6a75;--line:rgba(38,37,45,.12);--accent:#6e1fff;--accent-hover:#5a14d6;--focus:#6e1fff;--shadow:0 1px 2px rgba(10,10,15,.06),0 8px 24px -16px rgba(10,10,15,.18);--mark:none}
-@media (prefers-color-scheme:dark){:root{color-scheme:dark;--bg:#0e0e12;--surface:#26252d;--text:#fff;--mute:#9c9ba5;--line:rgba(255,255,255,.10);--accent-hover:#8f55ff;--focus:#e0d0ff;--shadow:none;--mark:brightness(0) invert(1)}}
+const SIGN_IN_CSS = `:root{--bg:#f5f5f6;--surface:#fff;--text:#26252d;--mute:#6b6a75;--line:rgba(38,37,45,.12);--accent:#6e1fff;--accent-hover:#5a14d6;--focus:#6e1fff;--shadow:0 1px 2px rgba(10,10,15,.06),0 8px 24px -16px rgba(10,10,15,.18);--mark:none;--err:#b3261e}
+@media (prefers-color-scheme:dark){:root{color-scheme:dark;--err:#ff8a80;--bg:#0e0e12;--surface:#26252d;--text:#fff;--mute:#9c9ba5;--line:rgba(255,255,255,.10);--accent-hover:#8f55ff;--focus:#e0d0ff;--shadow:none;--mark:brightness(0) invert(1)}}
 *{box-sizing:border-box}
 body{margin:0;min-height:100vh;display:grid;place-items:center;padding:24px;background:var(--bg);color:var(--text);font:400 14px/21px "Gilroy",ui-sans-serif,system-ui,-apple-system,"Segoe UI",sans-serif}
 main{width:100%;max-width:400px;background:var(--surface);border:1px solid var(--line);border-radius:12px;box-shadow:var(--shadow);padding:28px;display:flex;flex-direction:column;gap:14px}
@@ -34,6 +57,7 @@ main{width:100%;max-width:400px;background:var(--surface);border:1px solid var(-
 .brand img{width:28px;height:auto;filter:var(--mark)}
 h1{margin:6px 0 0;font:700 20px/26px "Demo","Gilroy",ui-sans-serif,system-ui,sans-serif;letter-spacing:-.015em}
 p{margin:0;color:var(--mute)}
+p.error{color:var(--err)}
 form{margin:6px 0 0}
 button{appearance:none;width:100%;height:40px;padding:0 18px;border:0;border-radius:999px;background:var(--accent);color:#fff;font:inherit;font-weight:700;cursor:pointer;transition:background 220ms cubic-bezier(.6,0,.2,1)}
 button:hover{background:var(--accent-hover)}
@@ -50,17 +74,18 @@ function mark() {
   return markUri;
 }
 
-function signInPage(req, res, bizOrigin) {
+function signInPage(req, res, bizOrigin, {status = 200, error} = {}) {
   const language = /^en\b/i.test(req.headers['accept-language'] || '') ? 'en' : 'es';
   const {title, description, button} = messages[language];
-  res.writeHead(200, {
+  const reason = Object.hasOwn(errors.en, error) ? errors[language][error] : '';
+  res.writeHead(status, {
     'Cache-Control': 'no-store',
     'Content-Type': 'text/html; charset=utf-8',
     'Content-Security-Policy': `default-src 'none'; style-src 'sha256-${SIGN_IN_CSS_HASH}'; img-src data:; form-action 'self' ${bizOrigin}; frame-ancestors 'none'; base-uri 'none'`,
   });
   const logo = mark();
   res.end(`<!doctype html><html lang="${language}"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-<title>${title}</title><style>${SIGN_IN_CSS}</style><main><div class="brand">${logo ? `<img src="${logo}" alt="">` : ''}Fyso</div><h1>${title}</h1><p>${description}</p>
+<title>${title}</title><style>${SIGN_IN_CSS}</style><main><div class="brand">${logo ? `<img src="${logo}" alt="">` : ''}Fyso</div><h1>${title}</h1>${reason ? `<p class="error" role="alert">${reason}</p>` : ''}<p>${description}</p>
 <form method="post" action="/api/ext/biz/profile/login"><button type="submit">${button}</button></form></main></html>`);
 }
 
@@ -114,6 +139,24 @@ function profileSessions({env = process.env, auth = store({env}), access = proje
   function live(session) {
     if (!session || session.ended) return null;
     if (session.endsAt <= now()) { end(session); return null; }
+    // A record from before use was kept starts its idle time at the first look.
+    session.lastSeenAt ??= now();
+    if (now() - session.lastSeenAt > SESSION_IDLE) {
+      // Nobody used it for a week: it ends and its grant goes with it, unless the managed setup keeps that grant.
+      const shared = handedOver(session);
+      end(session);
+      if (session.refreshToken && !shared) Promise.resolve(auth.revokeProfile?.({clientId: session.clientId, refreshToken: session.refreshToken})).catch(() => {});
+      return null;
+    }
+    return session;
+  }
+
+  /** Records that the person is using the session (at most every TOUCH_EVERY: memory, and the store when it keeps it). */
+  function touch(session) {
+    if (session && !session.ended && now() - session.lastSeenAt >= TOUCH_EVERY) {
+      session.lastSeenAt = now();
+      if (session.refreshToken || handedOver(session)) persist(session);
+    }
     return session;
   }
 
@@ -177,7 +220,7 @@ function profileSessions({env = process.env, auth = store({env}), access = proje
   /** The signed-in person of this browser and gateway user, with a usable access token, or null. */
   async function current(req) {
     const session = fromCookie(req);
-    return session && session.user === req.headers['remote-user'] ? fresh(session) : null;
+    return session && session.user === req.headers['remote-user'] ? touch(await fresh(session)) : null;
   }
 
   function revoke(req) {
@@ -204,13 +247,33 @@ function profileSessions({env = process.env, auth = store({env}), access = proje
     req.headers['remote-user'] !== '' && req.headers['remote-user'] === req.headers['remote-email'];
 
   /**
+   * Where a sign-in may send the person back to: a path of the panel's own origin, or an address on the
+   * panel's scheme and port at the panel or any host of the project (`<app>.<domain>`), which is where the
+   * policy sent them from. Anything else (another site, userinfo, a backslash, the sign-in routes
+   * themselves) is null and the panel's overview is used.
+   */
+  function returnTarget(raw) {
+    if (typeof raw !== 'string' || !raw || raw.length > 2048 || /[\u0000-\u001f\u007f\\]/.test(raw)) return null;
+    try {
+      const page = new URL(addresses(env).page);
+      const target = new URL(raw, page.origin);
+      const domain = env.FYSO_WEB_DOMAIN.toLowerCase();
+      const host = target.hostname.toLowerCase();
+      if (target.protocol !== page.protocol || target.port !== page.port || target.username || target.password ||
+          (host !== page.hostname.toLowerCase() && !host.endsWith(`.${domain}`))) return null;
+      if (/^\/(?:api\/ext\/biz\/profile|extensions\/biz\/(?:sign-in|oauth))(?:\/|$)/.test(target.pathname)) return null;
+      return target.origin === page.origin ? `${target.pathname}${target.search}${target.hash}` : target.href;
+    } catch { return null; }
+  }
+
+  /**
    * Start the `framework_access` sign-in for this gateway user: a 303 to Biz's authorization page.
    * With `handoff`, the Fyso desktop app's loopback redirect (`http://127.0.0.1:<port>/callback`),
    * the app opens that page in the person's browser instead, where their Biz session already is,
    * receives the code on its loopback and brings it back to the callback below from its own window,
    * which holds the binding cookie. The answer is the page's address, as JSON.
    */
-  async function startLogin(res, user, handoff = null) {
+  async function startLogin(res, user, handoff = null, returnTo = null) {
     const request = handoff
       ? await auth.beginLoopbackProfile(handoff)
       : await auth.beginProfile(new URL('/extensions/biz/oauth/callback', addresses(env).page).href);
@@ -223,7 +286,7 @@ function profileSessions({env = process.env, auth = store({env}), access = proje
     }
     const location = `${bizOrigin}${AUTHORIZATION_PATH}?${destination.searchParams.toString()}`;
     const binding = random();
-    pending.set(request.state, {request, user, binding, expiresAt: now() + LOGIN_TTL});
+    pending.set(request.state, {request, user, binding, returnTo, expiresAt: now() + LOGIN_TTL});
     const bound = cookie(bindingCookie, binding, LOGIN_TTL);
     if (!handoff) {
       res.writeHead(303, {'Cache-Control': 'no-store', Location: location, 'Set-Cookie': bound}).end();
@@ -233,22 +296,37 @@ function profileSessions({env = process.env, auth = store({env}), access = proje
     res.end(JSON.stringify({url: location, state: request.state}));
   }
 
+  /**
+   * `GET /profile/login`: straight to Biz, no page to click. A browser that already holds this gateway
+   * user's session goes on to `return_to` instead, so a host that lost track of it (after a restart) finds it again.
+   */
+  async function automaticLogin(req, res, url, user) {
+    const target = returnTarget(url.searchParams.get('return_to'));
+    if (await current(req)) { respond(res, 303, {Location: target || DEFAULT_RETURN}); return; }
+    await startLogin(res, user, null, target);
+  }
+
   // The long operations run in a worker thread (setup-offload.cjs): this process also answers the readiness probe.
   const setupOf = () => (managedSetup ??= require('./setup-offload.cjs').offload(require('./managed-setup.cjs').setup({env, access}), {env}));
 
   async function finishLogin(req, res, url, user) {
+    // A sign-in that ends without a session shows the page with the reason and never redirects again.
+    const refuse = (status, error) => signInPage(req, res, origin(env.FYSO_BIZ_URL || ''), {status, error});
     const state = url.searchParams.get('state');
     const entry = pending.get(state);
     if (!entry || entry.user !== user || entry.binding !== cookieValue(req, bindingCookie)) {
-      respond(res, 400);
+      refuse(400, 'invalid_state');
       return;
     }
     pending.delete(state);
-    if (url.searchParams.has('error')) { respond(res, 403); return; }
-    const token = await auth.finishProfile(entry.request, url.searchParams.get('code'));
-    const opened = await openSession(req, user, token);
-    if (!opened) { respond(res, 403); return; }
-    respond(res, 303, {Location: '/#/extensions/biz/overview', 'Set-Cookie': [cookie(bindingCookie, '', 0), opened.cookie]});
+    if (url.searchParams.has('error')) { refuse(403, 'access_denied'); return; }
+    let opened;
+    try {
+      const token = await auth.finishProfile(entry.request, url.searchParams.get('code'));
+      opened = await openSession(req, user, token);
+    } catch { refuse(502, 'sign_in_failed'); return; }
+    if (opened.error) { refuse(403, opened.error); return; }
+    respond(res, 303, {Location: entry.returnTo || DEFAULT_RETURN, 'Set-Cookie': [cookie(bindingCookie, '', 0), opened.cookie]});
     opened.after();
   }
 
@@ -260,17 +338,35 @@ function profileSessions({env = process.env, auth = store({env}), access = proje
     const token = await auth.claimPanelGrant?.();
     if (!token) { respond(res, 404); return; }
     const opened = await openSession(req, user, token);
-    if (!opened) { respond(res, 403); return; }
+    if (opened.error) { respond(res, 403); return; }
     respond(res, 204, {'Set-Cookie': opened.cookie});
     opened.after();
   }
 
-  /** A panel session for this gateway user from a `framework_access` grant, or null when it may not open one. */
+  /** A panel session for this gateway user from a `framework_access` grant, or `{error}` (a code of `errors`) when it may not open one. */
   async function openSession(req, user, token) {
+    let opened;
+    try { opened = await openSessionChecked(req, user, token); } catch (error) { discard(token); throw error; }
+    if (opened.error) discard(token);
+    return opened;
+  }
+
+  /** A grant that opened no session is of no use to anyone: revoked at Biz, best effort. */
+  function discard(token) {
+    if (token?.refreshToken) Promise.resolve(auth.revokeProfile?.({clientId: token.clientId, refreshToken: token.refreshToken})).catch(() => {});
+  }
+
+  async function openSessionChecked(req, user, token) {
     const identity = await access.identity(token.accessToken);
-    if (token.expiresAt - now() < 1000) return null;
+    if (token.expiresAt - now() < 1000) return {error: 'sign_in_refused'};
     // A web login made with Fyso Business names the person by their Biz subject: the panel session must be theirs.
-    if (fromBiz(req) && identity.subject !== user) return null;
+    if (fromBiz(req) && identity.subject !== user) return {error: 'sign_in_refused'};
+    // A web login whose user is an email address (another provider) must be the same person Biz signed in. A Biz
+    // that sends no email in the profile cannot be checked this way, and keeps the checks above.
+    if (emailLike(user) && typeof identity.email === 'string' && identity.email &&
+        identity.email.toLowerCase() !== user.toLowerCase()) {
+      return {error: 'identity_mismatch'};
+    }
     // Without a refresh token the session cannot outlive its access token.
     const endsAt = token.refreshToken ? now() + SESSION_MAX : Math.min(now() + SESSION_TTL, token.expiresAt);
 
@@ -279,7 +375,7 @@ function profileSessions({env = process.env, auth = store({env}), access = proje
     access.invalidate?.(token.accessToken);
     const session = sessionStore.create(secret, {user, subject: identity.subject, clientId: token.clientId,
       accessToken: token.accessToken, refreshToken: token.refreshToken || '', accessExpiresAt: token.expiresAt,
-      accessLifetime: token.lifetime, endsAt});
+      accessLifetime: token.lifetime, endsAt, lastSeenAt: now()});
     sessions.set(session.index, session);
     if (token.refreshToken) persist(session);
     // A sync paused because the credential expired resumes with the new one: the pause is cleared before the
@@ -398,12 +494,19 @@ function profileSessions({env = process.env, auth = store({env}), access = proje
         return true;
       }
       switch (req.method + ' ' + url.pathname) {
-      case 'GET /profile/sign-in':
-        // Someone the web login just signed in with Fyso Business goes straight on to Biz: the page
+      case 'GET /profile/sign-in': {
+        // With an `error` the page explains it and never goes on by itself (that is what stops a redirect loop).
+        const error = url.searchParams.get('error');
+        // Someone the web login just signed in with Fyso Business goes straight on to Biz, and so does anyone the
+        // policy sent with `auto=1` (the navigation path of a framework whose route cannot carry /login): the page
         // would only ask them to choose Fyso Business again.
-        if (fromBiz(req)) { await startLogin(res, user); break; }
+        if (error === null && (fromBiz(req) || url.searchParams.get('auto') === '1')) { await automaticLogin(req, res, url, user); break; }
         // The login answers 303 to Biz; Chrome applies form-action to that redirect, so the Biz origin must be allowed (never a wildcard).
-        signInPage(req, res, origin(env.FYSO_BIZ_URL || ''));
+        signInPage(req, res, origin(env.FYSO_BIZ_URL || ''), {error});
+        break;
+      }
+      case 'GET /profile/login':
+        await automaticLogin(req, res, url, user);
         break;
       case 'POST /profile/login':
         await startLogin(res, user);
@@ -473,7 +576,7 @@ function profileSessions({env = process.env, auth = store({env}), access = proje
       sessions.set(session.index, session);
       remoteTokens.set(digest, session.index);
     }
-    return fresh(session);
+    return touch(await fresh(session));
   }
 
   /**
@@ -486,7 +589,7 @@ function profileSessions({env = process.env, auth = store({env}), access = proje
     if (typeof user !== 'string' || !user) return null;
     let found = null;
     for (const session of sessions.values()) if (session.user === user && live(session)) found = session;
-    return found && fresh(found);
+    return found && touch(await fresh(found));
   }
 
   return {handle, current, forUser, remote, revoke};

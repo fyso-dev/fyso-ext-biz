@@ -43,6 +43,9 @@ test('keeps sign-in routes reachable and denies native hosts and unmapped operat
   assert.equal(await check(handler, '/'), 303);
   assert.equal(await check(handler, '/api/ext/biz/profile/sign-in'), 204);
   assert.equal(await check(handler, '/api/ext/biz/profile/login', {method: 'POST'}), 204);
+  // The automatic login the policy redirects to: a navigation, so GET must be reachable without a session.
+  assert.equal(await check(handler, '/api/ext/biz/profile/login'), 204);
+  assert.equal(await check(handler, '/api/ext/biz/profile/login', {method: 'PUT'}), 403);
   assert.equal(await check(handler, '/api/ext/biz/profile/handoff', {method: 'POST'}), 204);
   assert.equal(await check(handler, '/api/ext/biz/profile/handoff/claim', {method: 'POST'}), 204);
   assert.equal(await check(handler, '/api/ext/biz/profile/handoff'), 403);
@@ -63,13 +66,15 @@ test('signs in at the navigation path the framework serves outside /api/, and th
     return out;
   };
   const root = projectRoot();
-  assert.deepEqual(await redirect(root), [303, '/api/ext/biz/profile/sign-in']);
+  // The 303 goes straight to the automatic login (no page to click); the app host asks to come back to itself.
+  assert.deepEqual(await redirect(root), [303, '/api/ext/biz/profile/login']);
   fs.mkdirSync(path.join(root, 'framework/panel'), {recursive: true});
   fs.writeFileSync(path.join(root, 'framework/panel/access-api.json'), '{"version":1}\n');
-  assert.deepEqual(await redirect(root), [303, '/api/ext/biz/profile/sign-in']);
+  assert.deepEqual(await redirect(root), [303, '/api/ext/biz/profile/login']);
   fs.writeFileSync(path.join(root, 'framework/panel/access-api.json'), '{"version":2}\n');
-  assert.deepEqual(await redirect(root), [303, '/extensions/biz/sign-in']);
-  assert.deepEqual(await redirect(root, 'omb.project.test'), [303, 'http://panel.project.test:8080/extensions/biz/sign-in']);
+  assert.deepEqual(await redirect(root), [303, '/extensions/biz/sign-in?auto=1']);
+  const back = encodeURIComponent('http://omb.project.test:8080/');
+  assert.deepEqual(await redirect(root, 'omb.project.test'), [303, `http://panel.project.test:8080/extensions/biz/sign-in?auto=1&return_to=${back}`]);
 
   const handler = projectPolicy({env, root, profiles: {current: () => null}});
   assert.equal(await check(handler, '/extensions/biz/sign-in'), 204);
@@ -251,7 +256,7 @@ test('app hosts without a live profile session: 403, and a sign-in redirect to t
   const handler = projectPolicy({env: {...env, FYSO_HTTP_PORT: '8080'}, root: projectRoot(), profiles: {forUser: () => null}});
   await handler({headers: {'remote-user': 'ana', 'x-fyso-policy-host': 'omb.project.test', 'x-fyso-policy-path': '/', 'x-forwarded-method': 'GET'}},
     {writeHead: (status, headers) => { redirects.push([status, headers.Location]); return {end() {}}; }});
-  assert.deepEqual(redirects, [[303, 'http://panel.project.test:8080/api/ext/biz/profile/sign-in']]);
+  assert.deepEqual(redirects, [[303, `http://panel.project.test:8080/api/ext/biz/profile/login?return_to=${encodeURIComponent('http://omb.project.test:8080/')}`]]);
 });
 
 test('a frozen project allows reads on app hosts and refuses writes', async () => {
@@ -278,7 +283,7 @@ test('extension and project apps map their url host to app:<id>', async () => {
 });
 
 test('biz. serves only the agent login routes, behind the Biz page', async () => {
-  const person = hostPolicy({report: {capabilities: ['app:panel', 'page:extension:biz'], admin: false, departments: [], policy: null}});
+  const person = hostPolicy({report: {capabilities: ['app:panel', 'page:extension:biz', 'action:biz:connect-agent'], admin: false, departments: [], policy: null}});
   assert.equal(await check(person.handler, '/login', {host: 'biz.project.test'}), 204);
   assert.equal(await check(person.handler, '/callback', {host: 'biz.project.test'}), 204);
   assert.equal(await check(person.handler, '/login', {host: 'biz.project.test', method: 'POST'}), 403);
@@ -286,6 +291,10 @@ test('biz. serves only the agent login routes, behind the Biz page', async () =>
   assert.equal(await check(person.handler, '/', {host: 'biz.project.test'}), 403);
   const without = hostPolicy({report: {capabilities: ['app:panel'], admin: false, departments: [], policy: null}});
   assert.equal(await check(without.handler, '/login', {host: 'biz.project.test'}), 403);
+  // The Biz page alone is not the agent's connection.
+  const reader = hostPolicy({report: {capabilities: ['app:panel', 'page:extension:biz'], admin: false, departments: [], policy: null}});
+  assert.equal(await check(reader.handler, '/login', {host: 'biz.project.test'}), 403);
+  assert.equal(await check(reader.handler, '/callback', {host: 'biz.project.test'}), 403);
 });
 
 test('unknown hosts, foreign domains and unsafe paths are refused', async () => {
@@ -342,8 +351,9 @@ test('host and path authorization by principal', async t => {
     ['omb', 'POST', '/api/chat',                        [204, 403, 403, 403, 403, 403]],
     ['dagu', 'GET', '/',                                [204, 403, 403, 204, 204, 403]],
     ['docs', 'HEAD', '/guide',                          [204, 204, 403, 204, 204, 403]],
-    ['biz', 'GET', '/login',                            [204, 204, 204, 403, 403, 403]],
-    ['biz', 'GET', '/callback',                         [204, 204, 204, 403, 403, 403]],
+    // The agent's connection is the administrator's: members reach the Biz page but not the agent login.
+    ['biz', 'GET', '/login',                            [204, 403, 403, 403, 403, 403]],
+    ['biz', 'GET', '/callback',                         [204, 403, 403, 403, 403, 403]],
     ['biz', 'GET', '/',                                 [403, 403, 403, 403, 403, 403]],
     ['biz', 'GET', '/health',                           [403, 403, 403, 403, 403, 403]],
     ['biz', 'POST', '/login',                           [403, 403, 403, 403, 403, 403]],

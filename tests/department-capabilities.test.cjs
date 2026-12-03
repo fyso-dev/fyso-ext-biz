@@ -46,7 +46,7 @@ test('admin gets everything, plus Biz capabilities', () => {
 test('member levels per area: 0 none, 1 read, 2 operate', () => {
   const none = expand(member({objetivos: 0, agentes: 0, fuentes: 0}));
   assert.deepEqual([...none].sort(), [...base.capabilities, 'action:feedback:submit', 'page:extension:biz',
-    'action:biz:disconnect-agent', 'page:panel:setup'].sort());
+    'page:panel:setup'].sort());
 
   const read = expand(member({objetivos: 1, agentes: 1, fuentes: 1}));
   for (const id of ['action:bots:list', 'workflow:*:read', 'workflow:*:read-outputs', 'action:wiki:read', 'page:extension:*',
@@ -80,6 +80,9 @@ test('project mode keeps the report unchanged', async () => {
   const env = {FYSO_BIZ_URL: 'https://biz.example', FYSO_BIZ_ACCESS_ORGANIZATION: 'acme', FYSO_BIZ_ACCESS_PROJECT: 'p'};
   const access = projectAccess({env, transport: async () => Response.json({capabilities: ['app:panel'], admin: true})});
   assert.deepEqual(await access.capabilities('t'), ['app:panel']);
+  // Only what the agent connection needs is derived: the Biz page is what opened its login before.
+  const page = projectAccess({env, transport: async () => Response.json({capabilities: ['app:panel', 'page:extension:biz'], admin: false})});
+  assert.deepEqual(await page.capabilities('t'), ['app:panel', 'page:extension:biz', 'action:biz:connect-agent']);
 });
 
 test('inventoryOf reads what is installed', () => {
@@ -191,7 +194,31 @@ test('department levels are combined per area regardless of department order', (
   }
   assert.ok(!caps.has('action:connectors:manage'));
   assert.deepEqual(expand({...report, departments: [...departments].reverse()}), caps);
-  assert.deepEqual(expand({...report, admin: true}), expand(member({objetivos: 2, agentes: 2, fuentes: 2})));
+  // An administrator is the same as the top level everywhere, plus the agent connection (below).
+  const admin = expand({...report, admin: true});
+  for (const id of ['action:biz:connect-agent', 'action:biz:disconnect-agent']) admin.delete(id);
+  assert.deepEqual(admin, expand(member({objetivos: 2, agentes: 2, fuentes: 2})));
+});
+
+test('the agent connection is the administrator\'s: nobody else gets Connect or Disconnect, at any level', () => {
+  const agent = ['action:biz:connect-agent', 'action:biz:disconnect-agent'];
+  const admin = expand({...base, admin: true});
+  for (const id of agent) assert.ok(admin.has(id), id);
+  for (const levels of [{objetivos: 0, agentes: 0, fuentes: 0}, {objetivos: 2, agentes: 2, fuentes: 2}]) {
+    const caps = expand(member(levels));
+    for (const id of agent) assert.ok(!caps.has(id), id);
+    assert.ok(caps.has('page:extension:biz'), 'the Biz page stays, read-only by level');
+  }
+  // `admin: true` without app:panel (or a frozen project) still gets nothing derived.
+  assert.ok(!expandCapabilities({...base, admin: true, frozen: true}).capabilities.includes('action:biz:connect-agent'));
+});
+
+test('project mode keeps working: whoever has the Biz page may connect the agent, and Disconnect is what Biz sends', () => {
+  const {withLegacyConnectAgent} = require('../extensions/biz/department-capabilities.cjs');
+  const page = withLegacyConnectAgent({capabilities: ['app:panel', 'page:extension:biz']});
+  assert.ok(page.capabilities.includes('action:biz:connect-agent'));
+  assert.ok(!withLegacyConnectAgent({capabilities: ['app:panel']}).capabilities.includes('action:biz:connect-agent'));
+  assert.ok(!withLegacyConnectAgent({capabilities: ['page:extension:biz'], frozen: true}).capabilities.includes('action:biz:connect-agent'));
 });
 
 test('wildcard matching requires a concrete namespace and a string capability', () => {
