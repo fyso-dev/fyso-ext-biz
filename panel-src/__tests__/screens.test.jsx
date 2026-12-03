@@ -90,6 +90,7 @@ test('only an administrator sees Connect and Disconnect for the agent', async ()
   const connected = { connection: { connected: true, method: 'oauth', url: 'https://biz.example.test' }, teams: [team] };
   route('GET', '/api/ext/biz/profile/status', undefined, 404);
   route('GET', teamsUrl, connected);
+  route('GET', mailUrl, [{ bot: 'agent', address: 'agent@example.test' }]);
   route('POST', teamWorkflow, daguResult(sync));
 
   route('GET', accessUrl, { capabilities: ['app:panel', 'page:extension:biz'], departments: [] });
