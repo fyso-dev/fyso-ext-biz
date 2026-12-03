@@ -9,6 +9,7 @@ import { Business } from "./Business";
 import { Work } from "./Work";
 import { Access, useBizAccess, useManagedAccess } from "./Access";
 import { Setup } from "./Setup";
+import { usePanelAccess } from "../api/panel-access";
 import { Empty, Loading, Notice } from "../components/ui";
 
 type Tab = "teams" | "business" | "work" | "access" | "setup";
@@ -35,6 +36,11 @@ export function Biz() {
   // Setup is the entry to Connect, so it shows whenever managed access is configured; Access needs the session.
   const showSetup = managed?.managed === true;
   const showAccess = showSetup && managed?.connected === true && !!access;
+  // The agent's connection is the project's single grant: only a Biz administrator connects or disconnects it
+  // (everyone else signs in with their own account and sees the page by their levels).
+  const grants = usePanelAccess();
+  const canConnect = grants.can("action:biz:connect-agent");
+  const canDisconnect = grants.can("action:biz:disconnect-agent");
   const bizBot = s.runtimeBots.data?.find(b=>b.name === "Biz Partner");
   const epoch = useRef(0);
 
@@ -70,7 +76,7 @@ export function Biz() {
       {connection?.connected && <div className="biz-account">
         <span className="pill pill-ok" role="status"><span className="dot" aria-hidden="true" />{context?.organization ? t("biz.connectedTo", {org:context.organization}) : t("biz.connected")}</span>
         {connection.url && <External href={connection.url}>{t("biz.open")}</External>}
-        {connection.method === "oauth" && <button type="button" className="btn btn-sm btn-ghost" disabled={leaving} onClick={()=>void disconnect()}>{t("biz.disconnect")}</button>}
+        {connection.method === "oauth" && canDisconnect && <button type="button" className="btn btn-sm btn-ghost" disabled={leaving} onClick={()=>void disconnect()}>{t("biz.disconnect")}</button>}
       </div>}
     </div>
 
@@ -90,7 +96,9 @@ export function Biz() {
         <li>{t("biz.benefitSafe")}</li>
       </ul>
       {connection.error && <Notice tone="down">{t("biz.connectionError")}</Notice>}
-      {connection.login ? <a className="btn btn-lg btn-pri" href={connection.login} target="_top">{t("biz.connect")}</a> : <Notice tone="warn" role="alert">{t("biz.restart")}</Notice>}
+      {grants.loading ? null : grants.failed ? <Notice tone="down" role="alert">{t("biz.connectionError")}</Notice>
+        : !canConnect ? <Notice tone="warn" role="status">{t("biz.connectAdminOnly")}</Notice>
+        : connection.login ? <a className="btn btn-lg btn-pri" href={connection.login} target="_top">{t("biz.connect")}</a> : <Notice tone="warn" role="alert">{t("biz.restart")}</Notice>}
       <p className="hint">{t("biz.connectScope", {host})}</p>
       <details className="biz-details"><summary>{t("biz.credentialsTitle")}</summary><p className="hint">{t("biz.credentialsDescription")}</p></details>
     </section>}

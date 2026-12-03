@@ -696,7 +696,7 @@ test('a session Biz asks to authorize again is not renewed: it ends with its tok
   const out = {};
   await policy({headers: {'remote-user': 'ana', cookie, 'x-fyso-policy-host': 'panel.demo.test', 'x-forwarded-method': 'GET', 'x-fyso-policy-path': '/'}},
     {writeHead(status, headers) { Object.assign(out, {status, headers}); return this; }, end() {}});
-  assert.deepEqual([out.status, out.headers?.Location], [303, '/api/ext/biz/profile/sign-in']);
+  assert.deepEqual([out.status, out.headers?.Location], [303, '/api/ext/biz/profile/login']);
 });
 
 // Sign-in with Fyso Business at the web login (web-login.cjs): that provider names the person by their Biz
@@ -740,4 +740,210 @@ test('panel publication declares its own provider: its users keep the sign-in pa
   const profiles = profileSessions({env: {...env, FYSO_PUBLICATION_SERVICE: 'https://publish.test'}, auth: {}, access: {}});
   const page = await invoke(profiles, bizRequest('/profile/sign-in', 'ana@example.com'));
   assert.equal(page.status, 200);
+});
+
+// Per-person login: GET /profile/login goes straight to Biz, with a safe return_to and no loop on a refusal.
+function loginSessions({user, identity = {subject: 'person-1'}, token = {accessToken: 'token', refreshToken: 'refresh', clientId: 'c', expiresAt: 9_000_000}, environment = env, revoked = []} = {}) {
+  let n = 0;
+  return profileSessions({
+    env: environment, now: () => 1000,
+    auth: {
+      async beginProfile() { n += 1; return {state: `state-${n}`, url: `https://biz.test/oauth/authorize?state=state-${n}`}; },
+      async finishProfile() { return {...token}; },
+      async revokeProfile(grant) { revoked.push(grant); },
+    },
+    access: {invalidate() {}, async identity() { return identity; }},
+    sessionStore: {cookieIndex: () => null, create: (_, fields) => ({...fields, index: 'i'}), write() {}, remove() {}},
+  });
+}
+const bizOf = response => new URL(response.headers.Location);
+const bindingOf = response => response.headers['Set-Cookie'].split(';')[0];
+
+test('GET /profile/login starts the Biz sign-in at once, bound to the browser and the gateway user', async () => {
+  const profiles = loginSessions();
+  const login = await invoke(profiles, request('/profile/login', 'ana'));
+  assert.equal(login.status, 303);
+  assert.equal(bizOf(login).origin, 'https://biz.test');
+  assert.equal(bizOf(login).pathname, '/oauth/authorize');
+  assert.match(login.headers['Set-Cookie'], /^__Host-fyso_biz_profile_state=[^;]+; Path=\/; HttpOnly; SameSite=Lax; Max-Age=600; Secure$/);
+  // Without the binding cookie, or for another gateway user, the callback opens nothing.
+  const state = bizOf(login).searchParams.get('state');
+  assert.equal((await invoke(profiles, request(`/profile/callback?state=${state}&code=c`, 'ana'))).status, 400);
+  assert.equal((await invoke(profiles, request(`/profile/callback?state=${state}&code=c`, 'bob', {cookie: bindingOf(login)}))).status, 400);
+  const back = await invoke(profiles, request(`/profile/callback?state=${state}&code=c`, 'ana', {cookie: bindingOf(login)}));
+  assert.equal(back.status, 303);
+  assert.equal(back.headers.Location, '/#/extensions/biz/overview');
+  // The POST of the sign-in page is unchanged.
+  assert.equal((await invoke(profiles, request('/profile/login', 'ana', {method: 'POST'}))).status, 303);
+  assert.equal((await invoke(profiles, request('/profile/login', undefined))).status, 401);
+});
+
+test('return_to is followed only inside the project: same origin, or a host of the project domain', async () => {
+  const profiles = loginSessions();
+  const target = async value => {
+    const login = await invoke(profiles, request(`/profile/login?return_to=${encodeURIComponent(value)}`, 'ana'));
+    const state = bizOf(login).searchParams.get('state');
+    const back = await invoke(profiles, request(`/profile/callback?state=${state}&code=c`, 'ana', {cookie: bindingOf(login)}));
+    assert.equal(back.status, 303);
+    return back.headers.Location;
+  };
+  assert.equal(await target('/#/extensions/biz/work'), '/#/extensions/biz/work');
+  assert.equal(await target('/config/team.yaml?a=1'), '/config/team.yaml?a=1');
+  assert.equal(await target('https://omb.demo.test/'), 'https://omb.demo.test/');
+  assert.equal(await target('https://panel.demo.test/x'), '/x');
+  for (const bad of ['//evil.test/', 'https://evil.test/', 'https://demo.test.evil.test/', 'https://omb.demo.test:8443/', 'http://omb.demo.test/',
+    'https://user@omb.demo.test/', 'javascript:alert(1)', '/\\evil.test', '/a\nb', 'https://evildemo.test/',
+    '/api/ext/biz/profile/login', '/extensions/biz/sign-in?auto=1', '', 'x'.repeat(3000)]) {
+    assert.equal(await target(bad), '/#/extensions/biz/overview', bad);
+  }
+});
+
+test('a person who already has a session goes on to return_to instead of signing in again', async t => {
+  const h = harness(t, {grant: false});
+  const {profiles, cookie} = await signedIn(h);
+  const again = await invoke(profiles, request('/profile/login?return_to=https%3A%2F%2Fomb.demo.test%2F', 'ana', {cookie}));
+  assert.deepEqual([again.status, again.headers.Location], [303, 'https://omb.demo.test/']);
+  assert.equal(again.headers['Set-Cookie'], undefined);
+  // Another gateway user's browser does not borrow it.
+  const other = await invoke(profiles, request('/profile/login', 'bob', {cookie}));
+  assert.equal(bizOf(other).origin, 'https://biz.test');
+});
+
+test('a sign-in that ends without a session shows the page with the reason and never redirects again', async () => {
+  const profiles = loginSessions();
+  for (const [query, status, error] of [['error=access_denied', 403, /did not authorize|no autoriz/], ['code=c', 400, /expired|venci/]]) {
+    const login = await invoke(profiles, request('/profile/login', 'ana'));
+    const state = bizOf(login).searchParams.get('state');
+    const cookie = query.startsWith('code') ? undefined : bindingOf(login);
+    const back = await invoke(profiles, request(`/profile/callback?state=${state}&${query}`, 'ana', {cookie}));
+    assert.equal(back.status, status);
+    assert.equal(back.headers.Location, undefined);
+    assert.match(back.headers['Content-Type'], /text\/html/);
+    assert.match(back.body, error);
+    assert.match(back.body, /<form method="post" action="\/api\/ext\/biz\/profile\/login">/);
+    assert.equal(back.headers['Set-Cookie'], undefined);
+  }
+  // The page itself never goes on by itself when it carries an error, even for a Fyso Business web login.
+  const page = await invoke(profiles, {url: '/profile/sign-in?error=identity_mismatch', method: 'GET', headers: {'remote-user': 'sub', 'remote-email': 'sub', 'accept-language': 'en'}});
+  assert.equal(page.status, 200);
+  assert.match(page.body, /role="alert">This Fyso Biz account is not the person/);
+  // An unknown code shows no text, and the page is the same page.
+  const unknown = await invoke(profiles, request('/profile/sign-in?error=%3Cscript%3E', 'ana'));
+  assert.equal(unknown.status, 200);
+  assert.doesNotMatch(unknown.body, /role="alert"|<script/);
+});
+
+test('the sign-in page keeps working, and the navigation path continues by itself only when asked', async () => {
+  const profiles = loginSessions();
+  const page = await invoke(profiles, request('/profile/sign-in', 'ana'));
+  assert.equal(page.status, 200);
+  const auto = await invoke(profiles, request('/profile/sign-in?auto=1&return_to=https%3A%2F%2Fomb.demo.test%2F', 'ana'));
+  assert.equal(auto.status, 303);
+  assert.equal(bizOf(auto).pathname, '/oauth/authorize');
+  const state = bizOf(auto).searchParams.get('state');
+  const back = await invoke(profiles, request(`/profile/callback?state=${state}&code=c`, 'ana', {cookie: bindingOf(auto)}));
+  assert.equal(back.headers.Location, 'https://omb.demo.test/');
+});
+
+test('a token exchange that fails shows the page with the reason (no redirect, no session)', async () => {
+  const profiles = profileSessions({env, now: () => 1000, auth: {
+    async beginProfile() { return {state: 's', url: 'https://biz.test/oauth/authorize?state=s'}; },
+    async finishProfile() { throw Error('connection_failed'); },
+  }, access: {}});
+  const login = await invoke(profiles, request('/profile/login', 'ana'));
+  const back = await invoke(profiles, request('/profile/callback?state=s&code=c', 'ana', {cookie: bindingOf(login)}));
+  assert.equal(back.status, 502);
+  assert.equal(back.headers.Location, undefined);
+  assert.equal(await profiles.forUser('ana'), null);
+});
+
+test('when the web login names the person by email it must be the Biz account that signed in', async () => {
+  const signIn = async (user, identity, revoked = []) => {
+    const profiles = loginSessions({user, identity, revoked});
+    const login = await invoke(profiles, request('/profile/login', user));
+    const state = bizOf(login).searchParams.get('state');
+    const back = await invoke(profiles, request(`/profile/callback?state=${state}&code=c`, user, {cookie: bindingOf(login)}));
+    return {back, profiles, revoked};
+  };
+  // Same address, any case: a session.
+  assert.equal((await signIn('Ana@Example.com', {subject: 's', email: 'ana@example.COM'})).back.status, 303);
+  // Another address: 403 identity_mismatch, no session, the grant is not kept, the page says so.
+  const wrong = await signIn('ana@example.com', {subject: 's', email: 'bob@example.com'});
+  assert.equal(wrong.back.status, 403);
+  assert.match(wrong.back.body, /no es la persona|is not the person/);
+  assert.equal(wrong.back.headers['Set-Cookie'], undefined);
+  assert.equal(await wrong.profiles.forUser('ana@example.com'), null);
+  assert.deepEqual(wrong.revoked, [{clientId: 'c', refreshToken: 'refresh'}]);
+  // Biz sends no email today: the previous behaviour holds. A user name that is not an address is not compared.
+  assert.equal((await signIn('ana@example.com', {subject: 's'})).back.status, 303);
+  assert.equal((await signIn('ana', {subject: 's', email: 'bob@example.com'})).back.status, 303);
+});
+
+test('the access client passes the email Biz sends in the profile, and omits it otherwise', async () => {
+  const {projectAccess} = require('../extensions/biz/project-access.cjs');
+  const identity = profile => projectAccess({env, transport: async () => Response.json({sub: 's', scope: 'framework_access', organization: 'org', ...profile})}).identity('t');
+  assert.deepEqual(await identity({}), {subject: 's'});
+  assert.deepEqual(await identity({email: 'ana@example.com'}), {subject: 's', email: 'ana@example.com'});
+  assert.deepEqual(await identity({email: 42}), {subject: 's'});
+});
+
+test('a session nobody uses for a week ends and revokes its grant; using it keeps it, even past a week in total', async t => {
+  const DAY = 24 * 60 * 60 * 1000;
+  const h = harness(t, {grant: false});
+  const {profiles, cookie} = await signedIn(h);
+  for (let day = 0; day < 3; day++) {
+    h.clock.advance(3 * DAY);
+    assert.ok(await profiles.current(request('/', 'ana', {cookie})), `day ${(day + 1) * 3}`);
+  }
+  assert.equal(revocations(h).length, 0);
+  // The use was recorded in the store: a restart still knows it.
+  h.clock.advance(5 * DAY);
+  assert.ok(await restart(h).current(request('/', 'ana', {cookie})), 'a restart keeps the last use');
+  h.clock.advance(8 * DAY);
+  assert.equal(await profiles.current(request('/', 'ana', {cookie})), null);
+  assert.equal(await restart(h).current(request('/', 'ana', {cookie})), null);
+  for (let i = 0; i < 20; i++) await new Promise(resolve => setImmediate(resolve)); // the revocation is best effort and not awaited
+  assert.equal(revocations(h).length, 1);
+  assert.deepEqual(sessionFiles(h), []);
+});
+
+test('use is recorded at most every ten minutes, so a request does not write the store', async t => {
+  const h = harness(t, {grant: false});
+  const {profiles, cookie} = await signedIn(h);
+  const stamp = () => sessionFiles(h).map(file => JSON.parse(file).data).join();
+  const before = stamp();
+  for (let i = 0; i < 5; i++) { h.clock.advance(60_000); await profiles.current(request('/', 'ana', {cookie})); }
+  assert.equal(stamp(), before);
+  h.clock.advance(6 * 60_000);
+  await profiles.current(request('/', 'ana', {cookie}));
+  assert.notEqual(stamp(), before);
+});
+
+test('a grant that opens no session is revoked: a profile Biz rejects, a refused sign-in, a mismatch', async () => {
+  const cases = [
+    ['invalid profile', {}, async () => { throw Error('invalid_biz_profile'); }, 502],
+    ['short-lived', {token: {accessToken: 't', refreshToken: 'refresh', clientId: 'c', expiresAt: 1500}}, null, 403],
+    ['not the web login subject', {}, null, 403],
+  ];
+  for (const [name, options, identity, status] of cases) {
+    const revoked = [];
+    const profiles = loginSessions({...options, revoked});
+    let sessions = profiles;
+    if (identity) {
+      sessions = profileSessions({env, now: () => 1000, auth: {
+        async beginProfile() { return {state: 's', url: 'https://biz.test/oauth/authorize?state=s'}; },
+        async finishProfile() { return {accessToken: 't', refreshToken: 'refresh', clientId: 'c', expiresAt: 9_000_000}; },
+        async revokeProfile(grant) { revoked.push(grant); },
+      }, access: {invalidate() {}, identity}});
+    }
+    const web = name === 'not the web login subject';
+    const headers = {'remote-user': 'sub', ...(web ? {'remote-email': 'sub'} : {})};
+    const login = await invoke(sessions, {url: '/profile/login', method: 'GET', headers});
+    const state = new URL(login.headers.Location).searchParams.get('state');
+    const back = await invoke(sessions, {url: `/profile/callback?state=${state}&code=c`, method: 'GET', headers: {...headers, cookie: bindingOf(login)}});
+    assert.equal(back.status, status, name);
+    assert.equal(await sessions.forUser('sub'), null, name);
+    for (let i = 0; i < 5; i++) await new Promise(resolve => setImmediate(resolve));
+    assert.deepEqual(revoked, [{clientId: 'c', refreshToken: 'refresh'}], name);
+  }
 });

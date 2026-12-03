@@ -85,6 +85,36 @@ test('Biz loads the overview and shows the connection error when it is unavailab
   alert(t('biz.connectionError'));
 });
 
+test('only an administrator sees Connect and Disconnect for the agent', async () => {
+  const { Biz } = await import('../screens/Biz');
+  const connected = { connection: { connected: true, method: 'oauth', url: 'https://biz.example.test' }, teams: [team] };
+  route('GET', '/api/ext/biz/profile/status', undefined, 404);
+  route('GET', teamsUrl, connected);
+  route('POST', teamWorkflow, daguResult(sync));
+
+  route('GET', accessUrl, { capabilities: ['app:panel', 'page:extension:biz'], departments: [] });
+  render(<Biz />);
+  await flush();
+  expect(screen.getByRole('link', { name: t('biz.open') })).toBeTruthy();
+  expect(screen.queryByRole('button', { name: t('biz.disconnect') })).toBeNull();
+
+  cleanup();
+  sessionStorage.clear();
+  route('GET', accessUrl, { capabilities: ['app:panel', 'page:extension:biz', 'action:biz:disconnect-agent', 'action:biz:connect-agent'], departments: [], admin: true });
+  render(<Biz />);
+  await flush();
+  expect(screen.getByRole('button', { name: t('biz.disconnect') })).toBeTruthy();
+
+  cleanup();
+  sessionStorage.clear();
+  route('GET', accessUrl, { capabilities: ['app:panel', 'page:extension:biz'], departments: [] });
+  route('GET', teamsUrl, { connection: { connected: false, login: '/agent/login' } });
+  render(<Biz />);
+  await flush();
+  expect(screen.queryByRole('link', { name: t('biz.connect') })).toBeNull();
+  expect(screen.getByText(t('biz.connectAdminOnly'))).toBeTruthy();
+});
+
 test('Biz waits for the connection before opening Setup automatically', async () => {
   const { Biz } = await import('../screens/Biz');
   const setupUrl = '/api/ext/biz/profile/setup/status';

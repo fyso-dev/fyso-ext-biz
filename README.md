@@ -152,7 +152,9 @@ To send a text email from an active bot mailbox, pass a JSON object containing `
 
 ### Signing in to the panel with managed access
 
-Each person signs in to the panel with their Fyso Business account. The session survives stopping and starting the environment and renews on its own until Fyso Biz asks to sign in again (8 hours today), at most 30 days. Sessions are stored encrypted in `.data/ext/biz/profile/` and can be opened only with the person's own browser cookie. See [the panel session](docs/integration.md#the-persons-panel-session).
+There is no shared account: each person signs in to the panel with their own Fyso Business account and gets the permissions configured in Biz. A person without a session is sent straight to Fyso Biz (`GET /api/ext/biz/profile/login`, no page to click) and comes back to where they started. The session survives stopping and starting the environment and renews on its own until Fyso Biz asks to sign in again (8 hours today); it ends after 7 days without use and at most 30 days after signing in, and when Biz refuses a renewal the next request signs in again. Sessions are stored encrypted in `.data/ext/biz/profile/` and can be opened only with the person's own browser cookie. When the web login names the person by email, Fyso Biz's account must have the same email (`identity_mismatch`, 403, otherwise; Biz does not send it yet, so today nothing is compared). See [the panel session](docs/integration.md#the-persons-panel-session) and [automatic login](docs/integration.md#automatic-login).
+
+The project's one **agent connection** (`.data/ext/biz/oauth.json`, connected at `biz.<domain>/login`, used by the bots and the Biz page's reads) is not a person's login. It is the connection of whoever installs and configures the extension: only a Biz administrator can connect or disconnect it, and everyone else sees the Biz page read-only by their levels, without those buttons.
 
 ### Running managed workflows from the panel
 

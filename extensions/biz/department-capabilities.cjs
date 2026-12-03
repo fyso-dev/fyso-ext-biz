@@ -86,8 +86,11 @@ function expandCapabilities(report, {inventory = {extensions: [], apps: [], work
       !report.capabilities.includes('app:panel')) return report;
   const {objetivos, agentes, fuentes} = levelsOf(report);
   const add = [
-    'action:feedback:submit', 'page:extension:biz', 'action:biz:disconnect-agent', 'page:panel:setup',
+    'action:feedback:submit', 'page:extension:biz', 'page:panel:setup',
   ];
+  // The agent's connection (`oauth.json`) is the project's single grant, which feeds the bots and the Biz page:
+  // each person signs in with their own Biz account, and only a Biz administrator connects or disconnects the agent.
+  if (report.admin === true) add.push('action:biz:connect-agent', 'action:biz:disconnect-agent');
   if (agentes >= 1) {
     add.push('action:bots:list', 'action:bots:read-team', 'action:bots:read-versioning', 'action:skills:list',
       'action:observability:read', 'action:workflows:list', 'action:workflows:list-runs',
@@ -112,7 +115,17 @@ function expandCapabilities(report, {inventory = {extensions: [], apps: [], work
   return {...report, capabilities: [...new Set([...report.capabilities, ...add])]};
 }
 
+/**
+ * Project mode (`FYSO_BIZ_ACCESS_PROJECT`): Biz sends the capabilities itself and has no `action:biz:connect-agent`.
+ * Whoever may open the Biz page there may connect the agent, as before the capability existed.
+ */
+function withLegacyConnectAgent(report) {
+  if (!report || report.frozen === true || report.reauthorizeRequired === true ||
+      !allows(report.capabilities, 'page:extension:biz') || allows(report.capabilities, 'action:biz:connect-agent')) return report;
+  return {...report, capabilities: [...report.capabilities, 'action:biz:connect-agent']};
+}
+
 /** The capabilities the panel can match: its exact-match check cannot use wildcard grants. */
 const concrete = capabilities => capabilities.filter(capability => !capability.includes('*'));
 
-module.exports = {matches, allows, expandCapabilities, inventoryOf, concrete};
+module.exports = {matches, allows, expandCapabilities, withLegacyConnectAgent, inventoryOf, concrete};

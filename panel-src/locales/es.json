@@ -27,6 +27,7 @@
     "connectScope": "Vas a iniciar sesión en {{host}}. Quienes usan este panel trabajan con esa cuenta.",
     "connectionError": "No pudimos comunicarnos con Fyso Business. Probá de nuevo en un momento.",
     "restart": "El inicio de sesión no está disponible todavía. Reiniciá el proyecto (mise run down y mise run up) y volvé a intentar.",
+    "connectAdminOnly": "Solo un administrador de Fyso Biz puede conectar el agente de este proyecto. Pedile a uno que lo conecte; vos ingresás con tu propia cuenta.",
     "credentialsTitle": "¿Preferís usar un token personal?",
     "credentialsDescription": "Generá un token en Fyso Business → Conectar mis agentes y guardalo con mise run secrets como BOT_FYSO_BIZ_TOKEN.",
     "configError": "No se pudo leer la configuración del proyecto.",
