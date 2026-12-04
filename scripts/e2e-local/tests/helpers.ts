@@ -4,7 +4,7 @@ import { existsSync, mkdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 
 export type Project = { name: string; dir: string; port: number; age: string; user: string; password: string; panel: string };
-export const state: { biz: string; org: string; logs: string; projects: { admin: Project; member: Project } } =
+export const state: { biz: string; org: string; logs: string; projects: { admin: Project; member: Project; member2?: Project } } =
   JSON.parse(readFileSync(process.env.E2E_STATE!, "utf8"));
 
 // Personas come from the local stack's credentials.env, exported by run.sh (propietario = admin, miembro = member). Never logged.
@@ -19,22 +19,38 @@ export const SKIP_REASON = "needs the local stack's credentials.env (run through
 
 /** Run a command in a disposable project with a clean environment (nothing of the caller's projects leaks in). */
 export function sh(p: Project, cmd: string, opts: { allowFail?: boolean } = {}): string {
+  return projectCommand(p, "bash", ["-c", cmd], opts);
+}
+
+export function projectCommand(p: Project, command: string, args: string[], opts: {allowFail?: boolean; input?: string} = {}): string {
   try {
-    return execFileSync("bash", ["-c", cmd], {
-      cwd: p.dir, encoding: "utf8", timeout: 170_000, stdio: ["ignore", "pipe", "pipe"],
+    return execFileSync(command, args, {
+      cwd: p.dir, encoding: "utf8", timeout: 300_000, input: opts.input, stdio: ["pipe", "pipe", "pipe"],
       env: { HOME: process.env.HOME!, PATH: process.env.PATH!, TERM: "dumb", LANG: "en_US.UTF-8", USER: process.env.USER ?? "e2e",
         MISE_SOPS_AGE_KEY_FILE: p.age, SOPS_AGE_KEY_FILE: p.age, GIT_AUTHOR_NAME: "e2e", GIT_AUTHOR_EMAIL: "e2e@example.invalid",
         GIT_COMMITTER_NAME: "e2e", GIT_COMMITTER_EMAIL: "e2e@example.invalid" },
     });
   } catch (e: any) {
     if (opts.allowFail) return `${e.stdout ?? ""}${e.stderr ?? ""}`;
-    throw new Error(`command failed in ${p.name}: ${cmd}\n${e.stdout ?? ""}${e.stderr ?? ""}`.slice(0, 2000));
+    throw new Error(`${command} failed in ${p.name} (exit ${e.status ?? e.code})`);
   }
 }
-export const secretNames = (p: Project) => sh(p, "mise exec -- sops decrypt --output-type json secrets.enc.yaml", { allowFail: true }).match(/"([A-Z][A-Z0-9_]*)":/g)?.map((s) => s.replace(/["':]/g, "")) ?? [];
+export const secretNames = (p: Project) => sh(p, "mise exec -- sops decrypt --output-type json secrets.enc.yaml").match(/"([A-Z][A-Z0-9_]*)":/g)?.map((s) => s.replace(/["':]/g, "")) ?? [];
 export const grantFile = (p: Project) => join(p.dir, ".data/ext/biz/profile-oauth.json");
 export const hasGrant = (p: Project) => existsSync(grantFile(p));
 export const readFile = (p: Project, rel: string) => readFileSync(join(p.dir, rel), "utf8");
+
+export function restoreFrozenSetup(p: Project) {
+  const {readState} = require(join(p.dir, "extensions/biz/managed-setup.cjs"));
+  const env = {FYSO_DATA: join(p.dir, ".data")};
+  const before = readState(env);
+  if (!before.frozen && !before.restoreSecrets) return;
+  const result = JSON.parse(sh(p, "mise run biz:setup:sync").trim().split("\n").at(-1)!);
+  expect(result.status, "reactivation must finish applying the setup").toBe("applied");
+  expect(Boolean(result.teams?.error), "managed team delivery must complete during reactivation").toBe(false);
+  const after = readState(env);
+  expect([after.frozen, after.restoreSecrets]).toEqual([false, false]);
+}
 
 /**
  * The project's own web login (tinyauth at auth.<domain>) with the local password. The login page opens Fyso Business
@@ -53,28 +69,57 @@ export async function webLogin(page: Page, p: Project, path = "/?lang=en") {
     await page.waitForURL((u) => !u.pathname.startsWith("/login"), { timeout: 30_000 });
   }
   await page.goto(`${p.panel}${path}`);
-  await page.waitForURL((u) => u.hostname.startsWith("panel."), { timeout: 30_000 });
+
 }
 
 export const signInButton = (page: Page) => page.getByRole("button", { name: /continue with fyso biz|continuar con fyso biz/i });
-/** Biz sign-in form (email + password; the organization is resolved from the email) and the consent screen. */
-export async function bizSignInAndConsent(page: Page, who: { email: string; password: string }) {
-  await page.waitForURL(`${state.biz}/**`, { timeout: 30_000 });
-  const email = page.locator('input[type="email"]');
-  await email.waitFor({ timeout: 20_000 }).catch(() => undefined);   // absent when Biz already has a session
-  if (await email.isVisible()) {
-    await page.locator('input[type="email"]').fill(who.email);
-    await page.locator('input[type="password"]').fill(who.password);
-    await page.locator('button[type="submit"]').click();
+// React can hydrate the login form between the two fills. Retry a client-side empty-field
+// error once, but never resubmit a login that Biz has already answered.
+async function submitBizLogin(page: Page, who: { email: string; password: string }) {
+  const form = page.locator("form").filter({has: page.locator('input[type="email"]')});
+  for (let attempt = 0; attempt < 2; attempt++) {
+    const email = form.locator('input[type="email"]');
+    const password = form.locator('input[type="password"]');
+    await email.clear();
+    await password.clear();
+    await email.fill(who.email).catch(() => { throw Error("Could not fill the Biz email field"); });
+    await password.fill(who.password).catch(() => { throw Error("Could not fill the Biz password field"); });
+    const [response] = await Promise.all([
+      page.waitForResponse(r => r.url() === new URL("/api/auth/login", state.biz).href && r.request().method() === "POST",
+        {timeout: 15_000}).catch(() => null),
+      form.locator('button[type="submit"]').click(),
+    ]);
+    if (response) return response.status();
+    if (!(await form.locator('input[aria-invalid="true"]').count())) break;
   }
-  // Consent (es: Autorizar / en: Authorize); skipped when Biz already has a consent for this client. The page is a Next
-  // app: a click before it hydrates does nothing, so click again until the redirect back to the project happens.
+  throw Error("The Biz form did not submit a login request");
+}
+
+/** Follow both OAuth redirects. Only an interactive consent screen needs a click. */
+export async function bizSignInAndConsent(page: Page, who: { email: string; password: string }, project: Project) {
+  const panel = new URL(project.panel).origin;
+  const biz = new URL(state.biz).origin;
   const allow = page.getByRole("button", { name: /^(autorizar|authorize|allow|permitir)$/i });
-  const back = () => new URL(page.url()).hostname !== new URL(state.biz).hostname;
-  for (let attempt = 0; attempt < 5 && !back(); attempt++) {
-    if (await allow.isVisible().catch(() => false)) await allow.click().catch(() => undefined);
-    await page.waitForURL((u) => u.hostname !== new URL(state.biz).hostname, { timeout: 12_000 }).catch(() => undefined);
+  let loginStatus: number | undefined;
+  let consent = false;
+  const deadline = Date.now() + 60_000;
+  while (Date.now() < deadline) {
+    const url = new URL(page.url());
+    if (url.origin === panel && url.pathname === "/" && await page.locator("#main").isVisible()) return {loginStatus, consent};
+    if (url.origin === biz) {
+      if (loginStatus === undefined && await page.locator('input[type="email"]').isVisible()) {
+        loginStatus = await submitBizLogin(page, who);
+        if (loginStatus !== 200) return {loginStatus, consent};
+      } else if (await allow.isVisible()) {
+        consent = true;
+        await allow.click({timeout: 1500}).catch(() => undefined); // The automatic redirect can win the race.
+      }
+    } else if (url.hostname.startsWith("auth.") && await page.getByPlaceholder(/username|usuario/i).isVisible()) {
+      throw Error("The gateway showed its password form during Biz sign-in");
+    }
+    await page.waitForTimeout(200);
   }
+  throw Error("Biz sign-in did not reach the project panel");
 }
 
 export function bizFrame(page: Page) { return page.frameLocator('iframe[title="Fyso Biz"], iframe[src*="extensions/biz"]'); }

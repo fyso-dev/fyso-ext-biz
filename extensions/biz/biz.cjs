@@ -168,7 +168,7 @@ function normalizeVision(data) {
 module.exports = {client, collect, endpoint, vision, normalizeVision};
 const ERRORS = ['invalid_origin','missing_token','access_denied','remote_unavailable','connection_failed','response_too_large','invalid_response','remote_error','tool_denied','incomplete_catalog','context_not_supported','department_mismatch',
   'not_connected','oauth_not_supported','refresh_busy','teams_not_supported','unsupported_format','invalid_export','invalid_team_file','name_conflict','no_model','team_conflict','uncommitted_changes','secret_detected',
-  'templates_not_supported','publish_not_supported','unknown_department','version_conflict','conflict','no_package','departamento_requerido','unexpected_response',
+  'templates_not_supported','publish_not_supported','unknown_department','version_conflict','conflict','no_package','departamento_requerido','acceso_denegado','unexpected_response',
   'proposals_not_supported','linked_to_biz','not_renamed','not_published','biz_http_error','operation_failed'];
 // A personal token (sops) wins; otherwise the grant from the panel's OAuth login.
 async function token(env = process.env) {
@@ -181,7 +181,7 @@ async function teams(mcp, {root = process.cwd()} = {}) {
   // Matched by Biz team id: synchronized departments and older downloads alike (teams-sync.cjs).
   const result = await mcp.call('listar_equipos'), local = require('./teams-sync.cjs').links(root);
   return {teams:list(result.equipos).slice(0,LIMIT).map(e=>({id:string(e.id), slug:string(e.slug), name:string(e.nombre), description:string(e.descripcion), version:number(e.version), agents:number(e.agentes), skills:number(e.skills),
-    localVersion:local[string(e.id)]?.version ?? null, department:local[string(e.id)]?.department ?? null}))};
+    localVersion:local[string(e.id)]?.version ?? null, department:local[string(e.id)]?.department ?? null, ...(local[string(e.id)]?.managed && {managed:true})}))};
 }
 async function prepareTeam(mcp, teamId, {root = process.cwd(), scan} = {}) {
   if (!teamId || teamId.length > 200) throw Error('invalid_export');
@@ -218,12 +218,17 @@ Object.assign(module.exports, {statusOf, context, overview, ERRORS});
 const PANEL_OPS = ['status','logout','teams','team-prepare','team-sync','team-publish','team-propose','team-rename'];
 const commandOf = argv => argv[2] === 'panel' ? (PANEL_OPS.includes(process.env.FYSO_BIZ_OP) ? process.env.FYSO_BIZ_OP : 'status') : argv[2];
 const sync = require('./teams-sync.cjs');
+function publishDepartment(mcp, env = process.env, root = process.cwd()) {
+  return sync.publish({mcp, root, department:env.FYSO_BIZ_LOCAL_DEPARTMENT || '', departmentId:env.FYSO_BIZ_DEPARTMENT_ID || ''});
+}
+module.exports.publishDepartment = publishDepartment;
 /**
  * The structured code of a failed panel action. `connection_failed` is what the client itself throws for a network
  * failure; anything else that is not a coded error is not "could not reach Biz": an HTTP error keeps its status, the
  * rest is `operation_failed`. The detail names what Biz answered: the HTTP status and Biz's own code (`bizCode`).
  */
-function failureOf(error) {
+function failureOf(error, {panel = false} = {}) {
+  if (panel && error?.bizCode === 'acceso_denegado') return {code:'acceso_denegado', detail:''};
   const http = Number.isInteger(error?.status) && error.status >= 400 && error.status <= 599;
   const code = ERRORS.includes(error?.message) ? error.message : http ? 'biz_http_error' : 'operation_failed';
   const said = [code === 'biz_http_error' ? `HTTP ${error.status}` : null, error?.bizCode].filter(Boolean).join(', ');
@@ -308,14 +313,13 @@ if (require.main === module) (async()=>{
     console.log(JSON.stringify(prepared));
   }
   else if (command === 'team-sync') console.log(JSON.stringify(await sync.status({mcp, root:process.cwd()})));
-  else if (command === 'team-publish') console.log(JSON.stringify(await sync.publish({mcp, root:process.cwd(),
-    department:process.env.FYSO_BIZ_LOCAL_DEPARTMENT || ''})));
+  else if (command === 'team-publish') console.log(JSON.stringify(await publishDepartment(mcp)));
   else if (command === 'team-propose') console.log(JSON.stringify(await sync.propose({mcp, root:process.cwd(),
     department:process.env.FYSO_BIZ_LOCAL_DEPARTMENT || '', equipoId:process.env.FYSO_BIZ_TEAM || '',
     message:process.env.FYSO_BIZ_MESSAGE || '', overwrite:process.env.FYSO_BIZ_OVERWRITE === '1'})));
   else console.log(JSON.stringify(await context(mcp, process.env.FYSO_BIZ_DEPARTMENT || '')));
 })().catch(error=>{
-  const {code, detail} = failureOf(error);
+  const {code, detail} = failureOf(error, {panel: true});
   console.error(`Fyso Biz: ${code}${error.bot ? ` (${error.bot})` : detail}`);
   // Panel actions read a structured failure from the output.
   if (['teams','team-prepare','team-sync','team-publish','team-propose','team-rename','status','logout'].includes(commandOf(process.argv))) console.log(JSON.stringify({error:code, ...(error.bot && {bot:error.bot}), ...(commandOf(process.argv) === 'teams' && {connection:statusOf()})}));

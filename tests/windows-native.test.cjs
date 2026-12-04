@@ -67,15 +67,18 @@ test('workflow steps start the same way on every system: no Bash, the project ro
   const fs = require('node:fs'), path = require('node:path');
   const dir = path.join(__dirname, '..', 'project', 'workflows');
   const files = fs.readdirSync(dir);
+  const yaml = require('../extensions/biz/team.cjs').yamlModule();
   assert.ok(files.length >= 8);
   for (const name of files) {
-    const text = fs.readFileSync(path.join(dir, name), 'utf8');
+    const workflow = yaml.parse(fs.readFileSync(path.join(dir, name), 'utf8'));
     // Dagu resolves a relative working_dir from the workflow file, on every system; native Windows
     // does not expand ${FYSO_ROOT} there.
-    assert.match(text, /^working_dir: \.\.\/\.\.$/m, name);
-    assert.doesNotMatch(text, /\.sh\b/, `${name}: native Windows has no Bash`);
-    for (const [, command] of text.matchAll(/^\s+command: (.+)$/gm)) {
+    assert.equal(workflow.working_dir, '../..', name);
+    for (const {command, run} of workflow.steps) {
+      assert.doesNotMatch(command ?? run, /\.sh\b/, `${name}: native Windows has no Bash`);
+      if (!command) continue;
       assert.match(command, /^mise exec -- node framework\/scripts\/extensions\.cjs run biz -- node extensions\/biz\/[a-z-]+\.cjs\b/, name);
+      assert.ok(workflow.env?.some(v => v.MISE_SOPS_AGE_KEY_FILE === '${FYSO_COMPOSIO_AGE_KEY_FILE}'), name);
     }
   }
 });

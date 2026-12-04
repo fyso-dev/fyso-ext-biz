@@ -7,35 +7,41 @@ const sync = require('../extensions/biz/teams-sync.cjs');
 const ORG = 'acme', PROJECT = '11111111-2222-3333-4444-555555555555';
 const ENV = {FYSO_BIZ_ACCESS_ORGANIZATION: ORG, FYSO_BIZ_ACCESS_PROJECT: PROJECT};
 
-// A git project whose team file holds one `department:digest` line per applied department.
+// A git project with a team declaration and the framework's usual commit boundary.
 function project() {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'biz-managed-'));
   const git = (...args) => execFileSync('git', args, {cwd: root, encoding: 'utf8'});
   git('init', '-q'); git('config', 'user.email', 'test@example.invalid'); git('config', 'user.name', 'Test');
   fs.mkdirSync(path.join(root, 'project/bots'), {recursive: true});
-  fs.writeFileSync(path.join(root, 'project/bots/team.yaml'), '');
+  fs.writeFileSync(path.join(root, 'project/bots/team.yaml'), JSON.stringify({teams: [], bots: []}));
   git('add', '.'); git('commit', '-qm', 'init');
   return {root, git, head: () => git('rev-parse', 'HEAD').trim()};
 }
 const teamFile = root => fs.readFileSync(path.join(root, 'project/bots/team.yaml'), 'utf8');
-const lines = text => text.split('\n').filter(Boolean);
+const declaration = root => JSON.parse(teamFile(root));
+const signatures = text => JSON.parse(text).teams.map(t => t.firma);
 
-// The framework's template module (D82) over that team file.
+// Use native team and bot entries. Extra fixture fields carry the simulated OMB read-back.
+function imported(root, pkg) {
+  const currentTeamYaml = teamFile(root), {teams, bots} = JSON.parse(currentTeamYaml);
+  const name = pkg.departamento, parsed = require('../extensions/biz/team.cjs').yamlModule().parse(pkg.team);
+  return {currentTeamYaml, proposedTeamYaml: JSON.stringify({
+    teams: [...teams.filter(t => t.name !== name), {name, firma: pkg.firma, source: pkg.team}],
+    bots: [...bots.filter(b => b.team !== name), ...parsed.bots.map(b => ({...b, team: name}))],
+  }), commit: 'files'};
+}
+
 function templates(root) {
   return {
-    departments: () => lines(teamFile(root)).map(l => l.split(':')[0]),
+    departments: () => declaration(root).teams.map(t => t.name),
     exportDepartment: async name => {
-      const line = lines(teamFile(root)).find(l => l.split(':')[0] === name);
-      if (!line) throw Error('unknown');
-      return {package: {}, digest: line.split(':')[1]};
+      const team = declaration(root).teams.find(t => t.name === name);
+      if (!team) throw Error('unknown');
+      return {package: {}, digest: team.firma};
     },
     validate: pkg => { if (pkg.formato !== 'omb-team/1') throw Error('invalid_package'); },
     digest: pkg => pkg.firma,
-    importPackage: async pkg => {
-      const current = teamFile(root);
-      const kept = lines(current).filter(l => l.split(':')[0] !== pkg.departamento);
-      return {proposedTeamYaml: [...kept, `${pkg.departamento}:${pkg.firma}`].join('\n') + '\n', currentTeamYaml: current, commit: 'files'};
-    },
+    importPackage: async pkg => imported(root, pkg),
   };
 }
 
@@ -115,10 +121,10 @@ test('two teams: each is pulled, recorded as managed and applied in turn', async
     ['biz', ['Ventas'], ['Vendedor']],
     ['biz', ['Ventas', 'Soporte'], ['Vendedor', 'Agente', 'Triage']],
   ]);
-  assert.equal(s.h.calls[1].teamYaml, 'Ventas:Ventas-v2\nSoporte:Soporte-v5\n');
+  assert.deepEqual(signatures(s.h.calls[1].teamYaml), ['Ventas-v2', 'Soporte-v5']);
   // Plan then apply per team, each on the team file the previous one left.
   assert.deepEqual(s.ui.calls.map(c => c[0]), ['plan', 'apply', 'plan', 'apply']);
-  assert.equal(teamFile(s.root), 'Ventas:Ventas-v2\nSoporte:Soporte-v5\n');
+  assert.deepEqual(signatures(teamFile(s.root)), ['Ventas-v2', 'Soporte-v5']);
   // Applied (no pull waiting) and flagged as managed, with everything committed.
   const state = sync.readState(s.root);
   assert.deepEqual(Object.entries(state.departments).map(([n, r]) => [n, r.equipoId, r.version, r.pending, r.managed]).sort(),
@@ -135,7 +141,7 @@ test('a team Biz has no package for is skipped: the others are delivered and the
   const result = await s.run();
   assert.equal(result.managed, true);
   assert.deepEqual(result.teams.map(t => [t.equipoId, t.skipped ?? t.applied]), [['e1', 'no_package'], ['e2', true]]);
-  assert.equal(teamFile(s.root), 'Soporte:Soporte-v5\n');
+  assert.deepEqual(signatures(teamFile(s.root)), ['Soporte-v5']);
   assert.deepEqual(Object.keys(sync.readState(s.root).departments), ['Soporte']);
   assert.equal(s.git('status', '--porcelain').trim(), '');
   // The next run asks again (a package may have been published since) and still succeeds.
@@ -157,23 +163,41 @@ test('running the hook again changes nothing; a new Biz version is delivered on 
   s.mcp.teams.e2.version = 6;
   const next = await s.run();
   assert.deepEqual(next.teams.map(t => [t.equipoId, t.applied]), [['e1', false], ['e2', true]]);
-  assert.equal(teamFile(s.root), 'Ventas:Ventas-v2\nSoporte:Soporte-v6\n');
+  assert.deepEqual(signatures(teamFile(s.root)), ['Ventas-v2', 'Soporte-v6']);
   assert.deepEqual(s.h.calls.at(-1).bots, ['Vendedor', 'Agente', 'Triage']);
 });
 
+test('a setup re-sync can replace the declaration while OMB still exports both applied packages', async () => {
+  const s = setup();
+  await s.run();
+  const applied = teamFile(s.root), file = path.join(s.root, 'project/bots/team.yaml');
+  const tpl = {...templates(s.root), exportDepartment: async name => ({
+    digest: JSON.parse(applied).teams.find(t => t.name === name).firma,
+  })};
+  // The setup omits Ventas entirely and one bot of Soporte. Both runtime digests still match.
+  const declared = JSON.parse(applied);
+  declared.teams = declared.teams.filter(t => t.name === 'Soporte');
+  declared.bots = declared.bots.filter(b => b.name === 'Agente');
+  declared.bots.push({name: 'Local'});
+  fs.writeFileSync(file, JSON.stringify(declared));
+  assert.deepEqual((await s.run({tpl})).teams.map(t => t.applied), [true, true]);
+  assert.deepEqual(declaration(s.root).bots.map(b => b.name).sort(), ['Agente', 'Local', 'Triage', 'Vendedor']);
+  assert.deepEqual(s.h.calls.at(-1).departments, ['Ventas', 'Soporte']);
+  const head = s.head();
+  assert.deepEqual((await s.run({tpl})).teams.map(t => t.applied), [false, false]);
+  assert.equal(s.head(), head);
+});
+
 // The template module over real team YAML, with OpenMausBot's read-back: the applied team
-// file holds each department's team as `name:<base64>`, and an export names a room's first
+// file holds the package for each department, and an export names a room's first
 // member as its responder when the file named none, as OpenMausBot 0.1.141 does.
 function runtimeTemplates(root) {
   const yaml = require('../extensions/biz/team.cjs').yamlModule();
   const {createHash} = require('node:crypto');
   const digest = pkg => createHash('sha256').update(JSON.stringify(yaml.parse(pkg.team))).digest('hex');
-  const applied = name => {
-    const line = lines(teamFile(root)).find(l => l.split(':')[0] === name);
-    return line && Buffer.from(line.split(':')[1], 'base64').toString('utf8');
-  };
+  const applied = name => declaration(root).teams.find(t => t.name === name)?.source;
   return {
-    departments: () => lines(teamFile(root)).map(l => l.split(':')[0]),
+    ...templates(root),
     exportDepartment: async name => {
       const text = applied(name);
       if (!text) throw Error('unknown');
@@ -184,11 +208,6 @@ function runtimeTemplates(root) {
     },
     validate: () => {},
     digest,
-    importPackage: async pkg => {
-      const current = teamFile(root);
-      const kept = lines(current).filter(l => l.split(':')[0] !== pkg.departamento);
-      return {proposedTeamYaml: [...kept, `${pkg.departamento}:${Buffer.from(pkg.team).toString('base64')}`].join('\n') + '\n', currentTeamYaml: current, commit: 'files'};
-    },
   };
 }
 
@@ -208,7 +227,7 @@ test('a team applied without a room responder stays applied: the next run change
   assert.deepEqual(await status(), ['synced']);
   // A person makes the second member answer the room: that is a local change.
   const edited = team.replace('members: [Agente, Triage]', 'members: [Agente, Triage]\n    responder: Triage');
-  fs.writeFileSync(path.join(s.root, 'project/bots/team.yaml'), `Soporte:${Buffer.from(edited).toString('base64')}\n`);
+  fs.writeFileSync(path.join(s.root, 'project/bots/team.yaml'), imported(s.root, {departamento: 'Soporte', team: edited}).proposedTeamYaml);
   assert.deepEqual(await status(), ['propose']);
 });
 
@@ -217,7 +236,7 @@ test('a team recorded pending by an earlier release settles on the next run', as
   const s = setup({teams: {e2: {nombre: 'Soporte', version: 5, bots: ['Agente'], team}}});
   // The team is applied, but the record holds the digest of the package as Biz sent it.
   const tpl = runtimeTemplates(s.root);
-  fs.writeFileSync(path.join(s.root, 'project/bots/team.yaml'), `Soporte:${Buffer.from(team).toString('base64')}\n`);
+  fs.writeFileSync(path.join(s.root, 'project/bots/team.yaml'), imported(s.root, {departamento: 'Soporte', team: team}).proposedTeamYaml);
   fs.writeFileSync(path.join(s.root, sync.STATE), JSON.stringify({departments: {Soporte: {equipoId: 'e2', version: 5,
     digest: tpl.digest({team}), pending: true, bots: ['Agente'], managed: true}}}, null, 2) + '\n');
   s.git('add', '.'); s.git('commit', '-qm', 'earlier release');
@@ -234,7 +253,7 @@ test('a failed apply is retried by the next run (the Mac app reruns the hook onc
   const retry = panel(s.root, s.git);
   const result = await s.run({actions: retry.actions});
   assert.deepEqual(result.teams.map(t => [t.equipoId, t.applied]), [['e1', false], ['e2', true]]);
-  assert.equal(teamFile(s.root), 'Ventas:Ventas-v2\nSoporte:Soporte-v5\n');
+  assert.deepEqual(signatures(teamFile(s.root)), ['Ventas-v2', 'Soporte-v5']);
   assert.equal(s.git('status', '--porcelain').trim(), '');
 });
 
@@ -473,4 +492,13 @@ test('an unreachable Biz gets one more attempt; a refusal or a second failure is
   calls = 0;
   await assert.rejects(managed.retryUnreachable(async () => { calls++; throw Error('access_denied'); }, {sleep}), /access_denied/);
   assert.equal(calls, 1);
+});
+
+test('a newly frozen department profile stops delivery before opening the agent connection', async () => {
+  const s = setup(), before = s.head();
+  const result = await s.run({env: {FYSO_BIZ_ACCESS_ORGANIZATION: ORG}, credential: 'profile',
+    access: {report: async () => ({frozen: true})}, mcp: {initialize: assert.fail}});
+  assert.equal(result.skipped, 'frozen');
+  assert.equal(s.head(), before);
+  assert.deepEqual(s.h.calls, []);
 });

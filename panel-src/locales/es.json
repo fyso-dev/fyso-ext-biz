@@ -83,6 +83,7 @@
       "conflict": "El departamento cambió acá y en Biz. Elegí cuál queda.",
       "no_package": "Este equipo no tiene una plantilla completa.",
       "unexpected_response": "Fyso Business respondió algo que esta extensión no entiende. Actualizá la extensión Fyso Biz.",
+      "acceso_denegado": "Fyso Business rechazó esta acción. Revisá tus permisos para el departamento.",
       "departamento_requerido": "Fyso Business pide elegir un departamento de la organización para publicar.",
       "proposals_not_supported": "Tu Fyso Business todavía no recibe propuestas de cambio.",
       "linked_to_biz": "Este departamento ya está en Biz: sus cambios se envían como propuesta.",
@@ -183,6 +184,9 @@
       "pending_apply": "Falta aplicar lo traído",
       "absent": "No está en el proyecto"
     },
+    "publishDestination": "Departamento de Fyso Business",
+    "chooseDestination": "Elegí un departamento",
+    "unassignedDestination": "Sin departamento (solo administradores)",
     "syncPublish": "Publicar en Biz",
     "syncPull": "Traer versión {{version}}",
     "syncApplyPulled": "Revisar y aplicar",

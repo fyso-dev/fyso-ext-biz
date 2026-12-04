@@ -54,14 +54,34 @@ export E2E_FRAMEWORK_REPO=<path to agentic-framework>
 scripts/e2e-local/run.sh --fresh
 ```
 
-Pass: the last lines read `16 passed` and `OVERALL: PASS`.
+The default suite contains 18 tests. Look for Playwright’s pass count and the final `OVERALL: PASS`.
 
 - `--fresh` restarts the stack so the organization has no published setup. Use it for a result you intend to rely on.
 - `--reuse` uses a stack that is already up and never stops it.
-- `--keep` leaves both projects running, to walk the panel by hand afterwards.
+- `--keep` keeps the generated project directories after shutting down their processes.
 - `--preflight-only` runs only the checks before connecting.
 
 Logs, screenshots and Playwright traces are described in [`scripts/e2e-local/README.md`](../scripts/e2e-local/README.md).
+
+### Published departments and permissions
+
+With the seeded Docker stack running and both checkout variables above set, run:
+
+```bash
+scripts/e2e-local/run.sh --reuse --teams
+```
+
+The Biz checkout must include fake-fyso record creation and the local `miembro2`/Soporte seed. The runner checks the required credentials, provisions three independent port blocks and runs the eight serial team cases in a separate Playwright project. Its own setup resets fake-fyso and obtains fresh grants for the admin, Ventas and Soporte. A failure among the 18 preflight, setup and sign-in cases still allows the teams project to run. A complete run reports **26 passed** and **OVERALL: PASS**, with no skipped cases. The setup sweep uses the organization's current setup version as its starting point in this mode. The new team itself must always start at version 1.
+
+| Persona | Evidence checked |
+|---|---|
+| `propietario` (admin) | Publishes **Soporte E2E** to Biz department **Soporte** (d4) through the Teams picker. The Biz export and local record match the running OMB export by digest and canonical content, including two distinct souls and skill files, models, approvals, computer settings, brief and room membership. A second publish returns `linked_to_biz`. |
+| `miembro2` (Soporte) | Lists the team in d4 and receives it via managed plan/apply. The applied export and record match the expected package. Both bots are declared and managed. The panel displays managed ownership and disabled actions. Biz denies an update to the existing team with `acceso_denegado`. |
+| `miembro` (Ventas) | Sees and retains Equipo Ventas and Equipo Transversal. Soporte is absent from delivery and exporting its ID returns `not_found`. |
+| `sinacceso` | The profile sign-in works and its access report is frozen with no capabilities. Biz refuses the agent (MCP) consent with HTTP 403, so no MCP token is ever issued. |
+| `congelable` (Operaciones) | Starts active with Equipo Transversal. After fake-fyso deactivation the report is frozen and managed delivery skips. Git state, team records and the running team's digest are compared before and after delivery. The MCP grant issued before the deactivation is refused (`acceso_denegado`) when it asks for the delivered team's package. Cleanup reactivates the person. |
+| `inactiva` | Login returns HTTP 401. |
+
 
 ## 4. Production checklist
 

@@ -17,13 +17,14 @@ const POLL_MS = 60_000;
  * proposal and decided on Biz, and an accepted one comes down through the team download
  * below (`onPull`). The Biz name always wins (`onRestoreName`).
  */
-export function Departments({onPull, onPublished, onRestoreName, version, access}:{onPull:(equipoId:string, overwrite:boolean)=>void; onPublished:()=>Promise<void>; onRestoreName:(equipoId:string)=>void; version:number; access?:PanelAccess}) {
+export function Departments({onPull, onPublished, onRestoreName, version, access, admin}:{admin?:boolean; onPull:(equipoId:string, overwrite:boolean)=>void; onPublished:()=>Promise<void>; onRestoreName:(equipoId:string)=>void; version:number; access?:PanelAccess}) {
   const {t} = useTranslation();
   const s = useStore();
   const check = useDaguAction<BizSyncStatus>(s.backend, "ext-biz-team", "result");
   const publish = useDaguAction<BizPublished>(s.backend, "ext-biz-team", "result");
   const propose = useDaguAction<BizProposed>(s.backend, "ext-biz-team", "result");
   const [status, setStatus] = useState<BizSyncStatus>();
+  const [destinations, setDestinations] = useState<Record<string,string>>({});
   const [active, setActive] = useState<string>();
   const [message, setMessage] = useState<{department:string; ok:boolean; text:string}>();
   const {loading, failed, can} = usePanelAccess(access);
@@ -43,9 +44,9 @@ export function Departments({onPull, onPublished, onRestoreName, version, access
   useEffect(()=>{ if (!waiting) return; const timer = setInterval(()=>{ if (check.phase !== "running") void load(); }, POLL_MS); return ()=>clearInterval(timer); }, [waiting]);
 
   const error = (code?:string) => t(`biz.teamErrors.${code}`, {defaultValue:t("biz.teamErrors.connection_failed")});
-  const sendPublish = async (department:string) => {
+  const sendPublish = async (department:string, destination:string) => {
     setActive(department); setMessage(undefined);
-    const result = await publish.start({FYSO_BIZ_OP:"team-publish", FYSO_BIZ_LOCAL_DEPARTMENT:department});
+    const result = await publish.start({FYSO_BIZ_OP:"team-publish", FYSO_BIZ_LOCAL_DEPARTMENT:department, FYSO_BIZ_DEPARTMENT_ID:destination === "unassigned" ? "" : destination});
     setActive(undefined);
     setMessage(result && !result.error ? {department, ok:true, text:t("biz.syncPublished", {version:result.version})} : {department, ok:false, text:error(result ? result.error : "workflow_not_started")});
     if (result && !result.error) await onPublished();
@@ -74,6 +75,8 @@ export function Departments({onPull, onPublished, onRestoreName, version, access
     {rows.length > 0 && <ul className="biz-sync">{rows.map(d=>{
       const working = active === d.department;
       const canPublish = status?.publishSupported !== false && !d.managed;
+      const destination = destinations[d.department] ?? "";
+      const selected = destination === "unassigned" ? admin !== false : status?.destinations?.some(option=>option.id === destination);
       const proposal = d.proposal;
       return <li key={d.department} className="biz-sync-row">
         <div className="connector-heading">
@@ -93,7 +96,18 @@ export function Departments({onPull, onPublished, onRestoreName, version, access
         {message?.department === d.department && <Notice tone={message.ok ? "ok" : "down"}>{message.text}</Notice>}
         <div className="connector-actions">
           {working && <span role="status" className="hint">{t(propose.phase === "running" ? "biz.syncProposing" : "biz.syncPublishing")}</span>}
-          {!working && d.state === "unpublished" && canPublish && <button type="button" className="btn btn-sm btn-pri" disabled={busy || !mayCheck} onClick={()=>void sendPublish(d.department)}>{t("biz.syncPublish")}</button>}
+          {!working && d.state === "unpublished" && canPublish && <>
+            <label>{t("biz.publishDestination")}
+              <select value={destination} disabled={busy || !mayCheck}
+                onChange={event=>setDestinations({...destinations, [d.department]:event.target.value})}>
+                <option value="">{t("biz.chooseDestination")}</option>
+                {(status?.destinations ?? []).map(option=><option key={option.id} value={option.id}>{option.name}</option>)}
+                {admin !== false && <option value="unassigned">{t("biz.unassignedDestination")}</option>}
+              </select>
+            </label>
+            <button type="button" className="btn btn-sm btn-pri" disabled={busy || !mayCheck || !selected}
+              onClick={()=>void sendPublish(d.department, destination)}>{t("biz.syncPublish")}</button>
+          </>}
           {!working && d.state === "propose" && canPropose && <button type="button" className="btn btn-sm btn-pri" disabled={busy || !mayCheck} onClick={()=>void sendProposal(d, false)}>{t("biz.syncPropose")}</button>}
           {!working && d.state === "pull" && d.equipoId && <button type="button" className="btn btn-sm btn-pri" disabled={busy || !mayPrepare} onClick={()=>onPull(d.equipoId!, false)}>{t("biz.syncPull", {version:d.remoteVersion})}</button>}
           {!working && d.state === "pending_apply" && d.equipoId && <button type="button" className="btn btn-sm btn-pri" disabled={busy || !mayPrepare} onClick={()=>onPull(d.equipoId!, true)}>{t("biz.syncApplyPulled")}</button>}

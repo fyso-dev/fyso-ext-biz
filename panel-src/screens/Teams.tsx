@@ -12,7 +12,7 @@ type Applied = {created:number;changed:number;deleted:number;commit:string};
  * Agent teams from Fyso Business. Downloading writes the team's instructions and
  * skills (their own commit); the framework's bots preview/apply adds the bots.
  */
-export function Teams({bizUrl, teams, error:listError, loading, reload}:{bizUrl?:string; teams?:BizTeam[]; error?:string; loading:boolean; reload:()=>Promise<void>}) {
+export function Teams({admin, bizUrl, teams, error:listError, loading, reload}:{admin?:boolean; bizUrl?:string; teams?:BizTeam[]; error?:string; loading:boolean; reload:()=>Promise<void>}) {
   const {t} = useTranslation();
   const s = useStore();
   const prepare = useDaguAction<BizTeamPrepared>(s.backend, "ext-biz-team", "result");
@@ -60,7 +60,7 @@ export function Teams({bizUrl, teams, error:listError, loading, reload}:{bizUrl?
   if (!teams) return listFailed && !loading
     ? <Empty icon="!"><p role="alert">{listFailed}</p><button type="button" className="btn btn-soft" onClick={()=>void reload()}>{t("common.retry")}</button></Empty>
     : <Loading text={t("biz.teamsLoading")} />;
-  const departments = <Departments access={access} version={synced} onPublished={reload} onPull={(id, overwrite)=>void download({id}, overwrite)} onRestoreName={id=>void download({id}, false, "team-rename")} />;
+  const departments = <Departments admin={admin} access={access} version={synced} onPublished={reload} onPull={(id, overwrite)=>void download({id}, overwrite)} onRestoreName={id=>void download({id}, false, "team-rename")} />;
   if (!teams.length) return <div className="biz-stack">{departments}<Empty icon="✦" title={t("biz.teamsEmptyTitle")}><p className="mute">{t("biz.teamsEmpty")}</p>
     {bizUrl && <External href={bizUrl}>{t("biz.teamsCreate")}</External>}
   </Empty></div>;
@@ -80,6 +80,7 @@ export function Teams({bizUrl, teams, error:listError, loading, reload}:{bizUrl?
           {state !== "new" && <span className={`pill ${state === "update" ? "pill-warn" : "pill-ok"}`}>{t(state === "update" ? "biz.teamUpdate" : "biz.teamCurrent")}</span>}
         </div>
         {team.department && <p className="hint">{t("biz.teamLocalDepartment", {department:team.department})}</p>}
+        {team.managed && <p className="hint">{t("biz.syncManaged")}</p>}
         {team.description && <p className="mute">{team.description}</p>}
         <div className="biz-chips"><span className="pill pill-surface">{t("biz.agentsCount", {count:team.agents ?? 0})}</span><span className="pill pill-surface">{t("biz.skillsCount", {count:team.skills ?? 0})}</span></div>
         {done?.team === team.id && <Notice tone="ok">{t("biz.teamApplied", {count:done.applied.created + done.applied.changed})}</Notice>}

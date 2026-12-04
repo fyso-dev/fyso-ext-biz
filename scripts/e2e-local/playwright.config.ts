@@ -1,8 +1,13 @@
 import { defineConfig, devices } from "@playwright/test";
 
-// One worker, ordered files: the sweep is a story (admin publishes, member connects, ...), not independent tests.
+// The projects share the disposable stack, so use one worker. Teams provisions its own
+// personas and fixture and can also run alone with --project=teams.
 export default defineConfig({
   testDir: "./tests",
+  projects: [
+    {name: "sweep", testIgnore: "**/teams.spec.ts"},
+    ...(process.env.E2E_TEAMS === "1" ? [{name: "teams", testMatch: "**/teams.spec.ts"}] : []),
+  ],
   fullyParallel: false,
   workers: 1,
   retries: 0,

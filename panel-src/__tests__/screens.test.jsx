@@ -333,3 +333,26 @@ test.each(['http', 'network'])('Departments distinguishes a failed permissions l
   expect(screen.getByRole('button', { name: t('biz.syncRefresh') }).disabled).toBe(true);
   expect(fakeFetch.mock.calls.map(([url]) => url)).toEqual([accessUrl]);
 });
+
+test.each([[true, 'unassigned', ''], [false, 'd4', 'd4']])('publishing asks for a destination (admin %s)', async (admin, value, departmentId) => {
+  const { Departments } = await import('../screens/Departments');
+  const result = {destinations: [{id: 'd4', name: 'Soporte'}], departments: [{department: 'Local', state: 'unpublished', remoteVersion: null}]};
+  route('GET', accessUrl, undefined, 204);
+  route('POST', teamWorkflow, daguResult(result));
+  render(<Departments admin={admin} version={0} onPull={quiet} onPublished={quiet} onRestoreName={quiet} />);
+  await flush();
+  const button = screen.getByRole('button', {name: t('biz.syncPublish')});
+  expect(button.disabled).toBe(true);
+  expect(Boolean(screen.queryByRole('option', {name: t('biz.unassignedDestination')}))).toBe(admin);
+  fireEvent.change(screen.getByRole('combobox', {name: t('biz.publishDestination')}), {target: {value}});
+  expect(button.disabled).toBe(false);
+  const fetch = globalThis.fetch;
+  vi.stubGlobal('fetch', (url, init) => url === teamWorkflow && JSON.parse(init.body).FYSO_BIZ_OP === 'team-sync'
+    ? Promise.resolve(Response.json(daguResult(result))) : fetch(url, init));
+  route('POST', teamWorkflow, daguResult({error: 'acceso_denegado'}));
+  fireEvent.click(button);
+  await flush();
+  const params = fakeFetch.mock.calls.filter(([url]) => url === teamWorkflow).map(([, init]) => JSON.parse(init.body));
+  expect(params).toContainEqual({FYSO_BIZ_OP: 'team-publish', FYSO_BIZ_LOCAL_DEPARTMENT: 'Local', FYSO_BIZ_DEPARTMENT_ID: departmentId});
+  alert(t('biz.teamErrors.acceso_denegado'));
+});

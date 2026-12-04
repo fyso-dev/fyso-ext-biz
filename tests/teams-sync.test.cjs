@@ -332,3 +332,20 @@ test('settling a pull refuses to overwrite a dirty sync file', async () => {
   assert.equal(fs.readFileSync(file,'utf8'),before);
   assert.equal(git('status','--porcelain','--','project/biz-teams.json').trim(),'M project/biz-teams.json');
 });
+
+test('the publisher gets the department choices of its own Biz connection', async () => {
+  const {root} = project(), tpl = templates({Local: 'snapshot'});
+  const mcp = {initialize: async () => {}, tools: async () => ['publicar_equipo', 'departamentos_framework'].map(name => ({name})),
+    call: async name => {
+      assert.equal(name, 'departamentos_framework');
+      return {departamentos: [{departamento_id: 'd4', nombre: 'Soporte'}]};
+    }};
+  assert.deepEqual((await sync.status({mcp, root, tpl})).destinations, [{id: 'd4', name: 'Soporte'}]);
+  mcp.call = async (name, args) => {
+    assert.equal(name, 'publicar_equipo');
+    assert.equal(Object.hasOwn(args, 'departamento_id'), false);
+    throw Object.assign(Error('remote_error'), {bizCode: 'acceso_denegado'});
+  };
+  await assert.rejects(sync.publish({mcp, root, tpl, department: 'Local'}), {message: 'acceso_denegado'});
+  assert.deepEqual(sync.readState(root).departments, {});
+});

@@ -96,8 +96,8 @@ async function deliver({mcp, root, env = process.env, tpl, helper, actions, git,
   // (`framework_access`), never the agent grant. An access report that cannot be read still lets
   // new teams come in, but blocks everything destructive: unflagging and re-recording departments.
   const guard = access && !env.FYSO_BIZ_ACCESS_PROJECT ? await guardOf(access, credential) : 'ok';
-  if (guard === 'reauthorize_required') {
-    return {managed: true, skipped: 'reauthorize_required', project: null, departments: [], teams: []};
+  if (guard === 'frozen' || guard === 'reauthorize_required') {
+    return {managed: true, skipped: guard, project: null, departments: [], teams: []};
   }
   const destructive = guard === 'ok';
   helper ??= managedBots(root);
@@ -125,14 +125,20 @@ async function deliver({mcp, root, env = process.env, tpl, helper, actions, git,
   };
   const todo = [], results = [];
   const state = sync.readState(root);
+  const teamFile = () => fs.readFileSync(path.join(root, 'project/bots/team.yaml'), 'utf8');
+  // dist:update replaces the declaration. OMB's additive apply can still export a
+  // department that the setup omitted, even when none of its bots remain in the file.
+  const file = (yaml ?? require('./team.cjs').yamlModule()).parse(teamFile().replaceAll('${FYSO_ROOT}', '__FYSO_ROOT__')) || {};
+  const declared = new Map((file.teams || []).map(t => [t.name, new Set()]));
+  for (const bot of file.bots || []) declared.get(bot.team)?.add(bot.name);
   for (const team of teams) {
     const entry = recordById(state, team.equipoId), record = entry?.[1];
     const current = record && !record.pending && versions[team.equipoId] != null && versions[team.equipoId] === record.version
+      && declared.has(entry[0]) && (record.bots || []).every(name => declared.get(entry[0]).has(name))
       && await localDigest(tpl, root, entry[0]) === record.digest;
     if (current) { add(entry[0], record.bots || []); results.push({equipoId: team.equipoId, department: entry[0], version: record.version, applied: false}); }
     else todo.push(team);
   }
-  const teamFile = () => fs.readFileSync(path.join(root, 'project/bots/team.yaml'), 'utf8');
   for (const team of todo) {
     let pulled;
     try { pulled = await sync.pull({mcp, root, tpl, equipoId: team.equipoId, overwrite: true, git, yaml}); }
@@ -162,12 +168,16 @@ async function deliver({mcp, root, env = process.env, tpl, helper, actions, git,
 }
 
 /**
- * The access report as a guard for destructive steps: `ok`, `reauthorize_required` (Biz cannot
- * identify the grant) or `unreadable`. A missing credential or a failed read is never `ok`.
+ * The access report guards delivery: `frozen` stops it, `reauthorize_required` (Biz cannot
+ * identify the grant) skips it, and `unreadable` blocks removals. A missing credential is never `ok`.
  */
 async function guardOf(access, credential) {
   if (!credential) return 'unreadable';
-  try { return (await access.report(credential)).reauthorizeRequired === true ? 'reauthorize_required' : 'ok'; } catch { return 'unreadable'; }
+  try {
+    const report = await access.report(credential);
+    if (report.frozen === true) return 'frozen';
+    return report.reauthorizeRequired === true ? 'reauthorize_required' : 'ok';
+  } catch { return 'unreadable'; }
 }
 
 /** The pull is applied, as the panel's status() records it: the department matches the package. */
