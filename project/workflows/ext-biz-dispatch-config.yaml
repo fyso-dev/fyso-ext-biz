@@ -3,6 +3,10 @@ working_dir: ../..
 max_active_runs: 1
 params:
   - FYSO_BIZ_TARGET: ""
+# Dagu passes steps only FYSO_* variables: restore the project's age key path (run-dagu.sh or
+# windows-stack.cjs set it, default included) so `mise exec` can decrypt secrets.enc.yaml.
+env:
+  - MISE_SOPS_AGE_KEY_FILE: ${FYSO_COMPOSIO_AGE_KEY_FILE}
 steps:
   - id: configure
     command: mise exec -- node framework/scripts/extensions.cjs run biz -- node extensions/biz/dispatch-config.cjs

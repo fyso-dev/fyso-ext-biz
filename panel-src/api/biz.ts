@@ -13,7 +13,7 @@ export type BizSnapshot = {
 export type BizPlan = {objectiveId:string; name:string; paused:boolean; pending:boolean; checkin:{status:string;expectedAt:string}|null; levers:(BizItem & {krId:string;description:string;hypothesis:string;assignment:string;requests:BizItem[]})[]; decisions:BizItem[]; truncated:boolean};
 
 export type BizStatus = {connected:boolean; method?:'token'|'oauth'; connectedAt?:string; url?:string; login?:string|null; error?:string};
-export type BizTeam = {id:string; slug:string; name:string; description:string; version:number|null; agents:number|null; skills:number|null; localVersion:number|null; department:string|null};
+export type BizTeam = {managed?:boolean; id:string; slug:string; name:string; description:string; version:number|null; agents:number|null; skills:number|null; localVersion:number|null; department:string|null};
 export type BizTeams = {teams:BizTeam[]; error?:string};
 /** One read for the page: how the project is connected and, when it is, the teams. */
 export type BizOverview = {connection?:BizStatus; teams?:BizTeam[]; error?:string};
@@ -25,7 +25,7 @@ export type BizDepartmentSync = {department:string; localName:string|null; equip
   state:"absent"|"unpublished"|"synced"|"pull"|"propose"|"proposed"|"rejected"|"renamed"|"conflict"|"pending_apply"; proposal:BizProposal|null;
   /** Delivered by Biz-managed access (connection hook); its changes are made on Biz. */
   managed?:boolean};
-export type BizSyncStatus = {publishSupported?:boolean; proposalsSupported?:boolean; departments?:BizDepartmentSync[]; error?:string};
+export type BizSyncStatus = {destinations?:{id:string; name:string}[]; publishSupported?:boolean; proposalsSupported?:boolean; departments?:BizDepartmentSync[]; error?:string};
 export type BizProposed = {department:string; equipoId:string; proposal:BizProposal; commit:string|null; error?:string};
 export type BizPublished = {department:string; equipoId:string; version:number; commit:string|null; error?:string};
 export type BotsPlan = {plan:string[]; created:number; changed:number; deleted:number; removalRevision?:string};

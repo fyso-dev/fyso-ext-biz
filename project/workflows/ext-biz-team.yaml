@@ -5,8 +5,13 @@ params:
   - FYSO_BIZ_OP: status
   - FYSO_BIZ_TEAM: ""
   - FYSO_BIZ_LOCAL_DEPARTMENT: ""
+  - FYSO_BIZ_DEPARTMENT_ID: ""
   - FYSO_BIZ_OVERWRITE: ""
   - FYSO_BIZ_MESSAGE: ""
+# Dagu passes steps only FYSO_* variables: restore the project's age key path (run-dagu.sh or
+# windows-stack.cjs set it, default included) so `mise exec` can decrypt secrets.enc.yaml.
+env:
+  - MISE_SOPS_AGE_KEY_FILE: ${FYSO_COMPOSIO_AGE_KEY_FILE}
 steps:
   - id: team
     command: mise exec -- node framework/scripts/extensions.cjs run biz -- node extensions/biz/biz.cjs panel

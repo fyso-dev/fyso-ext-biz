@@ -1,0 +1,83 @@
+name: Local Biz team permissions
+on:
+  workflow_dispatch:
+    inputs:
+      business_ref:
+        description: Fyso Business ref with the local team publication fixtures
+        default: main
+        type: string
+  schedule:
+    - cron: '23 4 * * *'
+
+permissions:
+  contents: read
+
+jobs:
+  teams:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    env:
+      FYSO_BUSINESS_ROOT: ${{ github.workspace }}/business
+      E2E_FRAMEWORK_REPO: ${{ github.workspace }}/framework
+      E2E_LOG_ROOT: ${{ github.workspace }}/logs
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          path: extension
+          persist-credentials: false
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          repository: fyso-dev/fyso-business
+          ref: ${{ inputs.business_ref || 'main' }}
+          path: business
+          token: ${{ secrets.FYSO_BUSINESS_READ_TOKEN }}
+          persist-credentials: false
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          repository: fyso-dev/agentic-framework
+          path: framework
+          token: ${{ secrets.FYSO_BUSINESS_READ_TOKEN }}
+          persist-credentials: false
+      - uses: jdx/mise-action@b44d12e7d0d8ee7461bb893e1b1993500433185b
+        with:
+          version: 2026.11.2
+          working_directory: extension
+      - name: Install Chromium
+        working-directory: extension/scripts/e2e-local
+        run: |
+          npm ci
+          npx playwright install --with-deps chromium
+      - name: Start local Biz
+        working-directory: business
+        run: |
+          mkdir -p .data/local
+          npm run local:full:up
+          sudo chown "$(id -u):$(id -g)" .data/local/credentials.env
+      - name: Run setup and team permissions
+        working-directory: extension
+        run: scripts/e2e-local/run.sh --reuse --teams
+      - name: Record stack status
+        if: always()
+        working-directory: business
+        run: |
+          mkdir -p "$E2E_LOG_ROOT"
+          docker compose -p fyso-biz-full -f infra/local/compose.yml ps -a > "$E2E_LOG_ROOT/stack-status.log"
+      - name: Upload results and publication trace
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: local-teams-${{ github.run_attempt }}
+          retention-days: 7
+          path: |
+            logs/stack-status.log
+            logs/*/biz-stack.log
+            logs/*/biz-health.log
+            logs/*/teams-prerequisites.log
+            logs/*/run.log
+            logs/*/results.tsv
+            logs/*/report/
+            logs/*/team-publish.trace.zip
+      - name: Tear down local Biz
+        if: always()
+        working-directory: business
+        run: npm run local:full:down

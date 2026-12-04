@@ -34,20 +34,37 @@ async function login(config, key) {
 }
 
 /**
- * What a person's browser does between `store.beginProfile` and the callback: open the consent page, press
- * "approve" and read the `code` Biz puts on the redirect back. Returns it for `store.finishProfile`.
+ * Follow Biz's local authorization redirect or approve the interactive consent.
+ * Capture the code without visiting the project's callback or forwarding its Biz cookie.
  */
 async function approve(config, cookies, authorizeUrl, pending) {
   const url = new URL(authorizeUrl);
-  const page = await fetch(url, {headers: {cookie: cookies}, redirect: 'manual'});
-  if (page.status !== 200) throw Error(`consent page: HTTP ${page.status}`);
-  const response = await fetch(`${config.url}/api/oauth/authorize`, {method: 'POST', headers: {'content-type': 'application/json', cookie: cookies, origin: config.url},
-    body: JSON.stringify({accion: 'aprobar', peticion: url.search})});
-  const body = await response.json().catch(() => ({}));
-  if (!body.redirectTo) throw Error(`consent: HTTP ${response.status}`);
-  const back = new URL(body.redirectTo);
+  if (url.origin !== config.url || url.pathname !== '/oauth/authorize') throw Error('unexpected authorization endpoint');
+  const options = {headers: {cookie: cookies}, redirect: 'manual'};
+  const page = await fetch(url, options);
+  let redirectTo;
+  if (page.status === 307) {
+    const local = new URL(page.headers.get('location') || '', url);
+    if (local.origin !== url.origin || local.pathname !== '/api/oauth/authorize/local') throw Error('unexpected local approval endpoint');
+    const approval = await fetch(local, options);
+    if (approval.status !== 302) throw Error(`local approval: HTTP ${approval.status}`);
+    redirectTo = approval.headers.get('location');
+  } else {
+    if (page.status !== 200) throw Error(`consent page: HTTP ${page.status}`);
+    const response = await fetch(`${config.url}/api/oauth/authorize`, {method: 'POST', redirect: 'manual',
+      headers: {'content-type': 'application/json', cookie: cookies, origin: config.url},
+      body: JSON.stringify({accion: 'aprobar', peticion: url.search})});
+    if (!response.ok) throw Error(`consent: HTTP ${response.status}`);
+    redirectTo = (await response.json()).redirectTo;
+  }
+  if (!redirectTo) throw Error('consent: missing callback');
+  const back = new URL(redirectTo);
+  const callback = new URL(pending.redirectUri);
+  if (back.origin !== callback.origin || back.pathname !== callback.pathname) throw Error('unexpected consent callback');
   if (back.searchParams.get('state') !== pending.state) throw Error('consent: state mismatch');
-  return back.searchParams.get('code');
+  const code = back.searchParams.get('code');
+  if (!code) throw Error('consent: missing code');
+  return code;
 }
 
 /** The fake Fyso that stands in for the backend: deactivate / reactivate / remove-membership / restore-membership. */

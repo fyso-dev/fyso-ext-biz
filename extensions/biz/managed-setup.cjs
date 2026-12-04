@@ -268,8 +268,16 @@ function setup({env = process.env, root = process.cwd(), access, store, run = de
   }
   // A project that never started has no bots or memory in OpenMausBot yet: git is the state (as dist.sh
   // does before the first `up`), so only the commit step runs. Once started, the full snapshot is required.
-  const snapshot = () => fs.existsSync(path.join(root, '.data/omb/.fyso-restored'))
-    ? mise('run', 'snapshot') : sh('mise', ['exec', '--', 'framework/scripts/snapshot.sh', 'commit']);
+  function snapshot() {
+    const args = fs.existsSync(path.join(root, '.data/omb/.fyso-restored'))
+      ? ['run', 'snapshot'] : ['exec', '--', 'framework/scripts/snapshot.sh', 'commit'];
+    try { return mise(...args); } catch (error) {
+      // The scheduled framework snapshot can hold the Git index during our commit.
+      if (!/Unable to create [^\r\n]*[/\\]index\.lock['"]: File exists/i.test(String(error.stderr))) throw error;
+      sleep(1000);
+      return mise(...args);
+    }
+  }
 
   async function token() {
     try { return await store.profileAccessToken(); } catch (error) {

@@ -1,8 +1,9 @@
 import { expect, test, type BrowserContext, type Page } from "@playwright/test";
+import { persona } from "./personas";
 import { existsSync, renameSync, writeFileSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import {
-  bizFrame, bizSignInAndConsent, creds, grantFile, hasCreds, hasGrant, readFile, secretNames, setPersonActive, sh, shot, signInButton, SKIP_REASON, state, webLogin,
+  bizFrame, bizSignInAndConsent, creds, grantFile, hasCreds, hasGrant, readFile, restoreFrozenSetup, secretNames, setPersonActive, sh, shot, SKIP_REASON, state, webLogin,
 } from "./helpers";
 
 // The whole story, through the real panel UI. Needs credentials; without them every test is skipped (never "passed").
@@ -10,6 +11,8 @@ const { admin, member } = state.projects;
 const SETUP_TAB = /^(setup|configuración)$/i;
 let adminCtx: BrowserContext, memberCtx: BrowserContext, adminPage: Page, memberPage: Page;
 let memberFrozen = false;
+let setupBase = 0;
+const version = (n: number) => `v${setupBase + n}`;
 
 const setupTab = async (page: Page) => {
   const frame = bizFrame(page);
@@ -17,19 +20,14 @@ const setupTab = async (page: Page) => {
   await frame.getByRole("tab", { name: SETUP_TAB }).click();
   return frame;
 };
-const openSetup = async (page: Page, p: typeof admin) => {
-  await webLogin(page, p, "/?lang=en#/extensions/biz/overview");
-  return setupTab(page);
-};
 /**
  * Sign in through the real flow: panel -> sign-in page -> Biz sign-in -> consent -> back in the panel. One consent (the
  * profile grant) is all the Setup tab needs: it is visible right after it, without the agent grant.
  */
 async function connect(page: Page, p: typeof admin, who: { email: string; password: string }) {
   await webLogin(page, p);
-  await expect(signInButton(page)).toBeVisible();
-  await signInButton(page).click();
-  await bizSignInAndConsent(page, who);
+  const {loginStatus} = await bizSignInAndConsent(page, who, p);
+  expect(loginStatus).toBe(200);
   await page.waitForURL((u) => u.hostname.startsWith("panel.") && u.hash.includes("extensions/biz"), { timeout: 60_000 });
   return setupTab(page);
 }
@@ -52,12 +50,20 @@ async function expectSetupVersion(page: Page, version: string) {
   const frame = bizFrame(page);
   const n = Number(version.slice(1));
   await expect(frame.getByText(new RegExp(`^Connected\\. Setup ${version} (published by this project|applied)\\.?$`))).toBeVisible({ timeout: 60_000 });
-  for (let older = 1; older < n; older++) {
+  for (let older = Math.max(1, setupBase); older < n; older++) {
     await expect(frame.getByText(new RegExp(`^Connected\\. Setup v${older} `)), `the status line still says v${older}`).toHaveCount(0);
   }
 }
 const grantToken = (p: typeof admin) => JSON.parse(readFileSync(grantFile(p), "utf8")).accessToken as string;
-const bizGet = (p: typeof admin, path: string) => fetch(`${state.biz}${path}`, { headers: { Authorization: `Bearer ${grantToken(p)}` } });
+// The local Biz (wrangler) closes idle keep-alive connections; Node's fetch can pick one up just as
+// it closes ("other side closed") after a long shell step. A GET is idempotent: retry it once.
+const bizGet = async (p: typeof admin, path: string) => {
+  const get = () => fetch(`${state.biz}${path}`, { headers: { Authorization: `Bearer ${grantToken(p)}` } });
+  try { return await get(); } catch (error) {
+    if (!/other side closed|ECONNRESET|socket/i.test(String((error as { cause?: unknown }).cause ?? error))) throw error;
+    return await get();
+  }
+};
 const access = (p: typeof admin) => bizGet(p, `/oauth/framework-access?organization=${state.org}`);
 const recipients = async (p: typeof admin) => (await (await bizGet(p, `/oauth/framework-access/recipients?organization=${state.org}`)).json()).recipients as Array<{ person_id: string }>;
 const personId = async (p: typeof admin) => (await (await bizGet(p, "/oauth/userinfo")).json()).sub as string;
@@ -68,6 +74,7 @@ test.describe.serial("sweep", () => {
   test.afterEach(async ({}, info) => {
     if (info.status === info.expectedStatus) return;
     for (const [name, page] of [["admin", adminPage], ["member", memberPage]] as const) {
+      if (!page) continue;
       const text = await bizFrame(page).locator("body").ariaSnapshot({ timeout: 5_000 }).catch(() => "(no Biz frame)");
       await info.attach(`${name}-biz-frame`, { body: text, contentType: "text/plain" });
     }
@@ -80,7 +87,10 @@ test.describe.serial("sweep", () => {
   });
   test.afterAll(async () => {
     // Always give the member back the access the sweep removed (fake-fyso reactivate).
-    if (memberFrozen) await setPersonActive(creds.member.email, true);
+    if (memberFrozen) {
+      await setPersonActive(creds.member.email, true);
+      restoreFrozenSetup(member);
+    }
   });
 
   test("admin: panel -> sign-in -> Biz login -> consent -> back; Setup tab visible right after the profile sign-in", async () => {
@@ -101,16 +111,18 @@ test.describe.serial("sweep", () => {
     expect(hasGrant(admin), "profile grant kept after connecting").toBe(true);
     const response = await access(admin);
     expect(response.status, "/oauth/framework-access for the org admin").toBe(200);
-    expect((await response.json()).admin).toBe(true);
+    const report = await response.json();
+    expect(report.admin).toBe(true);
+    if (process.env.E2E_TEAMS === "1") setupBase = Number(report.setup?.version?.slice(1) ?? 0);
     // The panel root keeps answering for the admin once connected.
     expect((await adminPage.request.get(`${admin.panel}/`)).status()).toBeLessThan(500);
   });
 
   test("admin: publish the setup", async () => {
-    const frame = await setupTab(adminPage);
-    await publish(adminPage, "v1", "03-admin-publish"); void frame;
+    await setupTab(adminPage);
+    await publish(adminPage, version(1), "03-admin-publish");
     const body = await (await access(admin)).json();
-    expect(body.setup?.version, "the first publish of a fresh organization (run.sh --fresh)").toBe("v1");
+    expect(body.setup?.version, "publishing increments the organization setup version").toBe(version(1));
     await shot(adminPage, "04-admin-setup-published-v1");
   });
 
@@ -143,24 +155,24 @@ test.describe.serial("sweep", () => {
     // Biz lists the member (who registered a key when applying) and counts the people with access and no key.
     expect((await recipients(admin)).map((r) => r.person_id), "the member's key is listed").toContain(await personId(member));
     const before = await (await access(admin)).json();
-    expect(before.setup?.version).toBe("v1");
+    expect(before.setup?.version).toBe(version(1));
     expect(before.recipients_pending, "people with access and no key are counted").toBeGreaterThan(0);
     // The admin's own sync republishes when recipients are pending.
     sh(admin, "mise run biz:setup:sync", { allowFail: false });
-    expect((await (await access(admin)).json()).setup?.version, "the admin's sync republished for the new key").toBe("v2");
+    expect((await (await access(admin)).json()).setup?.version, "the admin's sync republished for the new key").toBe(version(2));
     sh(member, "mise run biz:setup:sync");
     expect(secretNames(member)).toContain("ORG_API_KEY");
   });
 
   test("admin changes the setup and publishes; member sync applies the change", async () => {
-    writeFileSync(join(admin.dir, "project/wiki/x.md"), "X v2\n");
+    writeFileSync(join(admin.dir, "project/wiki/x.md"), `X ${version(3)}\n`);
     sh(admin, "git add -A && git commit -q -m 'admin: x v2'");
     const frame = await setupTab(adminPage);
     await adminPage.reload(); await setupTab(adminPage);
-    await publish(adminPage, "v3");
-    expect((await (await access(admin)).json()).setup?.version, "the publish follows the numeric order").toBe("v3");
+    await publish(adminPage, version(3));
+    expect((await (await access(admin)).json()).setup?.version, "the publish follows the numeric order").toBe(version(3));
     sh(member, "mise run biz:setup:sync");
-    expect(readFile(member, "project/wiki/x.md")).toContain("X v2");
+    expect(readFile(member, "project/wiki/x.md")).toContain(`X ${version(3)}`);
     void frame;
   });
 
@@ -181,15 +193,14 @@ test.describe.serial("sweep", () => {
     expect(status).toBe(200);
   });
 
-  test("member: the agent connection is its own consent, separate from the profile sign-in", async () => {
+  test("member: agent setup is admin-only in the panel; the provisioned agent uses separate consent", async () => {
     const frame = bizFrame(memberPage);
     const agentGrant = join(member.dir, ".data/ext/biz/oauth.json");
     expect(existsSync(agentGrant), "the profile sign-in did not connect the agent").toBe(false);
-    const hero = frame.getByRole("link", { name: /^(connect to fyso business|conectar con fyso business)/i });
-    await expect(hero).toBeVisible({ timeout: 60_000 });
-    await hero.click();
-    await bizSignInAndConsent(memberPage, creds.member);
-    await memberPage.waitForURL((u) => u.hostname.startsWith("panel.") && u.hash.includes("extensions/biz"), { timeout: 60_000 });
+    await expect(frame.getByText(/administrator|administrador/i).first()).toBeVisible();
+    await expect(frame.getByRole("link", { name: /^(connect to fyso business|conectar con fyso business)/i })).toHaveCount(0);
+    await persona("miembro", member, {profile: false});
+    await memberPage.reload();
     await expect(bizFrame(memberPage).getByRole("tab", { name: /^(teams|equipos)$/i })).toBeVisible({ timeout: 60_000 });
     expect(existsSync(agentGrant), "the agent grant is saved").toBe(true);
     expect(hasGrant(member), "and the profile grant is still there").toBe(true);
@@ -212,7 +223,7 @@ test.describe.serial("sweep", () => {
     await expect(frame.getByRole("tab", { name: /^(teams|equipos)$/i })).toBeVisible({ timeout: 60_000 });
     await frame.getByRole("tab", { name: /^(teams|equipos)$/i }).click();
     await expect(frame.getByRole("heading", { name: /Transversal/ })).toBeVisible({ timeout: 60_000 });
-    await expect(frame.getByText("Asistente Transversal")).toBeVisible();
+    await expect(frame.locator(".biz-team").filter({hasText:"Equipo Transversal"})).toContainText(/manages this department/i);
     // The check of the departments is a workflow run this read-only member may not make: no error banner, an honest line.
     await expect(frame.getByRole("alert"), "the Teams tab shows no error").toHaveCount(0);
     await expect(frame.getByText(/your access to this project is read-only/i)).toBeVisible();
@@ -228,10 +239,23 @@ test.describe.serial("sweep", () => {
 
     sh(member, "mise run biz:setup:sync");
     expect(secretNames(member)).not.toContain("ORG_API_KEY");
-    const frame = await openSetup(memberPage, member);
-    await expect(frame.getByRole("alert").filter({ hasText: /revoked|revoc/i })).toBeVisible({ timeout: 60_000 });
+    // Biz revokes the page grants. The host denies the route before it mounts the extension.
+    await memberPage.goto(member.panel + "/?lang=en#/extensions/biz/overview");
+    const get = (path: string) => memberPage.request.get(member.panel + path, {maxRedirects: 0});
+    await expect.poll(async () => {
+      const access = await get("/api/panel-access");
+      expect(access.status()).toBe(200);
+      return (await access.json()).capabilities;
+    }, {timeout: 60_000}).toEqual([]);
+    await memberPage.reload();
+    await expect(memberPage.getByRole("main").getByRole("status")).toHaveText("You do not have access to this screen.");
+    const status = await get("/api/ext/biz/profile/setup/status");
+    expect(status.status()).toBe(200);
+    expect(await status.json()).toMatchObject({frozen: true, remoteFrozen: true, notices: expect.arrayContaining([expect.objectContaining({kind: "frozen"})])});
+    const write = await memberPage.request.post(member.panel + "/api/ext/biz/work", {
+      data: {}, headers: {Origin: member.panel}, maxRedirects: 0,
+    });
+    expect(write.status()).toBe(403);
     await shot(memberPage, "07-member-frozen-read-only");
-    const status = await memberPage.evaluate(async () => (await fetch("/api/ext/biz/profile/setup/status")).json());
-    expect(status.frozen).toBe(true);
   });
 });

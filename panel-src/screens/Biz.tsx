@@ -116,7 +116,7 @@ export function Biz() {
       <div className="biz-panel" role="tabpanel">
         {activeTab === "setup" && showSetup ? <Setup access={managed?.connected ? access ?? null : null} /> : connection?.connected && <>
           {activeTab === "access" && showAccess && access ? <Access access={access} /> : activeTab === "teams"
-            ? <Teams bizUrl={connection.url} teams={overview?.teams} error={overview?.error} loading={loading} reload={load} />
+            ? <Teams admin={access?.admin} bizUrl={connection.url} teams={overview?.teams} error={overview?.error} loading={loading} reload={load} />
             : activeTab === "business" ? <Business onContext={setContext} /> : <Work />}
           {activeTab === "teams" && connection.method === "oauth" && <Mail />}
         </>}

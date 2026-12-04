@@ -83,7 +83,7 @@ function links(root, yaml) {
   const state = readState(root), found = {};
   for (const link of legacyLinks(root, yaml)) found[link.equipoId] = {department: link.department, version: link.version};
   for (const [department, record] of Object.entries(state.departments)) {
-    if (record?.equipoId) found[record.equipoId] = {department, version: Number(record.version) || null};
+    if (record?.equipoId) found[record.equipoId] = {department, version: Number(record.version) || null, ...(record.managed && {managed: true})};
   }
   return found;
 }
@@ -265,7 +265,14 @@ async function status({mcp, root, tpl = templates(root), departments, git, yaml}
       : settled.length ? `biz: applied department ${[...new Set(settled)].join(', ')}` : `biz: link department ${adopted.join(', ')} to its Biz team`;
     saveState(root, state, message, git);
   }
-  return {publishSupported: tools.some(t => t.name === 'publicar_equipo'), proposalsSupported, departments: rows};
+  const publishSupported = tools.some(t => t.name === 'publicar_equipo');
+  let destinations = [];
+  if (publishSupported && rows.some(row => row.state === 'unpublished') && tools.some(t => t.name === 'departamentos_framework')) {
+    const {departamentos} = await mcp.call('departamentos_framework');
+    if (!Array.isArray(departamentos)) throw Error('unexpected_response');
+    destinations = departamentos.map(d => ({id: d.departamento_id, name: d.nombre}));
+  }
+  return {publishSupported, proposalsSupported, departments: rows, destinations};
 }
 
 /**
@@ -289,7 +296,7 @@ async function publish({mcp, root, tpl = templates(root), department, department
   try { result = await mcp.call('publicar_equipo', args); }
   catch (error) {
     const detail = `${error.detail || ''} ${error.message}`;
-    const code = ['version_conflict', 'departamento_requerido'].find(c => detail.includes(c));
+    const code = ['version_conflict', 'departamento_requerido', 'acceso_denegado'].find(c => error.bizCode === c || detail.includes(c));
     throw code ? Error(code) : error;
   }
   // Biz answers {equipo: {id, slug, nombre, version}, creado}.
@@ -437,4 +444,4 @@ async function legacyPulled({root, tpl = templates(root), equipoId, version, git
   return saveState(root, state, `biz: pull department ${name} v${version}`, git);
 }
 
-module.exports = {STATE, ERRORS, decide, readState, saveState, status, publish, propose, restoreName, renameInTeamFile, pull, preview, templates, links, legacyLinks, adoptLegacy, legacyPulled};
+module.exports = {STATE, ERRORS, decide, readState, saveState, status, publish, propose, restoreName, renameInTeamFile, pull, preview, asApplied, templates, links, legacyLinks, adoptLegacy, legacyPulled};

@@ -12,14 +12,14 @@ test.describe.serial("@preflight panel before connecting", () => {
     expect(new URL(meta.authorization_endpoint).origin).toBe(bizOrigin);
   });
 
-  test("@preflight panel root sends an unconnected admin to the sign-in page, not to an error", async ({ page }) => {
+  test("@preflight panel root sends an unconnected admin to Biz sign-in, not to an error", async ({ page }) => {
     await webLogin(page, admin);
-    await expect(page).toHaveURL(/\/(api\/ext\/biz\/profile|extensions\/biz)\/sign-in/);   // access API 2 serves it outside /api/
-    await expect(signInButton(page)).toBeVisible();
+    await page.waitForURL(`${bizOrigin}/**`);
+    expect(new URL(page.url()).pathname).toMatch(/^\/(login|oauth\/authorize)/);
   });
 
   test("@preflight sign-in page CSP allows exactly the local Biz origin in form-action", async ({ page }) => {
-    await webLogin(page, admin);   // API paths answer 401 instead of the login form: sign in through the root first
+    await webLogin(page, admin, "/api/ext/biz/profile/sign-in");
     const response = (await page.goto(`${admin.panel}/api/ext/biz/profile/sign-in`))!;
     expect(response.status()).toBe(200);
     const csp = response.headers()["content-security-policy"] ?? "";
@@ -31,7 +31,7 @@ test.describe.serial("@preflight panel before connecting", () => {
   test("@preflight sign-in button reaches Biz without a CSP violation", async ({ page }) => {
     const violations: string[] = [];
     page.on("console", (m) => { if (/Content Security Policy|Refused to/i.test(m.text())) violations.push(m.text()); });
-    await webLogin(page, admin);   // API paths answer 401 instead of the login form: sign in through the root first
+    await webLogin(page, admin, "/api/ext/biz/profile/sign-in");
     await signInButton(page).click();
     await page.waitForURL(`${bizOrigin}/**`, { timeout: 30_000 });
     expect(violations).toEqual([]);
@@ -40,7 +40,7 @@ test.describe.serial("@preflight panel before connecting", () => {
   });
 
   test("@preflight the extension's own API answers behind the panel login", async ({ page }) => {
-    await webLogin(page, admin);
+    await webLogin(page, admin, "/api/ext/biz/profile/status");
     const response = (await page.goto(`${admin.panel}/api/ext/biz/profile/status`))!;
     expect(response.status()).toBe(200);
     expect((await response.json()).connected).toBe(false);

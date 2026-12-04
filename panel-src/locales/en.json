@@ -83,6 +83,7 @@
       "conflict": "The department changed here and in Biz. Choose which one stays.",
       "no_package": "This team has no full template.",
       "unexpected_response": "Fyso Business answered something this extension does not understand. Update the Fyso Biz extension.",
+      "acceso_denegado": "Fyso Business denied this action. Check your permissions for the department.",
       "departamento_requerido": "Fyso Business requires an organization department to publish.",
       "proposals_not_supported": "Your Fyso Business does not accept change proposals yet.",
       "linked_to_biz": "This department is already on Biz: its changes are sent as a proposal.",
@@ -183,6 +184,9 @@
       "pending_apply": "Downloaded, not applied yet",
       "absent": "Not in the project"
     },
+    "publishDestination": "Fyso Business department",
+    "chooseDestination": "Choose a department",
+    "unassignedDestination": "No department (administrators only)",
     "syncPublish": "Publish to Biz",
     "syncPull": "Pull version {{version}}",
     "syncApplyPulled": "Review and apply",

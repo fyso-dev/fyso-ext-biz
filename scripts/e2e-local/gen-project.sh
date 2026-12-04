@@ -5,7 +5,7 @@
 # Never touches any other project or running stack.
 set -euo pipefail
 name=$1 port=$2 password=$3
-: "${E2E_WORK:?}" "${FRAMEWORK_SRC:?}" "${EXT_SRC:?}" "${EXT_REF:?}" "${BIZ_URL:?}" "${E2E_BIZ_ORG:?}" "${FRAMEWORK_REF:?}"
+: "${E2E_WORK:?}" "${FRAMEWORK_SRC:?}" "${EXT_SRC:?}" "${BIZ_URL:?}" "${E2E_BIZ_ORG:?}" "${FRAMEWORK_REF:?}"
 
 proj="$E2E_WORK/projects/$name"
 keys="$E2E_WORK/keys"; mkdir -p "$keys" "$E2E_WORK/projects"
@@ -35,7 +35,9 @@ mise install -q 2>&1 | tail -2 || true
 FYSO_INITIAL_PASSWORD_FILE="$keys/$name.password" mise run setup >/dev/null
 git add -A && git commit -q -m setup
 
-mise run ext:add "$EXT_SRC" -- --defaults --vcs-ref "$EXT_REF" \
+ref_args=()
+if [[ -n $EXT_REF ]]; then ref_args=(--vcs-ref "$EXT_REF"); fi
+mise run ext:add "$EXT_SRC" -- --defaults ${ref_args[@]+"${ref_args[@]}"} \
   -d biz_url="$BIZ_URL" -d biz_access_organization="$E2E_BIZ_ORG" >/dev/null
 sed -i.bak 's#^_src_path: .*#_src_path: gh:fyso-dev/fyso-ext-biz#' .copier-answers.ext-biz.yml && rm -f .copier-answers.ext-biz.yml.bak
 git add -A && git commit -q -m "ext: biz"

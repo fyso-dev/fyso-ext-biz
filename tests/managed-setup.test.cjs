@@ -355,6 +355,17 @@ test('snapshot: a project that never started commits only; a started one takes t
   assert.ok(started.calls.includes('mise run snapshot'));
 });
 
+test('a snapshot retries transient Git index contention before installing the setup', async () => {
+  const h = harness({plan: PLAN()});
+  fs.mkdirSync(path.join(h.root, '.data/omb'), {recursive: true});
+  fs.writeFileSync(path.join(h.root, '.data/omb/.fyso-restored'), '');
+  h.exits.snapshot = [{status: 1, stderr: "fatal: Unable to create '.git/index.lock': File exists."}];
+  const digest = (await h.s.preview()).digest;
+  await h.s.apply({digest});
+  assert.equal(h.calls.filter(c => c === 'mise run snapshot').length, 2);
+  assert.equal(h.calls.filter(c => c.includes('dist:add')).length, 1);
+});
+
 // A preview and its answer, as the panel posts them back.
 const previewed = async h => { const p = await h.s.publishPreview(); return {version: p.version, digest: p.digest}; };
 

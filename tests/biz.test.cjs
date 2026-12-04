@@ -57,7 +57,7 @@ test('a panel action failure is coded: its own codes stay, an HTTP error keeps i
   assert.deepEqual(failureOf(Error('connection_failed')),{code:'connection_failed',detail:''});
   assert.deepEqual(failureOf(Error('uncommitted_changes')),{code:'uncommitted_changes',detail:''});
   assert.deepEqual(failureOf(Object.assign(Error('Request failed'),{status:503})),{code:'biz_http_error',detail:' (HTTP 503)'});
-  assert.deepEqual(failureOf(Object.assign(Error('remote_error'),{bizCode:'acceso_denegado'})),{code:'remote_error',detail:' (acceso_denegado)'});
+  assert.deepEqual(failureOf(Object.assign(Error('remote_error'),{bizCode:'acceso_denegado'}),{panel:true}),{code:'acceso_denegado',detail:''});
   assert.deepEqual(failureOf(Object.assign(Error('access_denied'),{status:401,bizCode:'reauthorize_required'})),{code:'access_denied',detail:' (reauthorize_required)'});
   for(const error of [new TypeError('x is not a function'),Error('Command failed: git commit'),Object.assign(Error('weird'),{status:'nope'}),null,undefined])assert.equal(failureOf(error).code,'operation_failed');
   assert.ok(['biz_http_error','operation_failed'].every(code=>require('../extensions/biz/biz.cjs').ERRORS.includes(code)));
@@ -71,4 +71,20 @@ test('a JSON-RPC refusal keeps Biz\'s code and never its text', async () => {
   const error = await client('https://example.invalid', 'TEST_ONLY', transport).initialize().catch(e => e);
   assert.equal(error.message, 'remote_error');
   assert.equal(error.bizCode, 'acceso_denegado');
+});
+
+test('the panel workflow passes its selected Biz id and the local department separately', t => {
+  const fs = require('node:fs'), path = require('node:path');
+  const sync = require('../extensions/biz/teams-sync.cjs');
+  const {publishDepartment} = require('../extensions/biz/biz.cjs');
+  const {yamlModule} = require('../extensions/biz/team.cjs');
+  const workflow = yamlModule().parse(fs.readFileSync(path.join(__dirname, '../project/workflows/ext-biz-team.yaml'), 'utf8'));
+  const params = Object.assign({}, ...workflow.params);
+  assert.equal(params.FYSO_BIZ_DEPARTMENT_ID, '');
+  const mcp = {}, root = 'fixture';
+  const publish = t.mock.method(sync, 'publish', () => ({}));
+  for (const id of ['', 'd4']) {
+    publishDepartment(mcp, {...params, FYSO_BIZ_LOCAL_DEPARTMENT: 'Local', FYSO_BIZ_DEPARTMENT_ID: id}, root);
+    assert.deepEqual(publish.mock.calls.at(-1).arguments, [{mcp, root, department: 'Local', departmentId: id}]);
+  }
 });
