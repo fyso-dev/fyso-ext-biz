@@ -11,6 +11,9 @@
 // Nothing here merges concurrent edits.
 const fs = require('node:fs'), path = require('node:path'), {execFileSync} = require('node:child_process');
 
+const {createHash} = require('node:crypto');
+const os = require('node:os');
+
 const STATE = 'project/biz-teams.json';
 const ERRORS = ['templates_not_supported', 'publish_not_supported', 'unknown_department', 'not_published',
   'version_conflict', 'conflict', 'no_package', 'pending_apply', 'uncommitted_changes', 'unexpected_response',
@@ -208,6 +211,8 @@ async function status({mcp, root, tpl = templates(root), departments, git, yaml}
     }
   }
   const adopted = adoptLegacy(root, state, yaml, remoteName);
+  const localNames = (departments || tpl.departments(root)).map(n => String(n).trim()).filter(Boolean);
+  const byBot = botDepartments(root, yaml);
   // Biz always wins on the name: the record follows the Biz team's current name, with or
   // without a new version. A local rename is a local change like any other (a proposal).
   const renamed = [];
@@ -215,13 +220,17 @@ async function status({mcp, root, tpl = templates(root), departments, git, yaml}
     const bizName = remoteName[record?.equipoId];
     if (!bizName || bizName === name) continue;
     const other = recordOf(state, bizName);
-    if (other && other[0] !== name) continue; // another record holds that name: leave both as they are
+    if (other && other[0] !== name) continue;
+    // Moving the record alone would claim ownership of an unrelated local department.
+    if (key(bizName) !== key(name) && localNames.some(local => key(local) === key(bizName))) {
+      const sameDepartment = key(renamedTo(record, name, localNames, byBot)) === key(bizName)
+        && record.bots.every(bot => key(byBot.get(bot)) === key(bizName));
+      if (!sameDepartment) continue;
+    }
     delete state.departments[name]; state.departments[bizName] = record; renamed.push(`${name} -> ${bizName}`);
   }
   const proposalsSupported = tools.some(t => t.name === 'proponer_cambio_equipo');
   const decided = tools.some(t => t.name === 'listar_propuestas_equipo') && await refreshProposals(mcp, Object.values(state.departments));
-  const localNames = (departments || tpl.departments(root)).map(n => String(n).trim()).filter(Boolean);
-  const byBot = botDepartments(root, yaml);
   // A department renamed locally is shown under its Biz name, never as a new one.
   const hidden = new Set();
   const localNameOf = {};
@@ -275,21 +284,38 @@ async function status({mcp, root, tpl = templates(root), departments, git, yaml}
   return {publishSupported, proposalsSupported, departments: rows, destinations};
 }
 
+/** Scan the exact exported text with the installed project's pinned tool. */
+function scanPackage(pkg, root, run = execFileSync) {
+  const contents = [pkg.team, ...(pkg.skills || []).map(skill => skill.contenido)];
+  if (contents.some(text => /[a-z]:\/users\/|\/(?:root|tmp)\//i.test(text))) throw Error('unsafe_path');
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'biz-team-scan-'));
+  try {
+    contents.forEach((text, i) => fs.writeFileSync(path.join(dir, i ? `skill-${i}.md` : 'team.yaml'), text, {mode: 0o600}));
+    run('mise', ['exec', '--', 'gitleaks', 'dir', dir, '--no-banner', '--redact', '--exit-code', '10'],
+      {cwd: root, stdio: 'ignore', windowsHide: true, timeout: 60_000});
+  } catch (error) {
+    throw Error(error.status === 10 ? 'secret_detected' : 'secret_scan_failed');
+  } finally {
+    fs.rmSync(dir, {recursive: true, force: true});
+  }
+}
+
 /**
  * Publish a department that has no Biz team yet: this creates the team at version 1. A
  * department already linked to a Biz team is never published over: its changes are
  * proposals (`propose`), decided on Biz.
  */
-async function publish({mcp, root, tpl = templates(root), department, departmentId, git, yaml}) {
+async function publish({mcp, root, tpl = templates(root), department, departmentId, git, yaml, run}) {
   ensureClean(root, git);
   await mcp.initialize();
   if (!(await mcp.tools()).some(t => t.name === 'publicar_equipo')) throw Error('publish_not_supported');
-  const exported = await tpl.exportDepartment(department, {root}).catch(() => { throw Error('unknown_department'); });
+  const exported = await tpl.exportDepartment(department, {root}).catch(error => { throw Error(/^unsafe_path(?:[: ]|$)/.test(error.message) ? 'unsafe_path' : 'unknown_department'); });
   const state = readState(root);
   // A department downloaded from Biz before packages belongs to that team, never a new one.
   adoptLegacy(root, state, yaml);
   const entry = recordOf(state, department), record = entry?.[1];
   if (record) throw Error('linked_to_biz');
+  scanPackage(exported.package, root, run);
   const args = {paquete: exported.package};
   if (departmentId) args.departamento_id = departmentId;
   let result;
@@ -394,12 +420,21 @@ function asApplied(pkg, yaml = require('./team.cjs').yamlModule()) {
   return rooms.length ? {...pkg, team: yaml.stringify(team)} : pkg;
 }
 
+/** Identify the declaration left by withdrawal so a returning member can receive it again. */
+function declarationDigest(root, department, yaml = require('./team.cjs').yamlModule()) {
+  const text = fs.readFileSync(path.join(root, 'project/bots/team.yaml'), 'utf8');
+  const file = yaml.parse(text.replaceAll('${FYSO_ROOT}', '__FYSO_ROOT__')) || {};
+  const contents = ['teams', 'bots', 'rooms'].map(kind => (file[kind] || [])
+    .filter(entry => key(kind === 'teams' ? entry.name : entry.team) === key(department)));
+  return createHash('sha256').update(JSON.stringify(contents)).digest('hex');
+}
+
 /**
  * Pull a Biz team's package: write its files, commit them, and return the proposed team
  * file for the panel's review (the person applies it). Pulling over local changes needs
  * the person's explicit choice (`overwrite`).
  */
-async function pull({mcp, root, tpl = templates(root), equipoId, overwrite = false, git, yaml}) {
+async function pull({mcp, root, tpl = templates(root), equipoId, overwrite = false, unattended = false, git, yaml}) {
   ensureClean(root, git);
   await mcp.initialize();
   const exported = await mcp.call('exportar_equipo', {equipo_id: equipoId});
@@ -407,6 +442,15 @@ async function pull({mcp, root, tpl = templates(root), equipoId, overwrite = fal
   if (!pkg) throw Error('no_package');
   tpl.validate(pkg);
   const state = readState(root), entry = recordOf(state, pkg.departamento), record = entry?.[1];
+  if (unattended) {
+    const conflict = () => Object.assign(Error('name_taken'), {department: pkg.departamento});
+    if (record && record.equipoId !== String(equipoId)) throw conflict();
+    if (!record?.managed && tpl.departments(root).some(name => key(name) === key(pkg.departamento))) {
+      const local = await tpl.exportDepartment(pkg.departamento, {root}).catch(() => null);
+      const returning = record?.withdrawn && record.withdrawn === declarationDigest(root, pkg.departamento, yaml);
+      if (!returning && (!record || local?.digest !== record.digest)) throw conflict();
+    }
+  }
   if (record && !overwrite) {
     let local = null;
     try { local = (await tpl.exportDepartment(pkg.departamento, {root})).digest; } catch { local = null; }
@@ -418,8 +462,9 @@ async function pull({mcp, root, tpl = templates(root), equipoId, overwrite = fal
   const name = entry?.[0] ?? pkg.departamento;
   state.departments[name] = {equipoId: String(equipoId), version: Number(exported.equipo?.version), digest: tpl.digest(asApplied(pkg, yaml)), pending: true, bots: botsOf(pkg, yaml),
     ...(record?.managed && {managed: true})};
-  const commit = saveState(root, state, `biz: pull department ${name} v${exported.equipo?.version}`, git);
-  return {department: name, version: Number(exported.equipo?.version), commit, files: imported.commit,
+  const recordPull = () => saveState(root, state, `biz: pull department ${name} v${exported.equipo?.version}`, git);
+  const commit = unattended ? null : recordPull();
+  return {department: name, version: Number(exported.equipo?.version), commit, ...(unattended && {recordPull}), files: imported.commit,
     // The panel's download preview: the Biz team, the agents and the skills that arrive.
     team: exported.equipo, ...preview(pkg, yaml),
     teamB64: Buffer.from(imported.proposedTeamYaml).toString('base64'), teamBaseB64: Buffer.from(imported.currentTeamYaml).toString('base64')};
@@ -444,4 +489,4 @@ async function legacyPulled({root, tpl = templates(root), equipoId, version, git
   return saveState(root, state, `biz: pull department ${name} v${version}`, git);
 }
 
-module.exports = {STATE, ERRORS, decide, readState, saveState, status, publish, propose, restoreName, renameInTeamFile, pull, preview, asApplied, templates, links, legacyLinks, adoptLegacy, legacyPulled};
+module.exports = {STATE, ERRORS, decide, readState, saveState, status, publish, propose, restoreName, renameInTeamFile, pull, declarationDigest, preview, asApplied, templates, links, legacyLinks, adoptLegacy, legacyPulled};

@@ -97,8 +97,8 @@ test('compatible mode removes only what contradicts the policy', () => {
   // No policy, or an admin: nothing is removed.
   assert.equal(JSON.stringify(removalsOf({...base, report: report({policy: null})})), JSON.stringify({extensions: [], mcp_servers: [], bots: [], teams: []}));
   assert.deepEqual(removalsOf({...base, report: report({admin: true})}).extensions, []);
-  // Team ids of another space than the delivered ones are not comparable: no team is judged lost.
-  assert.deepEqual(removalsOf({...base, report: report({departments: [{id: 'd', teams: [{id: 'zzz'}]}]})}).teams, []);
+  // Switching to a department with no overlap withdraws both of the old teams.
+  assert.deepEqual(removalsOf({...base, report: report({departments: [{id: 'd', teams: [{id: 'zzz'}]}]})}).teams.map(t => t.department), ['Ventas', 'Soporte']);
 });
 
 test('connect: the preview lists everything, registers the key and changes nothing; confirm applies it', async () => {
@@ -1020,4 +1020,21 @@ test('atomic writes remove only abandoned temporary files older than a day', t =
   assert.equal(fs.existsSync(path.join(root, stale)), false);
   assert.equal(fs.existsSync(path.join(root, fresh)), true);
   assert.equal(fs.existsSync(path.join(root, unrelated)), true);
+});
+
+test('sync retries partial and top-level delivery errors with the same access etag', async () => {
+  const teams = {managed: true, teams: [{equipoId: 'e1', error: 'name_taken', department: 'Soporte'}]};
+  const h = harness({reports: report({setup: null, admin: false}), teams});
+  writeState(h.env, {connected: true, etag: 'old'});
+  assert.equal((await h.s.sync()).teams.teams[0].error, 'name_taken');
+  assert.equal(readState(h.env).etag, null);
+  assert.ok(h.s.status().notices.some(n => n.text.includes('name_taken: Soporte')));
+  teams.teams = [];
+  teams.error = 'connection_failed';
+  assert.equal((await h.s.sync()).teams.error, 'connection_failed');
+  assert.equal(readState(h.env).etag, null);
+  delete teams.error;
+  assert.equal((await h.s.sync()).status, 'applied');
+  assert.equal(readState(h.env).etag, 'e1');
+  assert.equal((await h.s.sync()).status, 'noop');
 });

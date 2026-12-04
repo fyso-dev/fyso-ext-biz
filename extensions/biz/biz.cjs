@@ -167,7 +167,7 @@ function normalizeVision(data) {
 }
 module.exports = {client, collect, endpoint, vision, normalizeVision};
 const ERRORS = ['invalid_origin','missing_token','access_denied','remote_unavailable','connection_failed','response_too_large','invalid_response','remote_error','tool_denied','incomplete_catalog','context_not_supported','department_mismatch',
-  'not_connected','oauth_not_supported','refresh_busy','teams_not_supported','unsupported_format','invalid_export','invalid_team_file','name_conflict','no_model','team_conflict','uncommitted_changes','secret_detected',
+  'not_connected','oauth_not_supported','refresh_busy','teams_not_supported','unsupported_format','invalid_export','invalid_team_file','name_conflict','no_model','team_conflict','uncommitted_changes','secret_detected','secret_scan_failed','unsafe_path','name_taken',
   'templates_not_supported','publish_not_supported','unknown_department','version_conflict','conflict','no_package','departamento_requerido','acceso_denegado','unexpected_response',
   'proposals_not_supported','linked_to_biz','not_renamed','not_published','biz_http_error','operation_failed'];
 // A personal token (sops) wins; otherwise the grant from the panel's OAuth login.

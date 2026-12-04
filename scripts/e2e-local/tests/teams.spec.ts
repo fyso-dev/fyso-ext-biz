@@ -1,8 +1,9 @@
 import {expect, test, type Page} from "@playwright/test";
+import {readFileSync} from "node:fs";
 import {join, resolve} from "node:path";
-import {bizFrame, bizSignInAndConsent, projectCommand, readFile, restoreFrozenSetup, setPersonActive, sh, state, webLogin, type Project} from "./helpers";
+import {bizFetch, bizFrame, bizSignInAndConsent, projectCommand, readFile, restoreFrozenSetup, setPersonActive, settle, sh, state, webLogin, type Project} from "./helpers";
 import {config, persona} from "./personas";
-const {login} = require("../../../tests/contract/real-biz.cjs");
+const {login, parseEnvFile} = require("../../../tests/contract/real-biz.cjs");
 
 const {admin, member} = state.projects;
 const member2 = state.projects.member2!;
@@ -11,12 +12,51 @@ const d4 = "00000000-0000-4000-8000-0000000000d4";
 const scripts = resolve(__dirname, "..");
 const records = (p: Project) => JSON.parse(readFile(p, "project/biz-teams.json")).departments;
 const lastJson = (output: string) => JSON.parse(output.trim().split("\n").at(-1)!);
-function teamPackage(p: Project, op: "export"|"canonical"|"as-applied", pkg?: object) {
-  return lastJson(projectCommand(p, "mise", ["exec", "--", "node", join(scripts, "team-package.cjs"), op], {input: JSON.stringify(pkg)}));
+function teamPackage(p: Project, op: "export"|"canonical"|"as-applied"|"raw-export"|"seed-local"|"remove-local"|"runtime-bots", pkg?: object) {
+  return lastJson(projectCommand(p, "mise", ["exec", "--", "node", join(scripts, "team-package.cjs"), op], {input: JSON.stringify(pkg ?? null)}));
 }
 function deliver(p: Project) {
   return lastJson(sh(p, "mise exec -- node extensions/biz/managed-teams.cjs"));
 }
+function runSync(p: Project) {
+  settle(p);
+  projectCommand(p, "mise", ["exec", "--", "bash", "-c",
+    'FYSO_COMPOSIO_AGE_KEY_FILE="$MISE_SOPS_AGE_KEY_FILE" DAGU_HOME="$FYSO_DATA/dagu" dagu start -q project/workflows/ext-biz-sync.yaml']);
+}
+
+function connectSetup(p: Project) {
+  settle(p);
+  projectCommand(p, "mise", ["exec", "--", "node", "-e", `
+    const setup = require('./extensions/biz/managed-setup.cjs').setup();
+    (async () => {
+      // Like the panel: a preview that changed before confirming (queued bot runs still landing) is shown again and confirmed.
+      for (let attempt = 1; !setup.status().connected; attempt++) {
+        try { await setup.apply({digest: (await setup.preview()).digest}); }
+        catch (error) { if (error.message !== 'preview_changed' || attempt === 3) throw error; await new Promise(r => setTimeout(r, 2000)); }
+      }
+    })().catch(error => { console.error(error.message); process.exitCode = 1; });
+  `]);
+}
+
+async function moveSupportToSales() {
+  const stack = config();
+  const credentials = parseEnvFile(readFileSync(process.env.E2E_CREDENTIALS_FILE!, "utf8"));
+  const headers = {authorization: "Bearer " + credentials.FAKE_FYSO_API_KEY, "content-type": "application/json"};
+  const base = stack.fakeFysoUrl + "/api/entities/preferencias_usuario/records";
+  const email = stack.persona("miembro2").email;
+  const response = await bizFetch(base + "?" + new URLSearchParams({"filter.usuario": email}), {headers});
+  expect(response.ok).toBe(true);
+  const {data: {items: [row]}} = await response.json();
+  expect(row).toBeDefined();
+  const update = async (fields: object) => {
+    const result = await bizFetch(base + "/" + row.id, {method: "PUT", headers, body: JSON.stringify(fields)});
+    expect(result.ok).toBe(true);
+  };
+  const d1 = "00000000-0000-4000-8000-0000000000d1";
+  await update({departamentos_ids: JSON.stringify([d1]), roles_departamento: JSON.stringify({version: 1, roles: {[d1]: "miembro"}})});
+  return () => update({departamentos_ids: row.departamentos_ids, roles_departamento: row.roles_departamento});
+}
+
 async function teamsTab(page: Page, p: Project, key: string) {
   await webLogin(page, p);
   const {loginStatus} = await bizSignInAndConsent(page, config().persona(key), p);
@@ -36,7 +76,7 @@ test.describe.serial("department publication and delivery", () => {
   test.setTimeout(360_000);
   test.beforeAll(async () => {
     const stack = config();
-    const response = await fetch(stack.fakeFysoUrl + "/__admin/reset", {
+    const response = await bizFetch(stack.fakeFysoUrl + "/__admin/reset", {
       method: "POST", redirect: "error", headers: {authorization: "Bearer " + stack.fakeFysoToken},
     });
     expect(response.status, "reset fake-fyso").toBe(200);
@@ -89,6 +129,20 @@ test.describe.serial("department publication and delivery", () => {
     expect(response.error).toBe("linked_to_biz");
   });
 
+  test("delivery refuses a same-named unmanaged local department", () => {
+    teamPackage(member2, "seed-local");
+    try {
+      const before = teamPackage(member2, "raw-export");
+      const output = sh(member2, "mise exec -- node extensions/biz/managed-teams.cjs", {allowFail: true});
+      expect(output).toContain("name_taken");
+      expect(output).toContain(id);
+      expect(teamPackage(member2, "raw-export")).toEqual(before);
+      expect(readFile(member2, "project/bots/team.yaml")).toContain("Mío");
+    } finally {
+      teamPackage(member2, "remove-local");
+    }
+  });
+
   test("miembro2 receives the package, sees managed read-only controls and cannot publish", async ({page}) => {
     const listing = await support.mcp.call("departamentos_framework");
     const department = listing.departamentos.find((d: any) => d.departamento_id === d4);
@@ -118,6 +172,30 @@ test.describe.serial("department publication and delivery", () => {
     for (const button of await buttons.all()) await expect(button).toBeDisabled();
     await expect(support.mcp.call("publicar_equipo", {equipo_id: id, version_base: 1, paquete: published}))
       .rejects.toMatchObject({bizCode: "acceso_denegado"});
+  });
+
+  test("moving out of Soporte withdraws its delivered bots through ext-biz-sync", async () => {
+    connectSetup(member2);
+    runSync(member2);
+    const bots: string[] = records(member2)[team].bots;
+    expect(bots).toEqual(["Mesa E2E", "Seguimiento E2E"]);
+    const restore = await moveSupportToSales();
+    try {
+      const access = await support.report();
+      expect(access.frozen).not.toBe(true);
+      expect(access.departments.map((d: any) => d.id)).not.toContain(d4);
+      runSync(member2);
+      expect(records(member2)[team].managed).toBeUndefined();
+      const runtime = teamPackage(member2, "runtime-bots").bots.map((b: any) => b.name);
+      for (const bot of bots) {
+        expect(runtime).not.toContain(bot);
+        expect(readFile(member2, "project/bots/team.yaml")).not.toContain(bot);
+      }
+      expect(sh(member2, "git log -5 --format=%s -- project/biz-teams.json")).toContain("withdrawn departments");
+    } finally {
+      await restore();
+      runSync(member2);
+    }
   });
 
   test("Ventas keeps its two teams and cannot list, export or pull Soporte", async () => {
@@ -181,4 +259,31 @@ test.describe.serial("department publication and delivery", () => {
   test("inactiva cannot sign in", async () => {
     await expect(login(config(), "inactiva")).rejects.toThrow(/^login of inactiva failed \(HTTP 401\)$/);
   });
+  test("the lead must propose v2 and the next sync applies the accepted digest", async () => {
+    try { config().persona("lider"); }
+    catch (error) {
+      if (!String(error).includes("LIDER_EMAIL / _PASSWORD")) throw error;
+      test.skip(true, "Missing fyso-business lider seed for Soporte (d4): LIDER_EMAIL / LIDER_PASSWORD");
+    }
+    const lead = await persona("lider", member2, {isolated: true, profile: false});
+    await lead.mcp.initialize();
+    const access = await lead.mcp.call("departamentos_framework");
+    expect(access.departamentos.find((d: any) => d.departamento_id === d4)).toMatchObject({rol: {id: "lider"}});
+    connectSetup(member2);
+    runSync(member2);
+    const before = teamPackage(member2, "raw-export");
+    expect(records(member2)[team].version).toBe(1);
+    const args = {equipo_id: id, version_base: 1, paquete: {...published,
+      team: published.team.replace("Resolver las consultas", "Priorizar las consultas")}};
+    const expected = teamPackage(member2, "as-applied", args.paquete);
+    expect(expected.digest).not.toBe(before.digest);
+    await expect(lead.mcp.call("publicar_equipo", args)).rejects.toMatchObject({bizCode: "propuesta_requerida"});
+    const {propuesta} = await lead.mcp.call("proponer_cambio_equipo", args);
+    const decided = await owner.mcp.call("decidir_propuesta_equipo", {propuesta_id: propuesta.id, decision: "aceptar"});
+    expect(decided.propuesta).toMatchObject({estado: "aceptada", version_resultante: 2});
+    runSync(member2);
+    expect(records(member2)[team]).toMatchObject({version: 2, digest: expected.digest});
+    expect(teamPackage(member2, "raw-export").digest).toBe(expected.digest);
+  });
+
 });

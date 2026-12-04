@@ -224,10 +224,7 @@ function removalsOf({report, local, setup, catalog}) {
   const held = new Set((report.departments || []).flatMap(d => (d.teams || []).map(t => t.id)));
   const teamBots = new Set();
   const delivered = Object.entries(local.teams).filter(([, record]) => record?.managed && record.equipoId);
-  // The team ids of the report must be the ones the delivery recorded; if none matches, they are not
-  // comparable and no team is judged lost.
-  const comparable = held.size === 0 || delivered.some(([, record]) => held.has(record.equipoId));
-  for (const [department, record] of comparable ? delivered : []) {
+  for (const [department, record] of delivered) {
     if (held.has(record.equipoId)) continue;
     const bots = names(record.bots);
     for (const bot of bots) teamBots.add(bot.toLowerCase());
@@ -362,12 +359,33 @@ function setup({env = process.env, root = process.cwd(), access, store, run = de
   }
 
   /** Bot Architect's own plan/apply (exact id), never a panel shortcut. */
-  function removeBot(name) {
+  function removeBot(name, department) {
     const architect = (params) => jsonOf(sh('node', ['framework/scripts/bot-architect.cjs'], {env: {...env, ...params}}));
     const bot = architect({OP: 'list'}).bots.find(b => b.name.toLowerCase() === name.toLowerCase());
-    if (!bot) return;
+    if (!bot) {
+      if (department) removeMissingDeclaration(name, department);
+      return;
+    }
+    if (department && bot.team?.trim().toLowerCase() !== department.trim().toLowerCase()) throw Error('bot is in a different department');
     const planned = architect({OP: 'plan', ACTION: 'delete', BOT_ID: bot.id});
     architect({OP: 'apply', PLAN_ID: planned.planId});
+  }
+
+  // A prior apply can have deleted the runtime bot before committing its declaration.
+  function removeMissingDeclaration(name, department) {
+    const teamYaml = yaml ?? require('./team.cjs').yamlModule();
+    const current = fs.readFileSync(path.join(root, 'project/bots/team.yaml'), 'utf8');
+    const marker = '__FYSO_ROOT__';
+    const file = teamYaml.parse(current.replaceAll('${FYSO_ROOT}', marker));
+    const bots = file?.bots || [];
+    const remaining = bots.filter(bot => bot.name !== name || bot.team !== department);
+    if (remaining.length === bots.length) return;
+    file.bots = remaining;
+    const next = teamYaml.stringify(file).replaceAll(marker, '${FYSO_ROOT}');
+    const actions = require('./managed-teams.cjs').panelActions(root, env);
+    const params = {TEAM_B64: Buffer.from(next).toString('base64'), TEAM_BASE_B64: Buffer.from(current).toString('base64')};
+    const plan = actions('plan', params);
+    if (typeof actions('apply', {...params, REMOVAL_REVISION: plan?.removalRevision ?? ''})?.commit !== 'string') throw Error('apply_failed');
   }
 
   /** Apply each removal; one that fails is reported and never stops the rest. */
@@ -376,10 +394,11 @@ function setup({env = process.env, root = process.cwd(), access, store, run = de
     const attempt = (kind, id, fn) => { try { fn(); done[kind].push(id); } catch (error) { failed.push({kind, id, error: String(error.message).slice(0, 200)}); } };
     for (const item of removals.extensions) attempt('extensions', item.id, () => removeExtension(item.id));
     for (const item of removals.mcp_servers) attempt('mcp_servers', item.id, () => removeMcpServer(item.id));
-    // The bots of a lost department are removed by their names, once teams no longer record them as managed.
-    const bots = [...removals.bots.map(b => b.name), ...removals.teams.flatMap(t => t.bots)];
-    for (const name of [...new Set(bots)]) attempt('bots', name, () => removeBot(name));
-    done.teams = removals.teams.map(t => t.department);
+    for (const {name} of removals.bots) attempt('bots', name, () => removeBot(name));
+    for (const team of removals.teams) {
+      for (const name of team.bots) attempt('bots', name, () => removeBot(name, team.department));
+      if (team.bots.every(bot => done.bots.includes(bot))) done.teams.push(team.department);
+    }
     return {done, failed};
   }
 
@@ -403,16 +422,44 @@ function setup({env = process.env, root = process.cwd(), access, store, run = de
     const secretsPending = pendingSecretNames();
     const before = readState(env);
     const delivered = before.delivered || {};
-    // What is flagged as Biz's teams is read first: delivering them unflags the departments that are gone.
     const local = inspect(root, {yaml});
-    let teams = null;
-    try { teams = deliverTeams ? await deliverTeams({bearer}) : await defaultTeams(bearer); } catch (error) { teams = {error: String(error.message).slice(0, 100)}; }
-    if (!teams || teams.skipped || teams.error || teams.managed === false) local.teams = {};
+    if (env.FYSO_BIZ_ACCESS_PROJECT) local.teams = {};
     const removals = removalsOf({report, local, setup: setupNames(before, plan), catalog});
+    const withdrawIds = removals.teams.map(team => team.equipoId);
+    let teams = null;
+    try {
+      teams = deliverTeams ? await deliverTeams({bearer, withdrawIds}) : await defaultTeams(bearer, withdrawIds);
+    } catch (error) { teams = {error: String(error.message).slice(0, 100), ...(error.bizCode && {bizCode: error.bizCode})}; }
+    // Biz refusing the agent outright (acceso_denegado: no current department left in its scope, as
+    // after a move) assigns it nothing, so the profile report, read fresh, decides the withdrawal.
+    if (teams?.bizCode === 'acceso_denegado') { /* removals.teams stand */ }
+    else if (!teams?.managed || teams.skipped || teams.unreadable) removals.teams = [];
+    else {
+      // The agent assignment must also agree that the team is absent. A team Biz refused to the agent
+      // (acceso_denegado, per team) is not assigned to it: the profile report decides, as above.
+      const assigned = new Set(teams.teams?.filter(t => t.bizCode !== 'acceso_denegado').map(t => t.equipoId));
+      removals.teams = removals.teams.filter(t => !assigned.has(t.equipoId));
+    }
     const removed = removeAll(removals);
+    if (removed.done.teams.length) {
+      const sync = require('./teams-sync.cjs');
+      const teamState = sync.readState(root);
+      for (const name of removed.done.teams) {
+        const record = teamState.departments[name];
+        delete record.managed;
+        record.withdrawn = sync.declarationDigest(root, name, yaml);
+      }
+      sync.saveState(root, teamState, 'biz: record withdrawn departments', (...args) => sh('git', args));
+    }
+    const teamFailures = teams?.teams?.filter(t => t.error) || [];
+    const retry = teams?.error || teams?.skipped === 'agent_not_connected' || teams?.unreadable || teamFailures.length || removed.failed.length;
+    for (const failure of teamFailures) {
+      notify('failed', `Sync failed (${failure.error}: ${failure.department || failure.equipoId}); the next run tries again`);
+    }
+    if (teams?.error) notify('failed', `Sync failed (${teams.error}); the next run tries again`);
     const secrets = plan?.secrets?.names;
     if (!store.profileStatus().connected) throw Error('not_connected');
-    save({connected: true, etag: report.etag, version: report.setup?.version ?? null, appliedAt: new Date(now()).toISOString(), frozen: false, paused: null, restoreSecrets: false, secretsPending,
+    save({connected: true, etag: retry ? null : report.etag, version: report.setup?.version ?? null, appliedAt: new Date(now()).toISOString(), frozen: false, paused: null, restoreSecrets: false, secretsPending,
       lastCapabilities: report.capabilities.length,
       delivered: {extensions: union(delivered.extensions, plan?.extensions?.added), mcp_servers: union(delivered.mcp_servers, plan?.mcp_servers?.added),
         bots: union(delivered.bots, plan?.bots?.added), secrets: union(delivered.secrets, secrets)}});
@@ -422,12 +469,12 @@ function setup({env = process.env, root = process.cwd(), access, store, run = de
   }
 
   /** Managed teams with the agent grant (Biz MCP) and the profile token as the access guard. */
-  async function defaultTeams(bearer) {
+  async function defaultTeams(bearer, withdrawIds) {
     const biz = require('./biz.cjs');
     let credential;
     try { credential = await biz.token(env); } catch { return {skipped: 'agent_not_connected'}; }
     const mcp = biz.client(env.FYSO_BIZ_URL || '', credential.token, fetch, {oauth: credential.oauth});
-    return require('./managed-teams.cjs').deliver({mcp, root, env, access, credential: bearer});
+    return require('./managed-teams.cjs').deliver({mcp, root, env, access, credential: bearer, withdrawIds});
   }
 
   /** Confirm: what the person saw is what is applied, or nothing is. */
@@ -783,7 +830,9 @@ function setup({env = process.env, root = process.cwd(), access, store, run = de
       }
       if (error.message === 'not_connected') return {status: 'disconnected'};
       notify('failed', `Sync failed (${error.message}); the next run tries again`);
-      return {status: 'failed', error: error.message};
+      // The short cause (a failed command's first line and stderr tail, no secrets) for whoever reads the result.
+      const detail = error.cause ? describe(error) : '';
+      return {status: 'failed', error: error.message, ...(detail && {detail})};
     }
   }
 

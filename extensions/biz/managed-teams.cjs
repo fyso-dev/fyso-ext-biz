@@ -14,7 +14,7 @@ const biz = require('./biz.cjs');
 
 const OWNER = 'biz';
 const ERRORS = ['managed_bots_not_supported', 'managed_teams_not_supported', 'organization_mismatch', 'project_not_assigned',
-  'unexpected_response', 'apply_failed'];
+  'unexpected_response', 'apply_failed', 'name_taken'];
 
 /** Managed access is configured when the organization is set; the project is the optional legacy scope. */
 function configured(env = process.env) {
@@ -87,7 +87,7 @@ async function localDigest(tpl, root, department) {
  * Deliver the project's teams. Returns `{managed: false}` when managed access is not
  * configured; otherwise the project and, per team, whether it was applied now.
  */
-async function deliver({mcp, root, env = process.env, tpl, helper, actions, git, yaml, access, credential}) {
+async function deliver({mcp, root, env = process.env, tpl, helper, actions, git, yaml, access, credential, withdrawIds = [], retryPull = run => run()}) {
   if (!configured(env)) return {managed: false};
   if (require('./managed-setup.cjs').isFrozen(env)) return {managed: true, skipped: 'frozen', project: null, departments: [], teams: []};
   // By department, a grant Biz cannot identify (old OAuth grant) would look like a person with no
@@ -95,7 +95,8 @@ async function deliver({mcp, root, env = process.env, tpl, helper, actions, git,
   // tab asks the person to reconnect. `credential` is the person's profile token
   // (`framework_access`), never the agent grant. An access report that cannot be read still lets
   // new teams come in, but blocks everything destructive: unflagging and re-recording departments.
-  const guard = access && !env.FYSO_BIZ_ACCESS_PROJECT ? await guardOf(access, credential) : 'ok';
+  const {guard, allowedIds} = access && !env.FYSO_BIZ_ACCESS_PROJECT
+    ? await guardOf(access, credential) : {guard: 'ok'};
   if (guard === 'frozen' || guard === 'reauthorize_required') {
     return {managed: true, skipped: guard, project: null, departments: [], teams: []};
   }
@@ -111,18 +112,16 @@ async function deliver({mcp, root, env = process.env, tpl, helper, actions, git,
   const byDepartment = !legacy;
   const offered = tools.some(t => t.name === (legacy ? 'proyectos_framework' : 'departamentos_framework'));
   if (!offered) throw Error('managed_teams_not_supported');
-  const {project, departments: assigned, teams} = byDepartment ? await departmentTeams(mcp, env) : await assignedTeams(mcp, env);
+  const assignment = byDepartment ? await departmentTeams(mcp, env) : await assignedTeams(mcp, env);
+  const {project, departments: assigned} = assignment;
+  const teams = allowedIds ? assignment.teams.filter(team => allowedIds.has(team.equipoId)) : assignment.teams;
   // Biz's current versions, to skip a team that is already applied.
   const versions = {};
   if (tools.some(t => t.name === 'listar_equipos')) {
     for (const e of (await mcp.call('listar_equipos')).equipos || []) versions[String(e.id)] = Number(e.version) || null;
   }
   // The owner's record is replaced on every call: it always carries every department so far.
-  const departments = [], bots = [];
-  const add = (department, names) => {
-    if (!departments.includes(department)) departments.push(department);
-    for (const name of names) if (!bots.includes(name)) bots.push(name);
-  };
+  const owned = new Map();
   const todo = [], results = [];
   const state = sync.readState(root);
   const teamFile = () => fs.readFileSync(path.join(root, 'project/bots/team.yaml'), 'utf8');
@@ -131,39 +130,64 @@ async function deliver({mcp, root, env = process.env, tpl, helper, actions, git,
   const file = (yaml ?? require('./team.cjs').yamlModule()).parse(teamFile().replaceAll('${FYSO_ROOT}', '__FYSO_ROOT__')) || {};
   const declared = new Map((file.teams || []).map(t => [t.name, new Set()]));
   for (const bot of file.bots || []) declared.get(bot.team)?.add(bot.name);
+  const assignedIds = new Set(teams.map(t => t.equipoId));
+  const withdrawn = new Set(withdrawIds);
+  const previous = new Map(teams.map(team => recordById(state, team.equipoId)).filter(Boolean));
+  for (const entry of Object.entries(state.departments)) if (!previous.has(entry[0])) previous.set(...entry);
+  for (const [name, record] of previous) {
+    if (!record.managed || (!assignedIds.has(record.equipoId) &&
+        (byDepartment ? destructive && withdrawn.has(record.equipoId) : destructive))) continue;
+    if (declared.has(name)) owned.set(name, (record.bots || []).filter(bot => declared.get(name).has(bot)));
+  }
+  const recordOwnership = (teamYaml, entries) => helper.record({root, owner: OWNER, teamYaml,
+    departments: [...entries.keys()], bots: [...new Set([...entries.values()].flat())]});
   for (const team of teams) {
     const entry = recordById(state, team.equipoId), record = entry?.[1];
     const current = record && !record.pending && versions[team.equipoId] != null && versions[team.equipoId] === record.version
       && declared.has(entry[0]) && (record.bots || []).every(name => declared.get(entry[0]).has(name))
       && await localDigest(tpl, root, entry[0]) === record.digest;
-    if (current) { add(entry[0], record.bots || []); results.push({equipoId: team.equipoId, department: entry[0], version: record.version, applied: false}); }
+    if (current) { owned.set(entry[0], record.bots || []); results.push({equipoId: team.equipoId, department: entry[0], version: record.version, applied: false}); }
     else todo.push(team);
   }
+  let ownershipWritten = false;
   for (const team of todo) {
     let pulled;
-    try { pulled = await sync.pull({mcp, root, tpl, equipoId: team.equipoId, overwrite: true, git, yaml}); }
-    catch (error) {
-      // Biz has no package for this team yet (nothing was published for it): there is nothing
-      // to deliver, and it must not stop the organization's other teams or the connection.
-      if (error.message !== 'no_package') throw error;
-      results.push({equipoId: team.equipoId, skipped: 'no_package'});
-      continue;
-    }
-    add(pulled.department, (pulled.bots || []).map(b => b.name));
-    const params = {TEAM_B64: pulled.teamB64, TEAM_BASE_B64: pulled.teamBaseB64};
-    await helper.record({root, owner: OWNER, teamYaml: Buffer.from(pulled.teamB64, 'base64').toString('utf8'), departments: [...departments], bots: [...bots]});
-    let applied;
     try {
-      const plan = await actions('plan', params);
-      applied = await actions('apply', {...params, REMOVAL_REVISION: plan?.removalRevision ?? ''});
-    } catch (error) { throw Object.assign(Error('apply_failed'), {department: pulled.department, cause: error}); }
-    if (typeof applied?.commit !== 'string') throw Object.assign(Error('apply_failed'), {department: pulled.department});
-    await settle({root, tpl, equipoId: team.equipoId, git});
-    results.push({equipoId: team.equipoId, department: pulled.department, version: pulled.version, applied: true});
+      pulled = await retryPull(() => sync.pull({mcp, root, tpl, equipoId: team.equipoId, overwrite: true, unattended: true, git, yaml}));
+      const proposed = new Map(owned);
+      proposed.delete(pulled.department);
+      proposed.set(pulled.department, pulled.bots.map(bot => bot.name));
+      const params = {TEAM_B64: pulled.teamB64, TEAM_BASE_B64: pulled.teamBaseB64};
+      try {
+        await recordOwnership(Buffer.from(pulled.teamB64, 'base64').toString('utf8'), proposed);
+        const plan = await actions('plan', params);
+        const applied = await actions('apply', {...params, REMOVAL_REVISION: plan?.removalRevision ?? ''});
+        if (typeof applied?.commit !== 'string') throw Error('missing apply commit');
+      } catch (error) {
+        await recordOwnership(teamFile(), owned);
+        throw Object.assign(Error('apply_failed'), {cause: error});
+      }
+      ownershipWritten = true;
+      owned.delete(pulled.department);
+      owned.set(pulled.department, proposed.get(pulled.department));
+      pulled.recordPull();
+      await settle({root, tpl, equipoId: team.equipoId, git});
+      results.push({equipoId: team.equipoId, department: pulled.department, version: pulled.version, applied: true});
+    } catch (error) {
+      if (error.message === 'no_package') results.push({equipoId: team.equipoId, skipped: 'no_package'});
+      else {
+        const failure = {equipoId: team.equipoId, department: pulled?.department ?? error.department ?? team.name,
+          error: deliveryError(error)};
+        if (Number.isInteger(error.status) && error.status >= 400 && error.status <= 599) failure.httpStatus = error.status;
+        if (error.bizCode) failure.bizCode = error.bizCode;
+        results.push(failure);
+      }
+    }
   }
-  if (!todo.length && destructive) await helper.record({root, owner: OWNER, teamYaml: teamFile(), departments: [...departments], bots: [...bots]});
-  const skippedIds = new Set(results.filter(r => r.skipped).map(r => r.equipoId));
-  await markManaged({root, equipoIds: teams.map(t => t.equipoId).filter(id => !skippedIds.has(id)), git, unflag: destructive});
+  if (!ownershipWritten && destructive) await recordOwnership(teamFile(), owned);
+  await markManaged({root, equipoIds: results.filter(r => !r.error && !r.skipped).map(r => r.equipoId), git,
+    unflag: destructive && legacy, assignedIds});
+
   return {managed: true, project, departments: assigned, teams: results, ...(destructive ? {} : {unreadable: true})};
 }
 
@@ -172,12 +196,15 @@ async function deliver({mcp, root, env = process.env, tpl, helper, actions, git,
  * identify the grant) skips it, and `unreadable` blocks removals. A missing credential is never `ok`.
  */
 async function guardOf(access, credential) {
-  if (!credential) return 'unreadable';
+  if (!credential) return {guard: 'unreadable'};
   try {
     const report = await access.report(credential);
-    if (report.frozen === true) return 'frozen';
-    return report.reauthorizeRequired === true ? 'reauthorize_required' : 'ok';
-  } catch { return 'unreadable'; }
+    if (report.frozen === true) return {guard: 'frozen'};
+    if (report.reauthorizeRequired === true) return {guard: 'reauthorize_required'};
+    const allowedIds = report.policy && !report.admin
+      ? new Set(report.departments.flatMap(department => department.teams.map(team => team.id))) : null;
+    return {guard: 'ok', allowedIds};
+  } catch { return {guard: 'unreadable'}; }
 }
 
 /** The pull is applied, as the panel's status() records it: the department matches the package. */
@@ -189,15 +216,23 @@ async function settle({root, tpl, equipoId, git}) {
 }
 
 /** Flag the departments Biz manages for this project (the panel reads it); unflag the rest. */
-async function markManaged({root, equipoIds, git, unflag = true}) {
+async function markManaged({root, equipoIds, git, unflag = true, assignedIds = new Set(equipoIds)}) {
   const state = sync.readState(root);
   let changed = false;
   for (const record of Object.values(state.departments)) {
     const managed = equipoIds.includes(record?.equipoId);
     if (managed && !record.managed) { record.managed = true; changed = true; }
-    if (unflag && !managed && record?.managed) { delete record.managed; changed = true; }
+    if (unflag && !assignedIds.has(record?.equipoId) && record?.managed) { delete record.managed; changed = true; }
   }
   return changed ? sync.saveState(root, state, 'biz: record the departments Biz manages', git) : null;
+}
+
+function deliveryError(error) {
+  if (Number.isInteger(error.status) && error.status >= 400 && error.status <= 599) return 'biz_http_error';
+  const code = String(error.message).split(':', 1)[0];
+  return [...ERRORS, ...sync.ERRORS, 'invalid_package', 'unsafe_path', 'secret_detected', 'slug_taken',
+    'unsupported_format', 'too_large', 'too_many_skills', 'connection_failed', 'tool_denied', 'remote_error'].includes(code)
+    ? code : 'managed_teams_failed';
 }
 
 /**
@@ -232,14 +267,32 @@ if (require.main === module) (async () => {
   let profile;
   try { profile = await require('./auth.cjs').store().profileAccessToken(); } catch { /* not connected: the guard blocks destructive steps */ }
   const result = await retryUnreachable(() =>
-    deliver({mcp, root: process.cwd(), access: require('./project-access.cjs').projectAccess(), credential: profile}));
+    deliver({mcp, root: process.cwd(), access: require('./project-access.cjs').projectAccess(), credential: profile, retryPull: retryUnreachable}));
   if (result.skipped) console.error(`Fyso Biz: managed teams skipped: ${result.skipped === 'frozen' ? 'access revoked' : 'reconnect Fyso Biz (reauthorize_required)'}`);
   else if (result.unreadable) console.error('Fyso Biz: managed teams: the access report could not be read; nothing was removed');
   for (const team of (result.teams || []).filter(t => t.skipped === 'no_package')) {
     console.error(`Fyso Biz: managed teams: team ${team.equipoId} has no package in Fyso Biz yet; skipped`);
   }
+  for (const team of result.teams || []) {
+    if (!team.error) continue;
+    // Biz refuses the team to an agent whose departments it left: the setup sync withdraws it, not a failure.
+    if (team.bizCode === 'acceso_denegado') {
+      console.error(`Fyso Biz: managed teams: Fyso Biz no longer assigns this agent team ${team.department || team.equipoId}; the next setup sync withdraws it`);
+      continue;
+    }
+    const {stderrTail} = require('./managed-setup.cjs');
+    const detail = [team.httpStatus && `HTTP ${team.httpStatus}`, team.bizCode, team.department].filter(Boolean).join(', ');
+    console.error(`Fyso Biz: managed teams failed: ${team.error}${detail ? ` (${stderrTail({stderr: detail})})` : ''}`);
+    process.exitCode = 1;
+  }
   console.log(JSON.stringify(result));
 })().catch(error => {
+  // Biz refuses an agent left with no current department (a move or an archive): nothing is assigned to deliver.
+  // The setup sync withdraws those teams from the profile report, so this is not a failure of the update.
+  if (error.bizCode === 'acceso_denegado') {
+    console.error('Fyso Biz: managed teams: Fyso Biz assigns this agent no team now; the next setup sync withdraws the departments it left');
+    return;
+  }
   const {stderrTail} = require('./managed-setup.cjs');
   const http = Number.isInteger(error.status) && error.status >= 400 && error.status <= 599;
   const code = http ? 'biz_http_error' : [ERRORS, sync.ERRORS, biz.ERRORS].some(codes => codes.includes(error.message))

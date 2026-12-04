@@ -249,7 +249,9 @@ test('a team recorded pending by an earlier release settles on the next run', as
 
 test('a failed apply is retried by the next run (the Mac app reruns the hook once)', async () => {
   const s = setup({failOn: 'Soporte'});
-  await assert.rejects(s.run(), error => error.message === 'apply_failed' && error.department === 'Soporte');
+  assert.deepEqual((await s.run()).teams.at(-1), {equipoId: 'e2', department: 'Soporte', error: 'apply_failed'});
+  assert.deepEqual(Object.keys(sync.readState(s.root).departments), ['Ventas']);
+  assert.deepEqual(s.h.calls.at(-1).bots, ['Vendedor']);
   const retry = panel(s.root, s.git);
   const result = await s.run({actions: retry.actions});
   assert.deepEqual(result.teams.map(t => [t.equipoId, t.applied]), [['e1', false], ['e2', true]]);
@@ -412,9 +414,9 @@ test('the reauthorize guard reads the report with the credential it is given and
     assert.equal(sync.readState(s.root).departments.Gone.managed, true, 'a failed read never unflags');
   }
   assert.deepEqual(seen, ['profile']);
-  // A readable report lets the unflagging happen.
+  // A readable report in the connection hook still leaves withdrawal to setup sync.
   await s.run({env, access: {report: async () => ({capabilities: ['app:panel'], reauthorizeRequired: false})}, credential: 'profile'});
-  assert.equal(sync.readState(s.root).departments.Gone.managed, undefined);
+  assert.equal(sync.readState(s.root).departments.Gone.managed, true);
 });
 
 function runHook(cwd, env = {}) {
@@ -436,7 +438,7 @@ test('the teams hook distinguishes Biz export errors from network failures and t
   t.after(() => fs.rmSync(root, {recursive: true, force: true}));
   const scripts = path.join(root, 'framework', 'scripts');
   fs.mkdirSync(scripts, {recursive: true});
-  for (const script of ['managed-bots.cjs', 'team-template.cjs']) fs.writeFileSync(path.join(scripts, script), '');
+  for (const script of ['managed-bots.cjs', 'team-template.cjs']) fs.writeFileSync(path.join(scripts, script), 'exports.record = () => {};');
   const preload = path.join(root, 'fake-transport.cjs');
   fs.writeFileSync(preload, `
     Object.defineProperty(globalThis, 'fetch', {value: async (_url, options) => {
@@ -501,4 +503,221 @@ test('a newly frozen department profile stops delivery before opening the agent 
   assert.equal(result.skipped, 'frozen');
   assert.equal(s.head(), before);
   assert.deepEqual(s.h.calls, []);
+});
+
+test('same-named unmanaged department is preserved and a later team still applies', async () => {
+  const s = setup();
+  fs.writeFileSync(path.join(s.root, 'project/bots/team.yaml'), JSON.stringify({
+    teams: [{name: 'vEnTaS', firma: 'local'}], bots: [{name: 'Mine', team: 'vEnTaS'}],
+  }));
+  const result = await s.run();
+  assert.deepEqual(result.teams[0], {equipoId: 'e1', department: 'Ventas', error: 'name_taken'});
+  assert.equal(result.teams[1].applied, true);
+  assert.deepEqual(declaration(s.root).bots.find(b => b.name === 'Mine'), {name: 'Mine', team: 'vEnTaS'});
+  assert.deepEqual(Object.keys(sync.readState(s.root).departments), ['Soporte']);
+});
+
+test('an invalid package is reported and the next team still applies', async () => {
+  const s = setup();
+  const tpl = templates(s.root);
+  tpl.validate = pkg => { if (pkg.departamento === 'Ventas') throw Error('invalid_package'); };
+  const result = await s.run({tpl});
+  assert.equal(result.teams[0].error, 'invalid_package');
+  assert.equal(result.teams[1].applied, true);
+  assert.deepEqual(signatures(teamFile(s.root)), ['Soporte-v5']);
+});
+
+test('a changed access etag pulls and applies the new version of a held team', async () => {
+  const {setup: setupSync, writeState, readState} = require('../extensions/biz/managed-setup.cjs');
+  const s = setup({teams: {e1: twoTeams().e1}});
+  await s.run();
+  const env = {...ENV, FYSO_DATA: path.join(s.root, '.data')};
+  writeState(env, {connected: true, etag: 'team-v2'});
+  let report = {etag: 'team-v2', capabilities: ['app:panel'], admin: false, policy: null, setup: null,
+    departments: [{id: 'd1', teams: [{id: 'e1', name: 'Ventas', version: 2}]}]};
+  const workflow = setupSync({env, root: s.root, access: {report: async () => report},
+    store: {profileAccessToken: async () => 'profile', profileStatus: () => ({connected: true})},
+    run: () => '', deliverTeams: s.run});
+  assert.equal((await workflow.sync()).status, 'noop');
+  s.mcp.teams.e1.version = 3;
+  report = {...report, etag: 'team-v3', departments: [{id: 'd1', teams: [{id: 'e1', name: 'Ventas', version: 3}]}]};
+  assert.deepEqual((await workflow.sync()).teams.teams, [{equipoId: 'e1', department: 'Ventas', version: 3, applied: true}]);
+  assert.deepEqual(signatures(teamFile(s.root)), ['Ventas-v3']);
+  assert.equal(readState(env).etag, 'team-v3');
+  assert.equal((await workflow.sync()).status, 'noop');
+});
+
+test('setup sync withdraws a lost department through Bot Architect when no prior team is held', async () => {
+  const {setup: setupSync, writeState, readState} = require('../extensions/biz/managed-setup.cjs');
+  const s = setup({tools: ['departamentos_framework', 'listar_equipos', 'exportar_equipo']});
+  const env = {FYSO_BIZ_ACCESS_ORGANIZATION: ORG, FYSO_DATA: path.join(s.root, '.data')};
+  await s.run({env});
+  const lost = ['Vendedor', 'Agente', 'Triage'];
+  const runtime = new Map(lost.map(name => [name, name === 'Vendedor' ? 'Ventas' : 'Soporte']));
+  writeState(env, {connected: true, etag: 'old-departments'});
+  const report = {etag: 'new-departments', capabilities: ['app:panel', 'framework:bots:create'], admin: false, policy: {},
+    setup: null, departments: [{id: 'd3', teams: [{id: 'e3', name: 'Operaciones'}]}]};
+  const access = {report: async () => report};
+  const calls = [];
+  const workflow = setupSync({env, root: s.root, access,
+    store: {profileAccessToken: async () => 'profile', profileStatus: () => ({connected: true})},
+    deliverTeams: ({bearer, withdrawIds}) => s.run({env, access, credential: bearer, withdrawIds}),
+    run: (command, args, options) => {
+      if (command === 'git') return s.git(...args);
+      if (!args[0]?.endsWith('bot-architect.cjs')) return '';
+      const {OP, BOT_ID, PLAN_ID} = options.env;
+      calls.push(OP);
+      if (OP === 'list') return JSON.stringify({bots: [...runtime].map(([name, team]) => ({id: name, name, team}))});
+      if (OP === 'plan') return JSON.stringify({planId: BOT_ID});
+      assert.deepEqual(s.h.calls.at(-1).bots, [], 'withdrawal releases ownership before OMB apply');
+      runtime.delete(PLAN_ID);
+      const file = declaration(s.root);
+      file.bots = file.bots.filter(bot => bot.name !== PLAN_ID);
+      fs.writeFileSync(path.join(s.root, 'project/bots/team.yaml'), JSON.stringify(file));
+      return '{}';
+    }});
+  const result = await workflow.sync();
+  assert.deepEqual(result.removed.teams.sort(), ['Soporte', 'Ventas']);
+  assert.deepEqual([...runtime], []);
+  assert.deepEqual(declaration(s.root).bots, []);
+  assert.deepEqual(calls, Array.from({length: 3}, () => ['list', 'plan', 'apply']).flat());
+  assert.ok(Object.values(sync.readState(s.root).departments).every(record => !record.managed));
+  assert.equal(readState(env).etag, report.etag);
+});
+
+test('setup sync withdraws a lost department when Biz refuses the agent (no current department in its scope)', async () => {
+  const {setup: setupSync, writeState, readState} = require('../extensions/biz/managed-setup.cjs');
+  const s = setup({tools: ['departamentos_framework', 'listar_equipos', 'exportar_equipo']});
+  const env = {FYSO_BIZ_ACCESS_ORGANIZATION: ORG, FYSO_DATA: path.join(s.root, '.data')};
+  await s.run({env});
+  const runtime = new Map(['Vendedor', 'Agente', 'Triage'].map(name => [name, name === 'Vendedor' ? 'Ventas' : 'Soporte']));
+  writeState(env, {connected: true, etag: 'old-departments'});
+  const report = {etag: 'moved', capabilities: ['app:panel', 'framework:bots:create'], admin: false, policy: {},
+    setup: null, departments: [{id: 'd3', teams: [{id: 'e3', name: 'Operaciones'}]}]};
+  const workflow = setupSync({env, root: s.root, access: {report: async () => report},
+    store: {profileAccessToken: async () => 'profile', profileStatus: () => ({connected: true})},
+    deliverTeams: async () => { throw Object.assign(Error('acceso_denegado: la credencial no tiene departamentos vigentes.'), {bizCode: 'acceso_denegado'}); },
+    run: (command, args, options) => {
+      if (command === 'git') return s.git(...args);
+      if (!args[0]?.endsWith('bot-architect.cjs')) return '';
+      const {OP, BOT_ID, PLAN_ID} = options.env;
+      if (OP === 'list') return JSON.stringify({bots: [...runtime].map(([name, team]) => ({id: name, name, team}))});
+      if (OP === 'plan') return JSON.stringify({planId: BOT_ID});
+      runtime.delete(PLAN_ID);
+      const file = declaration(s.root);
+      file.bots = file.bots.filter(bot => bot.name !== PLAN_ID);
+      fs.writeFileSync(path.join(s.root, 'project/bots/team.yaml'), JSON.stringify(file));
+      return '{}';
+    }});
+  const result = await workflow.sync();
+  assert.deepEqual(result.removed.teams.sort(), ['Soporte', 'Ventas']);
+  assert.deepEqual([...runtime], []);
+  assert.ok(Object.values(sync.readState(s.root).departments).every(record => !record.managed));
+  assert.equal(readState(env).etag, null, 'the refused delivery is retried on the next sync');
+});
+
+test('a per-team acceso_denegado keeps its bizCode on the team result', async () => {
+  const s = setup();
+  const call = s.mcp.call;
+  s.mcp.call = async (name, args) => {
+    if (name === 'exportar_equipo' && args.equipo_id === 'e2') {
+      throw Object.assign(Error('remote_error'), {rpc: {code: -32000}, bizCode: 'acceso_denegado'});
+    }
+    return call(name, args);
+  };
+  const result = await s.run();
+  assert.equal(result.teams[0].applied, true);
+  assert.deepEqual(result.teams[1], {equipoId: 'e2', department: 'Soporte', error: 'remote_error', bizCode: 'acceso_denegado'});
+});
+
+test('setup sync withdraws a lost department when Biz refuses the agent per team, never on another team error', async () => {
+  const {setup: setupSync, writeState, readState} = require('../extensions/biz/managed-setup.cjs');
+  for (const [bizCode, unreadable, withdrawn] of [['acceso_denegado', false, ['Soporte']], ['other', false, []], ['acceso_denegado', true, []]]) {
+    const s = setup({tools: ['departamentos_framework', 'listar_equipos', 'exportar_equipo']});
+    const env = {FYSO_BIZ_ACCESS_ORGANIZATION: ORG, FYSO_DATA: path.join(s.root, '.data')};
+    await s.run({env});
+    const runtime = new Map(['Vendedor', 'Agente', 'Triage'].map(name => [name, name === 'Vendedor' ? 'Ventas' : 'Soporte']));
+    writeState(env, {connected: true, etag: 'old-departments'});
+    // Moved out of Soporte: the profile report keeps Ventas only.
+    const report = {etag: 'moved', capabilities: ['app:panel', 'framework:bots:create'], admin: false, policy: {},
+      setup: null, departments: [{id: 'd1', teams: [{id: 'e1', name: 'Ventas'}]}]};
+    const workflow = setupSync({env, root: s.root, access: {report: async () => report},
+      store: {profileAccessToken: async () => 'profile', profileStatus: () => ({connected: true})},
+      deliverTeams: async () => ({managed: true, project: null, departments: [], ...(unreadable && {unreadable: true}), teams: [
+        {equipoId: 'e1', department: 'Ventas', version: 2, applied: false},
+        {equipoId: 'e2', department: 'Soporte', error: 'remote_error', bizCode}]}),
+      run: (command, args, options) => {
+        if (command === 'git') return s.git(...args);
+        if (!args[0]?.endsWith('bot-architect.cjs')) return '';
+        const {OP, BOT_ID, PLAN_ID} = options.env;
+        if (OP === 'list') return JSON.stringify({bots: [...runtime].map(([name, team]) => ({id: name, name, team}))});
+        if (OP === 'plan') return JSON.stringify({planId: BOT_ID});
+        runtime.delete(PLAN_ID);
+        const file = declaration(s.root);
+        file.bots = file.bots.filter(bot => bot.name !== PLAN_ID);
+        fs.writeFileSync(path.join(s.root, 'project/bots/team.yaml'), JSON.stringify(file));
+        return '{}';
+      }});
+    const result = await workflow.sync();
+    const label = `${bizCode}${unreadable ? ' unreadable' : ''}`;
+    assert.deepEqual(result.removed?.teams ?? [], withdrawn, label);
+    assert.deepEqual([...runtime.keys()], withdrawn.length ? ['Vendedor'] : ['Vendedor', 'Agente', 'Triage'], label);
+    assert.equal(sync.readState(s.root).departments.Ventas.managed, true, label);
+    assert.equal(Boolean(sync.readState(s.root).departments.Soporte.managed), !withdrawn.length, label);
+  }
+});
+
+test('the teams hook treats an acceso_denegado from Biz as a notice, per team or on the listing; other team errors still fail', t => {
+  const {root} = project();
+  t.after(() => fs.rmSync(root, {recursive: true, force: true}));
+  const scripts = path.join(root, 'framework', 'scripts');
+  fs.mkdirSync(scripts, {recursive: true});
+  for (const script of ['managed-bots.cjs', 'team-template.cjs']) fs.writeFileSync(path.join(scripts, script), 'exports.record = () => {};');
+  const preload = path.join(root, 'fake-transport.cjs');
+  fs.writeFileSync(preload, `
+    Object.defineProperty(globalThis, 'fetch', {value: async (_url, options) => {
+      const {id, method, params} = JSON.parse(options.body);
+      const reply = result => Response.json({jsonrpc: '2.0', id, result});
+      const refuse = () => Response.json({jsonrpc: '2.0', id, error: {code: -32000, message: 'acceso_denegado: la credencial no tiene departamentos vigentes.'}});
+      if (method === 'initialize') return reply({protocolVersion: '2025-03-26'});
+      if (method === 'notifications/initialized') return new Response(null, {status: 202});
+      if (method === 'tools/list') return reply({tools: [{name: 'proyectos_framework'}]});
+      if (params.name === 'proyectos_framework') {
+        if (process.env.REFUSE === 'listing') return refuse();
+        return reply({structuredContent: {organizacion: '${ORG}',
+          proyectos: [{proyecto_id: '${PROJECT}', equipos: [{equipo_id: 'e1', nombre: 'Soporte'}, {equipo_id: 'e2', nombre: 'Ventas'}]}]}});
+      }
+      if (params.name !== 'exportar_equipo') throw Error('unexpected tool');
+      if (params.arguments.equipo_id === 'e1') return refuse();
+      if (process.env.REFUSE === 'mixed') return Response.json({error: 'export_denied'}, {status: 403});
+      return refuse();
+    }});
+  `);
+  const notice = team => `Fyso Biz: managed teams: Fyso Biz no longer assigns this agent team ${team}; the next setup sync withdraws it`;
+  for (const [refuse, status, stderr] of [
+    ['teams', 0, [notice('Soporte'), notice('Ventas')]],
+    ['listing', 0, ['Fyso Biz: managed teams: Fyso Biz assigns this agent no team now; the next setup sync withdraws the departments it left']],
+    ['mixed', 1, [notice('Soporte'), 'Fyso Biz: managed teams failed: biz_http_error (HTTP 403, export_denied, Ventas)']],
+  ]) {
+    const result = runHook(root, {NODE_OPTIONS: `--require "${preload}"`, BOT_FYSO_BIZ_TOKEN: 'fyb_test_hook_credential',
+      FYSO_BIZ_ACCESS_PROJECT: PROJECT, REFUSE: refuse});
+    assert.equal(result.status, status, `${refuse}: ${result.stderr}`);
+    assert.deepEqual(result.stderr.trim().split('\n'), stderr, refuse);
+  }
+});
+
+test('status cannot transfer a managed record onto an unrelated local department', async () => {
+  const s = setup({teams: {e1: twoTeams().e1}});
+  await s.run();
+  const file = declaration(s.root);
+  file.teams.push({name: 'Local', firma: 'personal'});
+  file.bots.push({name: 'Mine', team: 'Local'});
+  fs.writeFileSync(path.join(s.root, 'project/bots/team.yaml'), JSON.stringify(file));
+  s.mcp.teams.e1.nombre = 'Local';
+  s.mcp.teams.e1.version++;
+  await sync.status({mcp: s.mcp, root: s.root, tpl: templates(s.root)});
+  const delivered = await s.run();
+  assert.equal(delivered.teams[0].error, 'name_taken');
+  assert.deepEqual(declaration(s.root), file);
+  assert.equal(sync.readState(s.root).departments.Ventas.equipoId, 'e1');
 });

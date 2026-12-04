@@ -4,6 +4,10 @@ Versions are the Git tags of this repository. Earlier releases are described in 
 
 ## Unreleased
 
+- Teams publication checks exported souls, briefs and skills with the project's pinned Gitleaks and blocks machine-specific paths before upload.
+- Department sync withdraws delivered bots when an active person loses access to the department. It preserves local departments on name conflicts, reports each failed team, and retries failed delivery on the next sync.
+- The local teams sweep covers secret refusal, a local name conflict, withdrawal through the scheduled workflow, and delivery of an accepted proposal when the Biz lead seed is available.
+
 - The Teams tab asks for the destination department when publishing a local team. Administrators can explicitly publish without a department. The panel explains a Biz permission refusal and shows managed ownership to read-only members.
 - Managed delivery stops when the profile access report is already frozen, including before the next setup sync. The local `--teams` sweep and its nightly workflow compare the published profiles, delivery and permissions across the seeded Biz people.
 
