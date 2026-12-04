@@ -36,7 +36,7 @@ Set `FYSO_BUSINESS_ROOT` to the checkout with the local team-publication seed (`
 scripts/e2e-local/run.sh --reuse --teams
 ```
 
-Use a disposable local organization. The phase resets fake-fyso, discarding prior test teams and sessions, then obtains fresh per-person OAuth grants. It leaves the existing Docker stack up. In addition to the admin and Ventas projects it creates `e2e-member2` on ports 47650–47669 (`E2E_MEMBER2_PORT_BASE` overrides the base). The teams project runs independently of the sweep result and keeps its eight cases in publication order. In its first case, `seed-admin.sh <project-dir> --teams` imports the two-bot fixture, previews its plan and applies it to the admin's running OMB. This timing keeps the department out of the shared setup bundle. Playwright publishes it from the Teams tab. Headless assertions use the extension's real MCP client and the generated projects’ pinned framework. See the [permission matrix](../../docs/testing.md#published-departments-and-permissions).
+Use a disposable local organization. The phase resets fake-fyso, discarding prior test teams and sessions, then obtains fresh per-person OAuth grants. It leaves the existing Docker stack up. In addition to the admin and Ventas projects it creates `e2e-member2` on ports 47650–47669 (`E2E_MEMBER2_PORT_BASE` overrides the base). The teams project runs independently of the sweep result and keeps its 12 cases in publication order. For publication cases, `seed-admin.sh <project-dir> --teams` imports the two-bot fixture, previews its plan and applies it to the admin's running OMB. This timing keeps the department out of the shared setup bundle. Playwright publishes it from the Teams tab. Headless assertions use the extension's real MCP client and the generated projects’ pinned framework. See the [permission matrix](../../docs/testing.md#published-departments-and-permissions).
 
 The nightly and manually dispatched workflow requires `FYSO_BUSINESS_READ_TOKEN` with contents-read access to both dependency repositories. Manual dispatch accepts a Biz ref. CI keeps the phase summary, result table and publication trace. Credential files, grants and generated project state stay outside the artifact.
 
@@ -52,7 +52,7 @@ Phases (`run.sh`): stack up (or reused) and health (OAuth metadata on the local 
 
 ## Status
 
-The earlier preflight and setup sweep passed its 16 cases against a fresh organization. The current default also includes two Biz-only sign-in cases (18 in total). With `--teams` Playwright discovers 26 cases. The runner reports the execution result separately from test discovery.
+The earlier preflight and setup sweep passed its 16 cases against a fresh organization. The current default also includes two Biz-only sign-in cases (18 in total). With `--teams` Playwright discovers 30 cases. The runner reports the execution result separately from test discovery.
 
 Harness notes:
 

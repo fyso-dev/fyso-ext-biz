@@ -1,6 +1,6 @@
 import { expect, type Page } from "@playwright/test";
 import { execFileSync } from "node:child_process";
-import { existsSync, mkdirSync, readFileSync } from "node:fs";
+import { existsSync, mkdirSync, readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 
 export type Project = { name: string; dir: string; port: number; age: string; user: string; password: string; panel: string };
@@ -32,8 +32,34 @@ export function projectCommand(p: Project, command: string, args: string[], opts
     });
   } catch (e: any) {
     if (opts.allowFail) return `${e.stdout ?? ""}${e.stderr ?? ""}`;
-    throw new Error(`${command} failed in ${p.name} (exit ${e.status ?? e.code})`);
+    // The tail of stderr names the failing step; the stack's disposable output only (no seed credentials).
+    throw new Error(`${command} failed in ${p.name} (exit ${e.status ?? e.code}): ${String(e.stderr ?? "").trim().slice(-600)}`);
   }
+}
+/** Wait until the project's Dagu runs nothing (queued bot runs, scheduled snapshots) and git is free: their commits race the next step. */
+export function settle(p: Project, timeoutMs = 180_000): void {
+  const dagu = join(p.dir, ".data", "dagu", "data");
+  const files = (dir: string): number => existsSync(dir) ? readdirSync(dir, { withFileTypes: true, recursive: true }).filter((e) => e.isFile()).length : 0;
+  const idle = () => files(join(dagu, "proc")) + files(join(dagu, "queue")) === 0 && !existsSync(join(p.dir, ".git", "index.lock"));
+  const until = Date.now() + timeoutMs;
+  let quiet = 0;
+  while (quiet < 2) {
+    if (Date.now() > until) throw new Error(`${p.name} did not settle: Dagu runs still active`);
+    quiet = idle() ? quiet + 1 : 0;
+    execFileSync("sleep", ["1"]);
+  }
+}
+/**
+ * Put the extension under test back into a project. Applying the organization's setup installs the
+ * extension copy that setup carries, which is whatever the admin had at its first publish on this
+ * Biz stack; publishing again would carry that old copy forward. Copier renders only the *jinja
+ * files, so the plain ones are copied from run.sh's source as they are.
+ */
+export function refreshExtension(p: Project): void {
+  const src = process.env.EXT_SRC;
+  if (!src) throw new Error("EXT_SRC is not set (run through run.sh)");
+  projectCommand(p, "rsync", ["-a", "--exclude=*jinja*", `${join(src, "extensions", "biz")}/`, "extensions/biz/"]);
+  sh(p, 'git add -A extensions/biz && { git diff --cached --quiet || git commit -q -m "ext: biz under test"; }');
 }
 export const secretNames = (p: Project) => sh(p, "mise exec -- sops decrypt --output-type json secrets.enc.yaml").match(/"([A-Z][A-Z0-9_]*)":/g)?.map((s) => s.replace(/["':]/g, "")) ?? [];
 export const grantFile = (p: Project) => join(p.dir, ".data/ext/biz/profile-oauth.json");
@@ -45,8 +71,11 @@ export function restoreFrozenSetup(p: Project) {
   const env = {FYSO_DATA: join(p.dir, ".data")};
   const before = readState(env);
   if (!before.frozen && !before.restoreSecrets) return;
+  settle(p);
   const result = JSON.parse(sh(p, "mise run biz:setup:sync").trim().split("\n").at(-1)!);
-  expect(result.status, "reactivation must finish applying the setup").toBe("applied");
+  // A failed sync names only its step: the tail of the same update says why.
+  const why = result.status === "applied" ? "" : sh(p, "mise run dist:update 2>&1 | grep -v ' INF ' | tail -12", {allowFail: true});
+  expect(result.status, `reactivation must finish applying the setup: ${JSON.stringify(result).slice(0, 300)} ${why}`).toBe("applied");
   expect(Boolean(result.teams?.error), "managed team delivery must complete during reactivation").toBe(false);
   const after = readState(env);
   expect([after.frozen, after.restoreSecrets]).toEqual([false, false]);
@@ -125,7 +154,7 @@ export async function bizSignInAndConsent(page: Page, who: { email: string; pass
 export function bizFrame(page: Page) { return page.frameLocator('iframe[title="Fyso Biz"], iframe[src*="extensions/biz"]'); }
 /** The local stack's fake Fyso: take a person's access away (and give it back). `deactivate` freezes them in Biz's report. */
 export async function setPersonActive(email: string, active: boolean) {
-  const response = await fetch(`${fakeFyso.url}/__admin/users/${active ? "reactivate" : "deactivate"}`, {
+  const response = await bizFetch(`${fakeFyso.url}/__admin/users/${active ? "reactivate" : "deactivate"}`, {
     method: "POST", headers: { "Content-Type": "application/json", Authorization: `Bearer ${fakeFyso.token}` }, body: JSON.stringify({ email }),
   });
   expect(response.status, `fake-fyso ${active ? "reactivate" : "deactivate"}`).toBe(200);
@@ -138,3 +167,16 @@ export async function shot(page: Page, name: string) {
   mkdirSync(dir, { recursive: true });
   await page.screenshot({ path: join(dir, `${name}.png`) });
 }
+
+/**
+ * fetch for the test's own calls to the local Biz (wrangler). It closes idle keep-alive connections,
+ * and Node's fetch can reuse one just as it closes ("other side closed") after a long shell step:
+ * the request never reached Biz, so it is sent once more on a fresh connection.
+ */
+export const bizFetch: typeof fetch = async (input, init) => {
+  try { return await fetch(input, init); } catch (error) {
+    const cause = String((error as { cause?: unknown }).cause ?? "");
+    if (!/other side closed|ECONNRESET/i.test(cause)) throw error;
+    return await fetch(input, init);
+  }
+};

@@ -3,7 +3,7 @@ import { persona } from "./personas";
 import { existsSync, renameSync, writeFileSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import {
-  bizFrame, bizSignInAndConsent, creds, grantFile, hasCreds, hasGrant, readFile, restoreFrozenSetup, secretNames, setPersonActive, sh, shot, SKIP_REASON, state, webLogin,
+  bizFetch, bizFrame, bizSignInAndConsent, creds, grantFile, hasCreds, hasGrant, readFile, refreshExtension, restoreFrozenSetup, secretNames, setPersonActive, sh, shot, SKIP_REASON, state, webLogin,
 } from "./helpers";
 
 // The whole story, through the real panel UI. Needs credentials; without them every test is skipped (never "passed").
@@ -55,15 +55,7 @@ async function expectSetupVersion(page: Page, version: string) {
   }
 }
 const grantToken = (p: typeof admin) => JSON.parse(readFileSync(grantFile(p), "utf8")).accessToken as string;
-// The local Biz (wrangler) closes idle keep-alive connections; Node's fetch can pick one up just as
-// it closes ("other side closed") after a long shell step. A GET is idempotent: retry it once.
-const bizGet = async (p: typeof admin, path: string) => {
-  const get = () => fetch(`${state.biz}${path}`, { headers: { Authorization: `Bearer ${grantToken(p)}` } });
-  try { return await get(); } catch (error) {
-    if (!/other side closed|ECONNRESET|socket/i.test(String((error as { cause?: unknown }).cause ?? error))) throw error;
-    return await get();
-  }
-};
+const bizGet = (p: typeof admin, path: string) => bizFetch(`${state.biz}${path}`, { headers: { Authorization: `Bearer ${grantToken(p)}` } });
 const access = (p: typeof admin) => bizGet(p, `/oauth/framework-access?organization=${state.org}`);
 const recipients = async (p: typeof admin) => (await (await bizGet(p, `/oauth/framework-access/recipients?organization=${state.org}`)).json()).recipients as Array<{ person_id: string }>;
 const personId = async (p: typeof admin) => (await (await bizGet(p, "/oauth/userinfo")).json()).sub as string;
@@ -119,6 +111,7 @@ test.describe.serial("sweep", () => {
   });
 
   test("admin: publish the setup", async () => {
+    refreshExtension(admin);
     await setupTab(adminPage);
     await publish(adminPage, version(1), "03-admin-publish");
     const body = await (await access(admin)).json();

@@ -334,7 +334,7 @@ test.each(['http', 'network'])('Departments distinguishes a failed permissions l
   expect(fakeFetch.mock.calls.map(([url]) => url)).toEqual([accessUrl]);
 });
 
-test.each([[true, 'unassigned', ''], [false, 'd4', 'd4']])('publishing asks for a destination (admin %s)', async (admin, value, departmentId) => {
+test.each([[true, 'unassigned', '', 'secret_detected'], [false, 'd4', 'd4', 'acceso_denegado']])('publishing asks for a destination (admin %s)', async (admin, value, departmentId, error) => {
   const { Departments } = await import('../screens/Departments');
   const result = {destinations: [{id: 'd4', name: 'Soporte'}], departments: [{department: 'Local', state: 'unpublished', remoteVersion: null}]};
   route('GET', accessUrl, undefined, 204);
@@ -349,10 +349,22 @@ test.each([[true, 'unassigned', ''], [false, 'd4', 'd4']])('publishing asks for 
   const fetch = globalThis.fetch;
   vi.stubGlobal('fetch', (url, init) => url === teamWorkflow && JSON.parse(init.body).FYSO_BIZ_OP === 'team-sync'
     ? Promise.resolve(Response.json(daguResult(result))) : fetch(url, init));
-  route('POST', teamWorkflow, daguResult({error: 'acceso_denegado'}));
+  route('POST', teamWorkflow, daguResult({error}));
   fireEvent.click(button);
   await flush();
   const params = fakeFetch.mock.calls.filter(([url]) => url === teamWorkflow).map(([, init]) => JSON.parse(init.body));
   expect(params).toContainEqual({FYSO_BIZ_OP: 'team-publish', FYSO_BIZ_LOCAL_DEPARTMENT: 'Local', FYSO_BIZ_DEPARTMENT_ID: departmentId});
-  alert(t('biz.teamErrors.acceso_denegado'));
+  alert(t(`biz.teamErrors.${error === 'secret_detected' ? 'publishSecretDetected' : error}`));
+});
+
+test('Setup shows the affected department and a localized delivery conflict', async () => {
+  const { Setup } = await import('../screens/Setup');
+  route('GET', '/api/ext/biz/profile/setup/status', {
+    connected: true,
+    notices: [{kind: 'failed', at: '2026-05-01T12:00:00.000Z',
+      text: 'Sync failed (name_taken: Soporte E2E); the next run tries again'}],
+  });
+  render(<Setup access={{admin: false, departments: [], capabilities: [], policy: null}} />);
+  await flush();
+  expect(screen.getByText(t('setup.noticeFailed', {reason: `${t('setup.errors.name_taken')} (Soporte E2E)`}))).toBeTruthy();
 });

@@ -48,7 +48,7 @@ export function Departments({onPull, onPublished, onRestoreName, version, access
     setActive(department); setMessage(undefined);
     const result = await publish.start({FYSO_BIZ_OP:"team-publish", FYSO_BIZ_LOCAL_DEPARTMENT:department, FYSO_BIZ_DEPARTMENT_ID:destination === "unassigned" ? "" : destination});
     setActive(undefined);
-    setMessage(result && !result.error ? {department, ok:true, text:t("biz.syncPublished", {version:result.version})} : {department, ok:false, text:error(result ? result.error : "workflow_not_started")});
+    setMessage(result && !result.error ? {department, ok:true, text:t("biz.syncPublished", {version:result.version})} : {department, ok:false, text:error(result?.error === "secret_detected" ? "publishSecretDetected" : result ? result.error : "workflow_not_started")});
     if (result && !result.error) await onPublished();
     void load();
   };

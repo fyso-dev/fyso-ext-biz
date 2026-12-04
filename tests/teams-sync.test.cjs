@@ -1,6 +1,7 @@
 const {test} = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs'), os = require('node:os'), path = require('node:path'), {execFileSync} = require('node:child_process');
+const cleanScan = () => {};
 const sync = require('../extensions/biz/teams-sync.cjs');
 
 // A git project with nothing but the files these tests touch.
@@ -80,7 +81,7 @@ test('the decision table: nothing, pull, propose, conflict, a pull waiting for a
 
 test('publishing creates the Biz team once; after that a local change is only proposed', async () => {
   const {root, git} = project(), mcp = biz(), local = {Ventas: 'd1'};
-  const first = await sync.publish({mcp, root, tpl: templates(local), department: 'Ventas', departmentId: 'dep'});
+  const first = await sync.publish({run: cleanScan, mcp, root, tpl: templates(local), department: 'Ventas', departmentId: 'dep'});
   assert.deepEqual([first.equipoId, first.version], ['e1', 1]);
   assert.equal(mcp.calls.at(-1)[1].departamento_id, 'dep');
   assert.deepEqual(sync.readState(root).departments.Ventas, {equipoId: 'e1', version: 1, digest: 'd1', bots: []});
@@ -88,14 +89,14 @@ test('publishing creates the Biz team once; after that a local change is only pr
   local.Ventas = 'd2';
   assert.equal((await sync.status({mcp, root, tpl: templates(local)})).departments[0].state, 'propose');
   // Never written back directly.
-  await assert.rejects(sync.publish({mcp, root, tpl: templates(local), department: 'Ventas'}), {message: 'linked_to_biz'});
+  await assert.rejects(sync.publish({run: cleanScan, mcp, root, tpl: templates(local), department: 'Ventas'}), {message: 'linked_to_biz'});
   assert.equal(mcp.teams.e1.version, 1);
   assert.equal(git('status', '--porcelain'), '');
 });
 
 test('a proposal waits for Biz; accepted it comes down as the new version, rejected it is reported', async () => {
   const {root, git} = project(), mcp = biz(), local = {Ventas: 'd1'};
-  await sync.publish({mcp, root, tpl: templates(local), department: 'Ventas'});
+  await sync.publish({run: cleanScan, mcp, root, tpl: templates(local), department: 'Ventas'});
   local.Ventas = 'd2';
   const sent = await sync.propose({mcp, root, tpl: templates(local), department: 'Ventas', message: 'Precios'});
   assert.deepEqual(mcp.calls.at(-1), ['proponer_cambio_equipo', {equipo_id: 'e1', version_base: 1, paquete: {formato: 'omb-team/1', departamento: 'Ventas', team: 'team d2', skills: []}, mensaje: 'Precios'}]);
@@ -128,7 +129,7 @@ test('a proposal waits for Biz; accepted it comes down as the new version, rejec
 
 test('a proposal on a stale version is refused; the person may propose on the current one', async () => {
   const {root} = project(), mcp = biz(), local = {Ventas: 'd1'};
-  await sync.publish({mcp, root, tpl: templates(local), department: 'Ventas'});
+  await sync.publish({run: cleanScan, mcp, root, tpl: templates(local), department: 'Ventas'});
   mcp.teams.e1.version = 2;
   local.Ventas = 'mine';
   assert.equal((await sync.status({mcp, root, tpl: templates(local)})).departments[0].state, 'conflict');
@@ -145,7 +146,7 @@ test('Biz always wins on the name: a record follows the Biz name without a new v
   writeTeam('Ventas'); git('add', '.'); git('commit', '-qm', 'team');
   const mcp = biz(), local = {Ventas: 'd1'};
   const tpl = () => ({...templates(local), departments: () => Object.keys(local)});
-  await sync.publish({mcp, root, tpl: tpl(), department: 'Ventas', yaml});
+  await sync.publish({run: cleanScan, mcp, root, tpl: tpl(), department: 'Ventas', yaml});
   assert.deepEqual(sync.readState(root).departments.Ventas.bots, []);
   // Bots are learned from the team file on the next sync.
   await sync.status({mcp, root, tpl: tpl(), yaml});
@@ -181,7 +182,7 @@ test('Biz always wins on the name: a record follows the Biz name without a new v
 
 test('both sides changed: status reports a conflict, proposing and pulling stop until the person chooses', async () => {
   const {root} = project(), mcp = biz(), local = {Ventas: 'd1'};
-  await sync.publish({mcp, root, tpl: templates(local), department: 'Ventas'});
+  await sync.publish({run: cleanScan, mcp, root, tpl: templates(local), department: 'Ventas'});
   mcp.teams.e1.version = 2; mcp.teams.e1.paquete = {formato: 'omb-team/1', departamento: 'Ventas', team: 'team r2', skills: []};
   local.Ventas = 'mine';
   assert.equal((await sync.status({mcp, root, tpl: templates(local)})).departments[0].state, 'conflict');
@@ -245,7 +246,7 @@ test('a department downloaded before packages keeps its Biz team: linked, listed
   // A local change is proposed to the same Biz team.
   local['Equipo comercial'] = 'c2';
   assert.equal((await sync.status({mcp, root, tpl: templates(local)})).departments.find(d => d.department === 'Equipo comercial').state, 'propose');
-  await assert.rejects(sync.publish({mcp, root, tpl: templates(local), department: 'Equipo comercial'}), {message: 'linked_to_biz'});
+  await assert.rejects(sync.publish({run: cleanScan, mcp, root, tpl: templates(local), department: 'Equipo comercial'}), {message: 'linked_to_biz'});
   const proposed = await sync.propose({mcp, root, tpl: templates(local), department: 'Equipo comercial'});
   assert.deepEqual([proposed.equipoId, proposed.proposal.base], ['e9', 1]);
   assert.deepEqual(Object.keys(mcp.teams), ['e9']);
@@ -306,14 +307,14 @@ test('a department renamed by a later download keeps its Biz team record', async
 
 test('dirty staged or unstaged state prevents publish, pull, proposals, renames and automatic settlement', async () => {
   const {root, git} = project(), local = {Ventas:'v1'}, mcp = biz();
-  await sync.publish({mcp, root, tpl:templates(local), department:'Ventas'});
+  await sync.publish({run: cleanScan, mcp, root, tpl:templates(local), department:'Ventas'});
   const file=path.join(root,'project/biz-teams.json');
   const original=fs.readFileSync(file,'utf8');
   fs.writeFileSync(file,original+' '); git('add','project/biz-teams.json');
   fs.writeFileSync(file,original+'  ');
   const before=git('diff','--cached','--','project/biz-teams.json');
   const count=mcp.calls.length;
-  await assert.rejects(sync.publish({mcp,root,tpl:templates(local),department:'Ventas'}),/uncommitted_changes/);
+  await assert.rejects(sync.publish({run: cleanScan, mcp,root,tpl:templates(local),department:'Ventas'}),/uncommitted_changes/);
   await assert.rejects(sync.pull({mcp,root,tpl:templates(local),equipoId:'e1'}),/uncommitted_changes/);
   await assert.rejects(sync.propose({mcp,root,tpl:templates({Ventas:'v2'}),department:'Ventas'}),/uncommitted_changes/);
   assert.throws(()=>sync.restoreName({root,tpl:templates(local),equipoId:'e1'}),/uncommitted_changes/);
@@ -323,7 +324,7 @@ test('dirty staged or unstaged state prevents publish, pull, proposals, renames 
 
 test('settling a pull refuses to overwrite a dirty sync file', async () => {
   const {root,git}=project(), local={Ventas:'v1'}, mcp=biz();
-  await sync.publish({mcp,root,tpl:templates(local),department:'Ventas'});
+  await sync.publish({run: cleanScan, mcp,root,tpl:templates(local),department:'Ventas'});
   const state=sync.readState(root);state.departments.Ventas.pending=true;
   sync.saveState(root,state,'mark pending');
   const file=path.join(root,'project/biz-teams.json'), before=fs.readFileSync(file,'utf8')+' ';
@@ -346,6 +347,42 @@ test('the publisher gets the department choices of its own Biz connection', asyn
     assert.equal(Object.hasOwn(args, 'departamento_id'), false);
     throw Object.assign(Error('remote_error'), {bizCode: 'acceso_denegado'});
   };
-  await assert.rejects(sync.publish({mcp, root, tpl, department: 'Local'}), {message: 'acceso_denegado'});
+  await assert.rejects(sync.publish({run: cleanScan, mcp, root, tpl, department: 'Local'}), {message: 'acceso_denegado'});
   assert.deepEqual(sync.readState(root).departments, {});
+});
+
+test('publish scans the exported team and skills with project mise before uploading', async t => {
+  for (const status of [10, 2]) await t.test(`scanner exit ${status}`, async () => {
+    const {root} = project();
+    const pkg = {team: 'brief and soul', skills: [{path: '../ignored', contenido: 'skill content'}]};
+    let scanDir;
+    const run = (command, [exec, separator, tool, mode, dir, ...flags], options) => {
+      assert.deepEqual([command, exec, separator, tool, mode], ['mise', 'exec', '--', 'gitleaks', 'dir']);
+      assert.deepEqual(flags, ['--no-banner', '--redact', '--exit-code', '10']);
+      assert.equal(options.cwd, root);
+      assert.equal(options.stdio, 'ignore');
+      assert.equal(fs.readFileSync(path.join(dir, 'team.yaml'), 'utf8'), pkg.team);
+      assert.equal(fs.readFileSync(path.join(dir, 'skill-1.md'), 'utf8'), pkg.skills[0].contenido);
+      scanDir = dir;
+      throw Object.assign(Error('scanner output must not escape'), {status});
+    };
+    const mcp = {initialize: async () => {}, tools: async () => [{name: 'publicar_equipo'}], call: assert.fail};
+    await assert.rejects(sync.publish({root, mcp, department: 'Local', run,
+      tpl: {exportDepartment: async () => ({package: pkg})}}),
+    {message: status === 10 ? 'secret_detected' : 'secret_scan_failed'});
+    assert.ok(scanDir);
+    assert.equal(fs.existsSync(scanDir), false);
+    assert.deepEqual(sync.readState(root).departments, {});
+  });
+});
+
+test('publish rejects additional machine paths in team text or skills', async () => {
+  const {root} = project();
+  const mcp = {initialize: async () => {}, tools: async () => [{name: 'publicar_equipo'}], call: assert.fail};
+  for (const value of ['C:' + '/Users/' + 'x/notes', '/root/notes', '/tmp/notes']) {
+    for (const pkg of [{team: value, skills: []}, {team: 'team', skills: [{contenido: value}]}]) {
+      await assert.rejects(sync.publish({root, mcp, department: 'Local', run: assert.fail,
+        tpl: {exportDepartment: async () => ({package: pkg})}}), {message: 'unsafe_path'});
+    }
+  }
 });

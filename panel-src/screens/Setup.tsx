@@ -117,6 +117,8 @@ export function Setup({access}:{access:BizAccess|null}) {
     if (paused) return t("setup.noticePaused", {reason:reason(paused[1]!)});
     if (n.kind === "failed") {
       const detail = (/^Sync failed \(([\s\S]*)\); the next run tries again$/.exec(n.text)?.[1] ?? n.text).trim();
+      const conflict = /^name_taken: (.+)$/.exec(detail);
+      if (conflict) return t("setup.noticeFailed", {reason:`${errorText("name_taken", "")} (${conflict[1]})`});
       const headline = errorText(detail, "");
       return t("setup.noticeFailed", {reason:headline || withDetail(t("setup.syncFailed"), detail)});
     }

@@ -1,5 +1,5 @@
 import { expect, test, type Page } from "@playwright/test";
-import { bizSignInAndConsent, creds, fakeFyso, hasCreds, SKIP_REASON, state } from "./helpers";
+import { bizFetch, bizSignInAndConsent, creds, fakeFyso, hasCreds, SKIP_REASON, state } from "./helpers";
 
 // One Fyso Business step instead of the local password: the web login sends the person to Biz (its `fyso-biz`
 // provider, registered by the connection hook), and the panel's own Biz sign-in starts by itself afterwards.
@@ -21,7 +21,7 @@ async function signInWithBiz(page: Page, who: { email: string; password: string 
 }
 
 async function membership(email: string, member: boolean) {
-  const response = await fetch(`${fakeFyso.url}/__admin/users/${member ? "restore-membership" : "remove-membership"}`, {
+  const response = await bizFetch(`${fakeFyso.url}/__admin/users/${member ? "restore-membership" : "remove-membership"}`, {
     method: "POST", headers: { "Content-Type": "application/json", Authorization: `Bearer ${fakeFyso.token}` }, body: JSON.stringify({ email }),
   });
   expect(response.status, `fake-fyso membership ${member}`).toBe(200);
