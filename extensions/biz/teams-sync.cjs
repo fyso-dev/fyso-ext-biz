@@ -155,6 +155,10 @@ function renameInTeamFile(text, from, to, yaml = require('./team.cjs').yamlModul
  * (null when it does not exist locally), `remote` the Biz team's current version (null
  * when unknown), `record` what was synced last.
  */
+function localDigestOf(exported, expected) {
+  return exported.legacyDigest && exported.legacyDigest === expected ? expected : exported.digest;
+}
+
 function decide({local, remote, record}) {
   if (!record) return local ? 'unpublished' : 'absent';
   // A pull is written but not applied yet: the local department still shows the old content.
@@ -239,7 +243,7 @@ async function status({mcp, root, tpl = templates(root), departments, git, yaml}
     const entry = recordOf(state, name), record = entry?.[1];
     const localName = entry ? localNameOf[entry[0]] ?? null : null;
     let local = null;
-    try { local = (await tpl.exportDepartment(localName ?? name, {root})).digest; } catch { local = null; }
+    try { local = localDigestOf(await tpl.exportDepartment(localName ?? name, {root}), record?.managed || record?.pending ? record.digest : undefined); } catch { local = null; }
     if (record && record.digest === null) record.digest = local;
     // An older download (no package) is applied once the department changed: that is its new base.
     if (record?.pending && 'before' in record && local !== record.before) { record.digest = local; delete record.before; }
@@ -368,7 +372,9 @@ function preview(pkg, yaml = require('./team.cjs').yamlModule()) {
   let bots = [];
   try {
     const team = yaml.parse(pkg.team) || {};
-    bots = (Array.isArray(team.bots) ? team.bots : []).map(bot => ({name: String(bot?.name ?? ''), title: String(bot?.title ?? '')})).filter(bot => bot.name);
+    bots = (Array.isArray(team.bots) ? team.bots : []).map(bot => ({
+      name: String(bot?.name ?? ''), title: String(bot?.title ?? ''), ...(bot?.appearance && {appearance: bot.appearance}),
+    })).filter(bot => bot.name);
   } catch { /* validated already; an unreadable file only leaves the list empty */ }
   const skills = [...new Set((pkg.skills || []).map(skill => String(skill.path).split('/').at(-2)))].sort();
   return {bots, skills};
@@ -402,7 +408,7 @@ async function pull({mcp, root, tpl = templates(root), equipoId, overwrite = fal
   const state = readState(root), entry = recordOf(state, pkg.departamento), record = entry?.[1];
   if (record && !overwrite) {
     let local = null;
-    try { local = (await tpl.exportDepartment(pkg.departamento, {root})).digest; } catch { local = null; }
+    try { local = localDigestOf(await tpl.exportDepartment(pkg.departamento, {root}), record.digest); } catch { local = null; }
     // The local change that became this version through an accepted proposal is not a conflict.
     const accepted = record.proposal?.state === 'accepted' && local === record.proposal.digest;
     if (local !== null && local !== record.digest && !accepted) throw Error('conflict');
@@ -432,7 +438,7 @@ async function legacyPulled({root, tpl = templates(root), equipoId, version, git
   // The same version again (a review) changes nothing to wait for.
   if (!(Number(version) > Number(record.version))) return null;
   let local = null;
-  try { local = (await tpl.exportDepartment(name, {root})).digest; } catch { local = null; }
+  try { local = localDigestOf(await tpl.exportDepartment(name, {root}), record.digest); } catch { local = null; }
   state.departments[name] = {...record, version: Number(version), digest: record.digest ?? local, pending: true, before: local};
   return saveState(root, state, `biz: pull department ${name} v${version}`, git);
 }

@@ -177,6 +177,8 @@ test('sync: a failed, empty or reauthorize answer pauses and removes nothing', a
 
 test('sync: an admin publishes again when recipients are pending or changed', async () => {
   const h = harness({reports: report({admin: true}), plan: PLAN(), recipients: {recipients: [], etag: 'r2'}});
+  fs.mkdirSync(path.join(h.root, "project"), {recursive: true});
+  fs.writeFileSync(path.join(h.root, "project/distribution.yaml"), "repo: biz\n");
   await h.s.apply({digest: (await h.s.preview()).digest});
   h.state.current = report({admin: true, recipientsPending: 1});
   h.calls.length = 0;
@@ -371,6 +373,8 @@ test('publish: the admin registers its own key before the first publish (Biz has
 
 test('sync: an admin whose own key was pending registers it before republishing', async () => {
   const h = harness({reports: report({admin: true}), plan: PLAN(), recipients: {recipients: [], etag: 'r2'}});
+  fs.mkdirSync(path.join(h.root, "project"), {recursive: true});
+  fs.writeFileSync(path.join(h.root, "project/distribution.yaml"), "repo: biz\n");
   await h.s.apply({digest: (await h.s.preview()).digest});
   h.state.registered.length = 0;
   h.state.current = report({admin: true, recipientsPending: 1});
@@ -438,6 +442,8 @@ test('panel publish: stale_base asks for "update and merge", which merges and pu
 
 test('sync: admin auto-republish merges once on stale_base and retries; a conflict pauses it with a notice', async () => {
   const h = harness({reports: report({admin: true}), plan: PLAN(), recipients: {recipients: [], etag: 'r2'}});
+  fs.mkdirSync(path.join(h.root, "project"), {recursive: true});
+  fs.writeFileSync(path.join(h.root, "project/distribution.yaml"), "repo: biz\n");
   await h.s.apply({digest: (await h.s.preview()).digest});
   h.state.current = report({admin: true, recipientsPending: 1});
   h.exits['dist:publish'] = [3, 0];
@@ -463,6 +469,8 @@ test('sync: admin auto-republish merges once on stale_base and retries; a confli
 
 test('publisher that never installed the setup (exit 5) is told to install it first; sync only notices', async () => {
   const h = harness({reports: report({admin: true}), plan: PLAN(), recipients: {recipients: [], etag: 'r2'}});
+  fs.mkdirSync(path.join(h.root, "project"), {recursive: true});
+  fs.writeFileSync(path.join(h.root, "project/distribution.yaml"), "repo: biz\n");
   h.exits['dist:publish'] = [5];
   await assert.rejects(h.s.publishPreview(), {message: 'setup_not_installed'});
   await h.s.apply({digest: (await h.s.preview()).digest});
@@ -527,6 +535,8 @@ test('publish: when the output has no version, dist:status says which one is ins
 
 test('sync: the automatic republish records the new version and a notice too', async () => {
   const h = harness({reports: report({admin: true}), plan: PLAN(), recipients: {recipients: [], etag: 'r2'}});
+  fs.mkdirSync(path.join(h.root, "project"), {recursive: true});
+  fs.writeFileSync(path.join(h.root, "project/distribution.yaml"), "repo: biz\n");
   await h.s.apply({digest: (await h.s.preview()).digest});
   h.state.current = report({admin: true, recipientsPending: 1});
   await h.s.sync();
@@ -1009,4 +1019,15 @@ test('atomic writes remove only abandoned temporary files older than a day', t =
   assert.equal(fs.existsSync(path.join(root, stale)), false);
   assert.equal(fs.existsSync(path.join(root, fresh)), true);
   assert.equal(fs.existsSync(path.join(root, unrelated)), true);
+});
+
+test('sync: a receiver with an admin session applies a new version without publishing', async () => {
+  const h = harness({reports: report({admin: true}), plan: PLAN()});
+  await h.s.apply({digest: (await h.s.preview()).digest});
+  h.state.current = report({admin: true, recipientsPending: 1, setup: {...SETUP, version: 'v3'}, etag: 'e3'});
+  h.calls.length = 0;
+  assert.equal((await h.s.sync()).status, 'applied');
+  assert.equal(readState(h.env).version, 'v3');
+  assert.ok(!h.calls.some(call => call.includes('dist:publish')));
+  assert.ok(!readState(h.env).notices.some(notice => notice.kind === 'publish_failed'));
 });

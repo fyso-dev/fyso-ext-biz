@@ -17,7 +17,7 @@ export type BizTeam = {id:string; slug:string; name:string; description:string; 
 export type BizTeams = {teams:BizTeam[]; error?:string};
 /** One read for the page: how the project is connected and, when it is, the teams. */
 export type BizOverview = {connection?:BizStatus; teams?:BizTeam[]; error?:string};
-export type BizTeamPrepared = {team:{id:string;slug:string;nombre:string;version:number}; bots:{name:string;title:string}[]; skills:string[]; commit:string|null; teamB64:string; teamBaseB64:string; error?:string; bot?:string};
+export type BizTeamPrepared = {team:{id:string;slug:string;nombre:string;version:number}; bots:{name:string;title:string;appearance?:{color:string;mascotBody?:string}}[]; skills:string[]; commit:string|null; teamB64:string; teamBaseB64:string; error?:string; bot?:string};
 /** A department of this project and what synchronizing it with Biz would do (framework D82). */
 /** The last change proposal sent for a Biz department and Biz's decision on it. */
 export type BizProposal = {id:string; state:"pending"|"accepted"|"rejected"; base:number; reason:string|null; version:number|null};

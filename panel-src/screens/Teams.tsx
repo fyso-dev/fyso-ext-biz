@@ -1,3 +1,4 @@
+import * as Panel from "@fyso/panel";
 import { useState } from "@fyso/panel";
 import { useTranslation } from "@fyso/panel";
 import { useDaguAction, useStore, External } from "@fyso/panel";
@@ -24,6 +25,7 @@ export function Teams({bizUrl, teams, error:listError, loading, reload}:{bizUrl?
   const [active, setActive] = useState<string>();
   const [prepared, setPrepared] = useState<BizTeamPrepared>();
   const [plan, setPlan] = useState<BotsPlan>();
+  const [departmentPull, setDepartmentPull] = useState<string>();
   const [error, setError] = useState<{team?:string; text:string}>();
   const [done, setDone] = useState<{team:string; applied:Applied}>();
   // Bumped after a download or apply so the departments re-check their sync state.
@@ -60,7 +62,7 @@ export function Teams({bizUrl, teams, error:listError, loading, reload}:{bizUrl?
   if (!teams) return listFailed && !loading
     ? <Empty icon="!"><p role="alert">{listFailed}</p><button type="button" className="btn btn-soft" onClick={()=>void reload()}>{t("common.retry")}</button></Empty>
     : <Loading text={t("biz.teamsLoading")} />;
-  const departments = <Departments access={access} version={synced} onPublished={reload} onPull={(id, overwrite)=>void download({id}, overwrite)} onRestoreName={id=>void download({id}, false, "team-rename")} />;
+  const departments = <Departments access={access} version={synced} onPublished={reload} receivingTeam={departmentPull} onPull={(id, overwrite)=>{ setDepartmentPull(id); void download({id}, overwrite).finally(()=>setDepartmentPull(undefined)); }} onRestoreName={id=>void download({id}, false, "team-rename")} />;
   if (!teams.length) return <div className="biz-stack">{departments}<Empty icon="✦" title={t("biz.teamsEmptyTitle")}><p className="mute">{t("biz.teamsEmpty")}</p>
     {bizUrl && <External href={bizUrl}>{t("biz.teamsCreate")}</External>}
   </Empty></div>;
@@ -87,7 +89,7 @@ export function Teams({bizUrl, teams, error:listError, loading, reload}:{bizUrl?
         {open && preparing && <Loading card={false} text={t("biz.teamPreparing")} />}
         {open && prepared && plan && <div className="biz-preview">
           <h4 className="biz-h2">{t(plan.created + plan.changed + plan.deleted === 0 ? "biz.previewTeam" : "biz.previewTitle")}</h4>
-          <ul className="biz-bots">{prepared.bots.map(bot=><li key={bot.name}><span className="avatar" aria-hidden="true">{bot.name.charAt(0).toUpperCase()}</span><span><strong>{bot.name}</strong>{bot.title && <><br/><span className="mute">{bot.title}</span></>}</span></li>)}</ul>
+          <ul className="biz-bots">{prepared.bots.map(bot=><li key={bot.name}>{bot.appearance && Panel.Avatar ? <Panel.Avatar name={bot.name} appearance={bot.appearance} /> : <span className="avatar" aria-hidden="true">{bot.name.charAt(0).toUpperCase()}</span>}<span><strong>{bot.name}</strong>{bot.title && <><br/><span className="mute">{bot.title}</span></>}</span></li>)}</ul>
           {prepared.skills.length > 0 && <p className="mute">{t("biz.previewSkills", {skills:prepared.skills.join(", ")})}</p>}
           {plan.created + plan.changed + plan.deleted === 0 ? <p className="mute">{t("biz.previewNoChanges")}</p>
             : <p className="mute">{t("biz.previewSummary", {created:plan.created, changed:plan.changed, deleted:plan.deleted})}</p>}
@@ -95,10 +97,10 @@ export function Teams({bizUrl, teams, error:listError, loading, reload}:{bizUrl?
         </div>}
         <div className="connector-actions">
           {open && prepared && plan ? <>
-            <button type="button" className="btn btn-pri" disabled={busy || !mayApply || plan.created + plan.changed + plan.deleted === 0} onClick={()=>void confirm()}>{t(apply.phase === "running" ? "biz.teamApplying" : "biz.teamApply")}</button>
-            <button type="button" className="btn btn-soft" disabled={apply.phase === "running"} onClick={reset}>{t("biz.teamCancel")}</button>
+            {plan.created + plan.changed + plan.deleted > 0 && <button type="button" className="btn btn-pri" aria-busy={apply.phase === "running"} disabled={busy || !mayApply} onClick={()=>void confirm()}>{t(apply.phase === "running" ? "biz.teamApplying" : "biz.teamApply")}</button>}
+            <button type="button" className="btn btn-soft" disabled={apply.phase === "running"} onClick={reset}>{t(plan.created + plan.changed + plan.deleted === 0 ? "common.close" : "biz.teamCancel")}</button>
             {!mayApply && <p className="mute" role="status">{t("biz.teamActionReadOnly")}</p>}
-          </> : <button type="button" className={`btn ${state === "current" ? "btn-soft" : "btn-pri"}`} disabled={busy || !mayPrepare} onClick={()=>void download(team)}>
+          </> : <button type="button" className={`btn ${state === "current" ? "btn-soft" : "btn-pri"}`} aria-busy={open && preparing} disabled={busy || !mayPrepare} onClick={()=>void download(team)}>
             {t(open && preparing ? "biz.teamPreparingShort" : state === "new" ? "biz.teamDownload" : state === "update" ? "biz.teamUpdateAction" : "biz.teamReview")}</button>}
         </div>
       </article>;

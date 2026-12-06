@@ -1,3 +1,4 @@
+import { refreshBadges } from "@fyso/panel";
 import { RelTime, useEffect, useState, useTranslation } from "@fyso/panel";
 import type { BizAccess } from "../api/biz";
 import { ConnectBiz } from "./Access";
@@ -7,9 +8,9 @@ type Removals = {extensions:{id:string}[]; mcp_servers:{id:string}[]; bots:{name
 type Preview = {setup:{version:string}|null; upToDate:boolean; removals:Removals; replaced:{path:string}[]; removalCount:number; digest:string; error?:string};
 type Added = {added:string[]; removed:string[]};
 type Changes = Added & {modified:string[]};
-type PublishPreview = {version:string|null; base?:string|null; changed:boolean; blocked?:boolean; error?:string; files?:Changes; files_count?:number; bots?:Changes; extensions?:Added;
+type PublishPreview = {version:string|null; base?:string|null; changed:boolean; uncommitted_changes?:boolean; blocked?:boolean; error?:string; files?:Changes; files_count?:number; bots?:Changes; extensions?:Added;
   mcp_servers?:Added; secrets?:string[]; recipients?:{count:number; changed:boolean}; framework?:string|null; checks:Record<string,string>; digest:string};
-type SetupStatus = {connected:boolean; selfPublished?:string|null; frozen:boolean; secretsPending?:string[]; noAccess?:boolean; paused:{reason:string}|null; publishPaused?:{files?:string[]}|null; version:string|null; appliedAt:string|null; notices:{at:string; kind:string; text:string; count?:number}[]; bizVersion?:string|null; shownVersion?:string|null; admin:boolean; offered:{version:string}|null};
+type SetupStatus = {connected:boolean; account?:{name?:string; organization?:string}; selfPublished?:string|null; frozen:boolean; secretsPending?:string[]; noAccess?:boolean; remoteFrozen?:boolean; paused:{reason:string}|null; publishPaused?:{files?:string[]}|null; version:string|null; appliedAt:string|null; notices:{at:string; kind:string; text:string; count?:number}[]; bizVersion?:string|null; shownVersion?:string|null; admin:boolean; offered:{version:string}|null};
 
 const KINDS:ChangeKind[] = ["added", "modified", "removed"];
 const NOTICE_TONE:Record<string, string> = {connected:"ok", reconnected:"ok", applied:"ok", published:"ok", unfrozen:"ok", publish_failed:"down", failed:"down", frozen:"down",
@@ -58,12 +59,14 @@ function NoticeRow({n, text}:{n:SetupStatus["notices"][number]; text:string}) {
  * be replaced or removed), the current state, and publishing for administrators. Display and requests
  * only; Biz and the framework decide.
  */
-export function Setup({access}:{access:BizAccess|null}) {
+export function Setup({access}:{access:BizAccess|null|undefined}) {
   const {t} = useTranslation();
   const [status, setStatus] = useState<SetupStatus>();
   const [preview, setPreview] = useState<Preview>();
   const [pub, setPub] = useState<PublishPreview>();
-  const [busy, setBusy] = useState(false);
+  const [operation, setOperation] = useState<string>();
+  const busy = operation !== undefined;
+  const actionLabel = (op:string, label:string) => t(operation === op ? `setup.progress.${op}` : label);
   const [message, setMessage] = useState<{ok:boolean; text:string}>();
   const [stale, setStale] = useState(false);
   const [conflicts, setConflicts] = useState<string[]>([]);
@@ -87,15 +90,22 @@ export function Setup({access}:{access:BizAccess|null}) {
     setMessage({ok:false, text:withDetail(errorText(code, t("setup.errors.setup_failed")), detail)});
   };
   const run = async (op:string, body?:object, done?:(r:any)=>void) => {
-    setBusy(true); setMessage(undefined); setReauth(false); setStale(false); setConflicts([]); setNotInstalled(false);
-    const result = await post(op, body);
-    setBusy(false);
-    if (result.error) { fail(result.error, result.detail); setStale(result.error === "stale_base"); setNotInstalled(result.error === "setup_not_installed"); setConflicts(Array.isArray(result.files) ? result.files : []);
-      if (result.error === "stale_base" || result.error === "setup_not_installed") setPub(undefined);
-      // The project moved after the preview: show the new one, never publish what was not shown.
-      if (result.error === "preview_stale") { const again = await post("publish-preview"); if (again.error) { setPub(undefined); fail(again.error, again.detail); } else { setPub(again); fail("preview_stale"); } }
-    } else done?.(result);
-    await load();
+    if (busy) return;
+    setOperation(op); setMessage(undefined); setReauth(false);
+    try {
+      const result = await post(op, body);
+      setStale(false); setConflicts([]); setNotInstalled(false);
+      if (result.error) { fail(result.error, result.detail); setStale(result.error === "stale_base"); setNotInstalled(result.error === "setup_not_installed"); setConflicts(Array.isArray(result.files) ? result.files : []);
+        if (result.error === "stale_base" || result.error === "setup_not_installed") setPub(undefined);
+        // The project moved after the preview: show the new one, never publish what was not shown.
+        if (result.error === "preview_stale") { const again = await post("publish-preview"); if (again.error) { setPub(undefined); fail(again.error, again.detail); } else { setPub(again); fail("preview_stale"); } }
+      } else done?.(result);
+      await load();
+    } catch {
+      fail("setup_failed");
+    } finally {
+      setOperation(undefined);
+    }
   };
   const list = (r:Removals) => [...r.extensions.map(e=>t("setup.removeExtension", {name:e.id})), ...r.mcp_servers.map(e=>t("setup.removeMcp", {name:e.id})),
     ...r.bots.map(e=>t("setup.removeBot", {name:e.name})), ...r.teams.map(e=>t("setup.removeTeam", {name:e.department}))];
@@ -107,7 +117,8 @@ export function Setup({access}:{access:BizAccess|null}) {
     ? <StatRow key={key} label={label} badges={badges(c)}>{total(c) > 0 ? KINDS.map(kind=><ChangeList key={kind} kind={kind} items={c[kind] ?? []} />) : undefined}</StatRow> : null;
   const pathList = (items:string[]) => <ul className="biz-files">{items.map(x=><li key={x}><code>{x}</code></li>)}</ul>;
 
-  if (!access || noSession) return <ConnectBiz />;
+  if (noSession || access === null) return <ConnectBiz />;
+  if (access === undefined) return <Loading text={t("setup.loading")} />;
   if (!status) return <Loading text={t("setup.loading")} />;
   if (!status.frozen && access.reauthorizeRequired) return <ConnectBiz reauthorize />;
   // What a notice says: the server writes English with codes; the person reads a sentence in their language.
@@ -126,20 +137,38 @@ export function Setup({access}:{access:BizAccess|null}) {
     if (n.kind === "reconnected") return t("setup.noticeReconnected");
     return diagnostic(n.text);
   };
-  // Biz's answer when there is one; otherwise the newest this project knows (a version it published itself can be newer than the applied one).
-  const version = status.bizVersion ?? status.shownVersion ?? status.version;
+  const version = status.shownVersion ?? status.version;
+  const available = status.offered?.version ?? status.bizVersion;
+  const canReceive = status.connected && !status.frozen && !status.noAccess && !status.remoteFrozen;
   const needsReauth = reauth || status.paused?.reason === "reauthorize_required";
   const canReauthorize = !status.frozen && (reauth || (status.paused && SIGN_IN_PAUSES.has(status.paused.reason)));
   const {error: checkError, ...checks} = pub?.checks ?? {};
   const checkLabel = (name:string) => t(`setup.pub.checkNames.${name}`, {defaultValue:t("setup.pub.otherCheck")});
   const notices = [...status.notices].reverse();
 
-  const actions = status.connected ? <>
-    {status.admin && !pub && <button type="button" className="btn btn-sm btn-pri" disabled={busy} onClick={()=>void run("publish-preview", undefined, setPub)}>{t("setup.publish")}</button>}
+  const actions = status.connected && !status.frozen && !pub && !preview ? <>
+    {canReceive && status.admin && <button type="button" className="btn btn-sm btn-pri" aria-busy={operation === "publish-preview"} disabled={busy}
+      onClick={()=>void run("publish-preview", {saveSnapshot:true}, setPub)}>{actionLabel("publish-preview", "setup.publish")}</button>}
+    {canReceive && <button type="button" className="btn btn-sm btn-pri" aria-busy={operation === "preview"} disabled={busy}
+      onClick={()=>void run("preview", undefined, setPreview)}>{actionLabel("preview", "setup.receive")}</button>}
+    {!canReauthorize && <form method="post" action="/api/ext/biz/profile/login?consent=1" target="_top">
+      <button type="submit" className="btn btn-sm btn-soft" disabled={busy}>{t("setup.reconnect")}</button>
+    </form>}
   </> : undefined;
   const sums = KINDS.map(kind=>pub ? [pub.files, pub.bots, pub.extensions, pub.mcp_servers].reduce((sum, c)=>sum + count(c, kind), 0) : 0);
 
   return <Section id="biz-setup" title={t("setup.title")} intro={t("setup.intro")} actions={actions}>
+    <div>
+      <p className="hint">{t("setup.bizAccount")}</p>
+      <p><strong>{status.account?.name || t("setup.accountNameUnavailable")}</strong>
+        {status.account?.organization && <> · {status.account.organization}</>}
+      </p>
+      {status.admin && <p className="hint">{t("setup.accountAdmin")}</p>}
+      {!status.admin && access.departments.length > 0 && <p className="hint">
+        {access.departments.map(department => department.role?.name
+          ? `${department.name} (${department.role.name})` : department.name).join(", ")}
+      </p>}
+    </div>
     {status.noAccess && <Notice tone="warn">{t("setup.noAccess")}</Notice>}
     {status.frozen && <Notice tone="down">{t("setup.frozen")}</Notice>}
     {(status.secretsPending?.length ?? 0) > 0 && <Notice tone="warn">{t("setup.secretsPending", {names:status.secretsPending!.join(", ")})}</Notice>}
@@ -151,27 +180,30 @@ export function Setup({access}:{access:BizAccess|null}) {
       ? <Notice tone="ok">{status.selfPublished && status.selfPublished === version ? t("setup.connectedPublisher", {version}) : t("setup.connected", {version:version ?? "-"})}</Notice>
       : !status.noAccess && !preview && <>
         <Notice tone="info">{status.offered ? t("setup.offered", {version:status.offered.version}) : t("setup.noneOffered")}</Notice>
-        <div className="connector-actions"><button type="button" className="btn btn-pri" disabled={busy} onClick={()=>void run("preview", undefined, setPreview)}>{t("setup.connect")}</button></div>
+        <div className="connector-actions"><button type="button" className="btn btn-pri" aria-busy={operation === "preview"} disabled={busy} onClick={()=>void run("preview", undefined, setPreview)}>{actionLabel("preview", "setup.connect")}</button></div>
       </>}
+    {canReceive && available && available !== version &&
+      <Notice tone="info">{t("setup.receiveAvailable", {version:available})}</Notice>}
     {preview && <div className="biz-preview-panel" role="group" aria-labelledby="biz-setup-preview">
-      <h3 id="biz-setup-preview">{t("setup.previewTitle")}</h3>
+      <h3 id="biz-setup-preview">{t(status.connected ? "setup.receivePreview" : "setup.previewTitle")}</h3>
       {preview.removalCount === 0 && preview.replaced.length === 0 ? <Notice tone="ok">{t("setup.nothingLost")}</Notice> : <Notice tone="warn" role="alert">{t("setup.warning")}</Notice>}
       {(preview.replaced.length > 0 || preview.removalCount > 0) && <ul className="biz-stats">
         {preview.replaced.length > 0 && <StatRow label={t("setup.replaced", {count:preview.replaced.length})}>{pathList(preview.replaced.map(f=>f.path))}</StatRow>}
         {preview.removalCount > 0 && <StatRow label={t("setup.removed", {count:preview.removalCount})}>{pathList(list(preview.removals))}</StatRow>}
       </ul>}
-      <p className="hint">{t("setup.snapshotNote")}</p>
+      {!status.connected && <p className="hint">{t("setup.snapshotNote")}</p>}
       <div className="connector-actions">
-        <button type="button" className="btn btn-pri" disabled={busy} onClick={()=>void run("confirm", {digest:preview.digest}, ()=>{ setPreview(undefined); setMessage({ok:true, text:t("setup.applied")}); })}>{t("setup.confirm")}</button>
-        <button type="button" className="btn btn-soft" disabled={busy} onClick={()=>void run("cancel", undefined, ()=>setPreview(undefined))}>{t("setup.cancel")}</button>
+        <button type="button" className="btn btn-pri" aria-busy={operation === "confirm"} disabled={busy} onClick={()=>void run("confirm", {digest:preview.digest}, ()=>{ setPreview(undefined); setMessage({ok:true, text:t("setup.applied")}); })}>{actionLabel("confirm", status.connected ? "setup.receiveConfirm" : "setup.confirm")}</button>
+        <button type="button" className="btn btn-soft" disabled={busy} onClick={()=>status.connected ? setPreview(undefined) : void run("cancel", undefined, ()=>setPreview(undefined))}>{t("setup.cancel")}</button>
       </div>
     </div>}
     {pub && <div className="biz-preview-panel" role="group" aria-labelledby="biz-setup-publish">
       <h3 id="biz-setup-publish">{t("setup.pub.title")}</h3>
+      {pub.uncommitted_changes && <Notice tone="warn">{t("setup.pub.uncommittedChanges")}</Notice>}
       {pub.blocked
         ? <Notice tone="warn" role="alert">{t("setup.pub.blocked", {error:diagnostic(pub.error || checkError || "") || Object.entries(checks).filter(([, v])=>v === "failed").map(([k])=>checkLabel(k)).join(", ")})}</Notice>
         : !pub.changed
-          ? <Notice tone="info">{t("setup.pub.noChanges")}</Notice>
+          ? (!pub.uncommitted_changes && <Notice tone="info">{t("setup.pub.noChanges")}</Notice>)
           : <>
             <p className="biz-versions">{pub.base ? t("setup.pub.versions", {base:pub.base, version:pub.version}) : t("setup.pub.versionsFirst", {version:pub.version})}</p>
             <div className="plan-sum">{KINDS.map((kind, i)=>sums[i]! > 0 ? <ChangeBadge key={kind} kind={kind} count={sums[i]!} /> : null)}</div>
@@ -190,18 +222,18 @@ export function Setup({access}:{access:BizAccess|null}) {
         {pub.framework && <span className="pill pill-outline">{t("setup.pub.framework", {version:pub.framework})}</span>}
       </div>}
       <div className="connector-actions">
-        {pub.changed && !pub.blocked && <button type="button" className="btn btn-pri" disabled={busy} onClick={()=>void run("publish", {version:pub.version, digest:pub.digest}, r=>{ setPub(undefined); setMessage({ok:true, text:r.version ? t("setup.publishedVersion", {version:r.version}) : t("setup.published")}); })}>{t("setup.pub.confirm")}</button>}
+        {pub.changed && !pub.blocked && <button type="button" className="btn btn-pri" aria-busy={operation === "publish"} disabled={busy} onClick={()=>void run("publish", {version:pub.version, digest:pub.digest}, r=>{ setPub(undefined); refreshBadges(); setMessage({ok:true, text:r.version ? t("setup.publishedVersion", {version:r.version}) : t("setup.published")}); })}>{actionLabel("publish", "setup.pub.confirm")}</button>}
         <button type="button" className="btn btn-soft" disabled={busy} onClick={()=>setPub(undefined)}>{pub.changed && !pub.blocked ? t("setup.pub.cancel") : t("setup.pub.close")}</button>
       </div>
     </div>}
-    {stale && <div className="connector-actions"><button type="button" className="btn btn-sm btn-pri" disabled={busy} onClick={()=>void run("merge", {}, ()=>setMessage({ok:true, text:t("setup.published")}))}>{t("setup.mergeAndPublish")}</button></div>}
-    {notInstalled && <div className="connector-actions"><button type="button" className="btn btn-sm btn-pri" disabled={busy} onClick={()=>void run("preview", undefined, setPreview)}>{t("setup.installFirst")}</button></div>}
+    {stale && <div className="connector-actions"><button type="button" className="btn btn-sm btn-pri" aria-busy={operation === "merge"} disabled={busy} onClick={()=>void run("merge", {}, ()=>setMessage({ok:true, text:t("setup.published")}))}>{actionLabel("merge", "setup.mergeAndPublish")}</button></div>}
+    {notInstalled && <div className="connector-actions"><button type="button" className="btn btn-sm btn-pri" aria-busy={operation === "preview"} disabled={busy} onClick={()=>void run("preview", undefined, setPreview)}>{actionLabel("preview", "setup.installFirst")}</button></div>}
     {conflicts.length > 0 && <fieldset className="biz-conflicts"><legend>{t("setup.conflicts")}</legend>
       {conflicts.map(f=><div className="biz-conflict" key={f}><code>{f}</code>
         <label><input type="radio" name={f} checked={choice[f] === "ours"} onChange={()=>setChoice({...choice, [f]:"ours"})} /> {t("setup.keepMine")}</label>
         <label><input type="radio" name={f} checked={choice[f] === "theirs"} onChange={()=>setChoice({...choice, [f]:"theirs"})} /> {t("setup.takePublished")}</label></div>)}
-      <div className="connector-actions"><button type="button" className="btn btn-sm btn-pri" disabled={busy || conflicts.some(f=>!choice[f])}
-        onClick={()=>void run("merge", {ours:conflicts.filter(f=>choice[f] === "ours"), theirs:conflicts.filter(f=>choice[f] === "theirs")}, ()=>setMessage({ok:true, text:t("setup.published")}))}>{t("setup.resolveMerge")}</button></div></fieldset>}
+      <div className="connector-actions"><button type="button" className="btn btn-sm btn-pri" aria-busy={operation === "merge"} disabled={busy || conflicts.some(f=>!choice[f])}
+        onClick={()=>void run("merge", {ours:conflicts.filter(f=>choice[f] === "ours"), theirs:conflicts.filter(f=>choice[f] === "theirs")}, ()=>setMessage({ok:true, text:t("setup.published")}))}>{actionLabel("merge", "setup.resolveMerge")}</button></div></fieldset>}
     {notices.length > 0 && <div className="biz-subsection">
       <h3>{t("setup.notices")}</h3>
       <ul className="card list biz-events">{(allNotices ? notices : notices.slice(0, NOTICES_SHOWN)).map(n=><NoticeRow key={n.at+n.kind} n={n} text={humanize(n)} />)}</ul>

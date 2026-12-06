@@ -79,8 +79,11 @@ async function assignedTeams(mcp, env) {
 
 const recordById = (state, equipoId) => Object.entries(state.departments).find(([, r]) => r?.equipoId === equipoId);
 
-async function localDigest(tpl, root, department) {
-  try { return (await tpl.exportDepartment(department, {root})).digest; } catch { return null; }
+async function localDigest(tpl, root, department, expected) {
+  try {
+    const exported = await tpl.exportDepartment(department, {root});
+    return exported.legacyDigest && exported.legacyDigest === expected ? expected : exported.digest;
+  } catch { return null; }
 }
 
 /**
@@ -128,7 +131,7 @@ async function deliver({mcp, root, env = process.env, tpl, helper, actions, git,
   for (const team of teams) {
     const entry = recordById(state, team.equipoId), record = entry?.[1];
     const current = record && !record.pending && versions[team.equipoId] != null && versions[team.equipoId] === record.version
-      && await localDigest(tpl, root, entry[0]) === record.digest;
+      && await localDigest(tpl, root, entry[0], record.digest) === record.digest;
     if (current) { add(entry[0], record.bots || []); results.push({equipoId: team.equipoId, department: entry[0], version: record.version, applied: false}); }
     else todo.push(team);
   }
@@ -173,7 +176,7 @@ async function guardOf(access, credential) {
 /** The pull is applied, as the panel's status() records it: the department matches the package. */
 async function settle({root, tpl, equipoId, git}) {
   const state = sync.readState(root), entry = recordById(state, equipoId);
-  if (!entry?.[1].pending || await localDigest(tpl, root, entry[0]) !== entry[1].digest) return null;
+  if (!entry?.[1].pending || await localDigest(tpl, root, entry[0], entry[1].digest) !== entry[1].digest) return null;
   delete entry[1].pending;
   return sync.saveState(root, state, `biz: applied department ${entry[0]}`, git);
 }

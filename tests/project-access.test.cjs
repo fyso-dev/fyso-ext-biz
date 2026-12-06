@@ -15,7 +15,7 @@ test('sends the per-person profile token and trusted project configuration to Bi
     assert.equal(options.headers.Authorization, 'Bearer personal-profile');
     assert.equal(options.redirect, 'error');
     if (url.pathname === '/oauth/userinfo') {
-      return Response.json({sub: 'person-1', scope: 'framework_access', organization: 'acme'});
+      return Response.json({sub: 'person-1', scope: 'framework_access', organization: 'acme', nombre: 'Ana Pérez'});
     }
     assert.equal(url.pathname, '/oauth/framework-access');
     assert.deepEqual(Object.fromEntries(url.searchParams), {
@@ -24,7 +24,7 @@ test('sends the per-person profile token and trusted project configuration to Bi
     return Response.json({allowed: false});
   }});
 
-  assert.deepEqual(await access.identity('personal-profile'), {subject: 'person-1'});
+  assert.deepEqual(await access.identity('personal-profile'), {subject: 'person-1', organization: 'acme', name: 'Ana Pérez'});
   assert.equal(await access.can('personal-profile', 'app:dagu'), false);
 });
 

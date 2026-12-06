@@ -17,7 +17,7 @@ const POLL_MS = 60_000;
  * proposal and decided on Biz, and an accepted one comes down through the team download
  * below (`onPull`). The Biz name always wins (`onRestoreName`).
  */
-export function Departments({onPull, onPublished, onRestoreName, version, access}:{onPull:(equipoId:string, overwrite:boolean)=>void; onPublished:()=>Promise<void>; onRestoreName:(equipoId:string)=>void; version:number; access?:PanelAccess}) {
+export function Departments({onPull, onPublished, onRestoreName, version, access, receivingTeam}:{onPull:(equipoId:string, overwrite:boolean)=>void; onPublished:()=>Promise<void>; onRestoreName:(equipoId:string)=>void; version:number; access?:PanelAccess; receivingTeam?:string}) {
   const {t} = useTranslation();
   const s = useStore();
   const check = useDaguAction<BizSyncStatus>(s.backend, "ext-biz-team", "result");
@@ -73,6 +73,7 @@ export function Departments({onPull, onPublished, onRestoreName, version, access
     {status && !status.error && !rows.length && <p className="mute">{t("biz.syncEmpty")}</p>}
     {rows.length > 0 && <ul className="biz-sync">{rows.map(d=>{
       const working = active === d.department;
+      const receiving = receivingTeam !== undefined && receivingTeam === d.equipoId;
       const canPublish = status?.publishSupported !== false && !d.managed;
       const proposal = d.proposal;
       return <li key={d.department} className="biz-sync-row">
@@ -95,8 +96,8 @@ export function Departments({onPull, onPublished, onRestoreName, version, access
           {working && <span role="status" className="hint">{t(propose.phase === "running" ? "biz.syncProposing" : "biz.syncPublishing")}</span>}
           {!working && d.state === "unpublished" && canPublish && <button type="button" className="btn btn-sm btn-pri" disabled={busy || !mayCheck} onClick={()=>void sendPublish(d.department)}>{t("biz.syncPublish")}</button>}
           {!working && d.state === "propose" && canPropose && <button type="button" className="btn btn-sm btn-pri" disabled={busy || !mayCheck} onClick={()=>void sendProposal(d, false)}>{t("biz.syncPropose")}</button>}
-          {!working && d.state === "pull" && d.equipoId && <button type="button" className="btn btn-sm btn-pri" disabled={busy || !mayPrepare} onClick={()=>onPull(d.equipoId!, false)}>{t("biz.syncPull", {version:d.remoteVersion})}</button>}
-          {!working && d.state === "pending_apply" && d.equipoId && <button type="button" className="btn btn-sm btn-pri" disabled={busy || !mayPrepare} onClick={()=>onPull(d.equipoId!, true)}>{t("biz.syncApplyPulled")}</button>}
+          {!working && d.state === "pull" && d.equipoId && <button type="button" className="btn btn-sm btn-pri" aria-busy={receiving} disabled={busy || !mayPrepare || receivingTeam !== undefined} onClick={()=>onPull(d.equipoId!, false)}>{receiving ? t("biz.teamPreparingShort") : t("biz.syncPull", {version:d.remoteVersion})}</button>}
+          {!working && d.state === "pending_apply" && d.equipoId && <button type="button" className="btn btn-sm btn-pri" aria-busy={receiving} disabled={busy || !mayPrepare || receivingTeam !== undefined} onClick={()=>onPull(d.equipoId!, true)}>{receiving ? t("biz.teamPreparingShort") : t("biz.syncApplyPulled")}</button>}
           {!working && d.state === "rejected" && d.equipoId && <button type="button" className="btn btn-sm btn-soft" disabled={busy || !mayPrepare} onClick={()=>onPull(d.equipoId!, true)}>{t("biz.syncKeepBiz")}</button>}
           {!working && d.localName && d.equipoId && <button type="button" className="btn btn-sm btn-pri" disabled={busy || !mayPrepare} onClick={()=>onRestoreName(d.equipoId!)}>{t("biz.syncRestoreName", {name:d.department})}</button>}
           {!working && d.state === "renamed" && canPropose && <button type="button" className="btn btn-sm btn-soft" disabled={busy || !mayCheck} onClick={()=>void sendProposal(d, false)}>{t("biz.syncProposeName", {name:d.localName})}</button>}

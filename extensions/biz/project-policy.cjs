@@ -17,10 +17,12 @@ const profileRoutes = new Map([
   ['/api/ext/biz/profile/handoff/claim', 'POST'],
   ['/extensions/biz/oauth/callback', 'GET'],
   ['/api/ext/biz/profile/status', 'GET'],
+  ['/api/ext/biz/profile/bot-model', ['GET', 'POST']],
   ['/api/ext/biz/profile/logout', 'POST'],
   ['/api/ext/biz/profile/mcp-token', 'POST'],
   // Managed setup: the profile session is the credential; Biz decides what it may do.
   ['/api/ext/biz/profile/setup/status', 'GET'],
+  ['/api/ext/biz/profile/setup/publication-pending', 'GET'],
   ...['preview', 'publish-preview', 'confirm', 'cancel', 'publish', 'merge', 'disconnect'].map(op => [`/api/ext/biz/profile/setup/${op}`, 'POST']),
 ]);
 const shell = /^\/(?:index\.html|assets\/[a-z0-9_./-]+|favicon\.[a-z0-9]+)?$/i;
@@ -247,7 +249,7 @@ function projectPolicy({env = process.env, profiles, access = projectAccess({env
       profiles.revoke(req);
       return reply(204);
     }
-    if (profileRoutes.get(path) === method) return reply(204);
+    if ([profileRoutes.get(path)].flat().includes(method)) return reply(204);
 
     if (!session) return reply(403);
     const entryOnly = read.has(method) && (shell.test(path) || panelMetadata.has(path) || path === '/api/session');

@@ -52,3 +52,5 @@ export function RelTime({ at }) {
 export function External({ href, children }) {
   return <a href={href} target="_blank" rel="noreferrer">{children}</a>;
 }
+
+export const refreshBadges = () => {};

@@ -13,7 +13,9 @@
 // State lives in `.data/ext/biz/setup.json` (never in git). Commands run through an injected
 // `run`, so tests need neither the framework nor a network.
 const fs = require('node:fs'), path = require('node:path'), crypto = require('node:crypto');
-const {execFileSync} = require('node:child_process');
+const {execFile, execFileSync} = require('node:child_process');
+const {promisify} = require('node:util');
+const execFileAsync = promisify(execFile);
 const auth = require('./auth.cjs');
 const {writePrivate} = require('./atomic-write.cjs');
 
@@ -159,6 +161,7 @@ function publishPreviewOf(raw) {
   }
   return {transport: typeof raw.transport === 'string' ? raw.transport.slice(0, 20) : null, base: typeof raw.base === 'string' ? raw.base.slice(0, 40) : null,
     version: raw.version.slice(0, 40), changed: raw.changed,
+    ...(raw.uncommitted_changes === true && {uncommitted_changes: true}),
     ...(typeof raw.inputs === 'string' && /^[a-f0-9]{64}$/.test(raw.inputs) ? {inputs: raw.inputs} : {}), files: group(raw.files, ['added', 'modified', 'removed']),
     files_count: Number.isFinite(raw.files_count) ? raw.files_count : 0, bots: group(raw.bots, ['added', 'modified', 'removed']),
     extensions: group(raw.extensions, ['added', 'removed']), mcp_servers: group(raw.mcp_servers, ['added', 'removed']), secrets: list(raw.secrets),
@@ -499,7 +502,7 @@ function setup({env = process.env, root = process.cwd(), access, store, run = de
       // A failed check (gitleaks, machine paths): shown, with nothing to confirm.
       if (answer?.checks && typeof answer.checks === 'object' && Object.values(answer.checks).includes('failed')) {
         const checks = Object.fromEntries(Object.entries(answer.checks).slice(0, 20).filter(([, state]) => typeof state === 'string').map(([name, state]) => [name.slice(0, 40), state.slice(0, 40)]));
-        const blocked = {blocked: true, version: null, changed: false, checks, error: typeof answer.error === 'string' ? stderrTail({stderr: answer.error}) : ''};
+        const blocked = {blocked: true, version: null, changed: false, ...(answer.uncommitted_changes === true && {uncommitted_changes: true}), checks, error: typeof answer.error === 'string' ? stderrTail({stderr: answer.error}) : ''};
         return {...blocked, digest: digestOf(blocked)};
       }
       if (error.status === 5) throw Object.assign(Error('setup_not_installed'), {cause: error});
@@ -535,11 +538,32 @@ function setup({env = process.env, root = process.cwd(), access, store, run = de
   }
 
   /** The preview before publishing: the framework's dry run, with the digest `publish` will ask for. */
-  async function publishPreview({grant} = {}) {
+  let pendingCheck;
+  function publicationPending() {
+    pendingCheck ??= checkPublication().finally(() => { pendingCheck = undefined; });
+    return pendingCheck;
+  }
+
+  async function checkPublication() {
+    if (!fs.existsSync(path.join(root, 'project/distribution.yaml'))) return false;
+    let raw;
+    try {
+      const {stdout} = await execFileAsync('mise', ['run', '-q', 'dist:publish', '--dry-run', '--json'], {
+        cwd: root, env, timeout: 30_000, maxBuffer: 4 * 1024 * 1024,
+      });
+      raw = jsonOf(stdout);
+    } catch (error) {
+      raw = jsonOf(error.stdout || '');
+    }
+    return raw?.uncommitted_changes === true || publishPreviewOf(raw)?.changed === true;
+  }
+
+  async function publishPreview({grant, saveSnapshot = false} = {}) {
     if (grant) store.saveProfile(grant);
     return reporting(async () => {
       const bearer = await adminBearer();
       await access.registerRecipient(bearer, ageKey());
+      if (saveSnapshot === true) snapshot();
       return dryRun();
     });
   }
@@ -728,7 +752,7 @@ function setup({env = process.env, root = process.cwd(), access, store, run = de
       if (report.setup) await access.registerRecipient(bearer, ageKey()).catch(() => {});
     }
     const result = {status: 'noop'};
-    if (report.admin) {
+    if (report.admin && isPublisher()) {
       try {
         const recipients = await access.recipients(bearer);
         if (!readState(env).publishPaused && ((report.recipientsPending || 0) > 0 || recipients.etag !== readState(env).recipientsEtag)) {
@@ -843,7 +867,7 @@ function setup({env = process.env, root = process.cwd(), access, store, run = de
     try { return noteReport(report); } finally { release(); }
   }
 
-  return {preview: exclusive(connectPreview), apply: exclusive(apply), disconnect, publishPreview: exclusive(publishPreview), publish: exclusive(publish), mergeAndPublish: exclusive(mergeAndPublish), sync: exclusive(sync), status, freeze, readReport, removalsOf, noteReport: noteStatusReport, reauthorized};
+  return {preview: exclusive(connectPreview), apply: exclusive(apply), disconnect, publishPreview: exclusive(publishPreview), publicationPending, publish: exclusive(publish), mergeAndPublish: exclusive(mergeAndPublish), sync: exclusive(sync), status, freeze, readReport, removalsOf, noteReport: noteStatusReport, reauthorized};
 }
 
 module.exports = {setup, redactPaths, collapseNotices, stderrTail, publishPreviewOf, removalsOf, inspect, readState, writeState, isFrozen, ERRORS, jsonOf};

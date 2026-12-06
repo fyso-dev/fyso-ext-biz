@@ -98,7 +98,8 @@ function projectAccess({env = process.env, transport = fetch, now = Date.now, ro
           profile.organization !== env.FYSO_BIZ_ACCESS_ORGANIZATION) {
         throw Error('invalid_biz_profile');
       }
-      return {subject: profile.sub};
+      const name = typeof profile.nombre === 'string' ? profile.nombre.trim().slice(0, 200) : '';
+      return {subject: profile.sub, organization: profile.organization, ...(name && {name})};
     },
 
     async can(profileToken, capability) {

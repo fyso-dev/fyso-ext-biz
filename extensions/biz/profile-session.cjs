@@ -71,7 +71,8 @@ function cookieValue(req, name) {
 }
 
 const OFFLOADED_SETUP_ROUTES = new Set(['preview', 'confirm', 'publish-preview', 'publish', 'merge']);
-const SETUP_OPS = new Map([['status', 'GET'], ['preview', 'POST'], ['publish-preview', 'POST'], ['confirm', 'POST'], ['cancel', 'POST'], ['publish', 'POST'], ['merge', 'POST'], ['disconnect', 'POST']]);
+const {botModel} = require('./bot-model.cjs');
+const SETUP_OPS = new Map([['status', 'GET'], ['publication-pending', 'GET'], ['preview', 'POST'], ['publish-preview', 'POST'], ['confirm', 'POST'], ['cancel', 'POST'], ['publish', 'POST'], ['merge', 'POST'], ['disconnect', 'POST']]);
 // Statuses of the codes the setup answers with; anything else is an unexpected failure.
 const SETUP_STATUS = {setup_not_installed: 409, stale_base: 409, merge_conflict: 409, no_access: 403, not_connected: 409, reauthorize_required: 409, frozen: 403, access_required: 403, admin_required: 403, preview_changed: 409, preview_stale: 409, preview_required: 400, framework_update_required: 409, publish_failed: 502, unexpected_response: 502,
   busy: 409, not_renewable: 409, dist_failed: 502, key_unavailable: 502};
@@ -210,7 +211,7 @@ function profileSessions({env = process.env, auth = store({env}), access = proje
    * receives the code on its loopback and brings it back to the callback below from its own window,
    * which holds the binding cookie. The answer is the page's address, as JSON.
    */
-  async function startLogin(res, user, handoff = null) {
+  async function startLogin(res, user, handoff = null, consent = false) {
     const request = handoff
       ? await auth.beginLoopbackProfile(handoff)
       : await auth.beginProfile(new URL('/extensions/biz/oauth/callback', addresses(env).page).href);
@@ -221,6 +222,7 @@ function profileSessions({env = process.env, auth = store({env}), access = proje
         destination.pathname !== AUTHORIZATION_PATH) {
       throw new Error('invalid_authorization_url');
     }
+    if (consent) destination.searchParams.set('prompt', 'consent');
     const location = `${bizOrigin}${AUTHORIZATION_PATH}?${destination.searchParams.toString()}`;
     const binding = random();
     pending.set(request.state, {request, user, binding, expiresAt: now() + LOGIN_TTL});
@@ -332,17 +334,39 @@ function profileSessions({env = process.env, auth = store({env}), access = proje
     if (!session) return respond(res, 403);
     setupOf();
     try {
-      if (op === 'status') {
+      if (op === 'publication-pending') {
         const report = await reportOf(access, session.accessToken).catch(() => null);
+        if (report?.admin !== true || report.reauthorizeRequired || !managedSetup.status().connected) {
+          return json(200, {pending: false});
+        }
+        const pending = await managedSetup.publicationPending().catch(() => false);
+        return json(200, {pending});
+      }
+      if (op === 'status') {
+        const [report, identity] = await Promise.all([
+          reportOf(access, session.accessToken).catch(() => null),
+          Promise.resolve().then(() => access.identity(session.accessToken)).catch(() => null),
+        ]);
         if (report && !report.reauthorizeRequired) managedSetup.noteReport?.(report);
-        return json(200, {...managedSetup.status(), bizVersion: report?.setup?.version ?? null, admin: report?.admin === true, offered: report?.setup ?? null, remoteFrozen: report?.frozen === true, noAccess: report?.frozen === true && !managedSetup.status().version});
+        const webName = req.headers['remote-name'];
+        const name = fromBiz(req) && req.headers['remote-user'] === identity?.subject && typeof webName === 'string'
+          ? webName.trim().slice(0, 200) : '';
+        const account = identity?.subject === session.subject
+          ? {name: identity.name || name, organization: identity.organization}
+          : undefined;
+        return json(200, {...managedSetup.status(), account, bizVersion: report?.setup?.version ?? null, admin: report?.admin === true, offered: report?.setup ?? null, remoteFrozen: report?.frozen === true, noAccess: report?.frozen === true && !managedSetup.status().version});
       }
       if (op === 'preview' || op === 'publish-preview') {
         // The worker keeps the grant under the setup lock, before the distribution commands read it. A grant it
         // already keeps for this session is renewed there: handing over the session's copy again would replace it.
         const {accessToken, refreshToken, clientId, accessExpiresAt: expiresAt, index: ref} = session;
         const grant = handedOver(session) ? undefined : {accessToken, refreshToken, clientId, expiresAt, ref};
-        return json(200, await (op === 'preview' ? managedSetup.preview({grant}) : managedSetup.publishPreview({grant})));
+        if (op === 'preview') return json(200, await managedSetup.preview({grant}));
+        let raw = '';
+        for await (const chunk of req) { raw += chunk; if (raw.length > 2048) return json(400, {error: 'invalid_input'}); }
+        let body;
+        try { body = JSON.parse(raw || '{}'); } catch { return json(400, {error: 'invalid_input'}); }
+        return json(200, await managedSetup.publishPreview({grant, saveSnapshot: body?.saveSnapshot === true}));
       }
       if (op === 'confirm') {
         let raw = '';
@@ -382,7 +406,7 @@ function profileSessions({env = process.env, auth = store({env}), access = proje
       await setupRoute(req, res, setupOp);
       return true;
     }
-    if (!['/profile/sign-in', '/profile/login', '/profile/handoff', '/profile/handoff/claim', '/profile/callback', '/profile/logout', '/profile/status', '/profile/mcp-token', '/profile/feedback', '/profile/access'].includes(url.pathname)) return false;
+    if (!['/profile/bot-model', '/profile/sign-in', '/profile/login', '/profile/handoff', '/profile/handoff/claim', '/profile/callback', '/profile/logout', '/profile/status', '/profile/mcp-token', '/profile/feedback', '/profile/access'].includes(url.pathname)) return false;
     if (!enabled) {
       respond(res, url.pathname === '/profile/access' ? 204 : 404);
       return true;
@@ -406,7 +430,7 @@ function profileSessions({env = process.env, auth = store({env}), access = proje
         signInPage(req, res, origin(env.FYSO_BIZ_URL || ''));
         break;
       case 'POST /profile/login':
-        await startLogin(res, user);
+        await startLogin(res, user, null, url.searchParams.get('consent') === '1');
         break;
       case 'POST /profile/handoff': {
         const redirect = loopbackRedirect(url.searchParams.get('redirect_uri'));
@@ -420,6 +444,14 @@ function profileSessions({env = process.env, auth = store({env}), access = proje
       case 'GET /profile/callback':
         await finishLogin(req, res, url, user);
         break;
+      case 'GET /profile/bot-model':
+      case 'POST /profile/bot-model': {
+        const session = await current(req);
+        if (!session) { respond(res, 403); break; }
+        const report = await reportOf(access, session.accessToken);
+        await botModel(req, res, url, {env, report});
+        break;
+      }
       case 'POST /profile/logout':
         revoke(req);
         respond(res, 204, {'Set-Cookie': cookie(sessionCookie, '', 0)});
