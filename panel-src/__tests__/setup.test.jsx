@@ -47,11 +47,18 @@ const postBodies = op => fakeFetch.mock.calls
 
 test('shows the connected setup', async () => {
   serveStatus(status({
+    account: {name: 'Ana Pérez', organization: 'acme'},
     notices: [{ at, kind: 'failed', text: 'Sync failed (dist_failed); the next run tries again' }],
   }));
   await mount();
   expect(screen.getByText('Conectado. Setup v2 aplicado.')).toBeTruthy();
-  expect(button(t('setup.publish'))).toBeTruthy();
+  expect(screen.getByText('Ana Pérez')).toBeTruthy();
+  expect(screen.getByText(t('setup.accountAdmin'))).toBeTruthy();
+  expect(button(t('setup.publish')).parentElement).toBe(button(t('setup.receive')).parentElement);
+  const reconnect = button(t('setup.reconnect'));
+  expect(reconnect.form.method).toBe('post');
+  expect(reconnect.form.target).toBe('_top');
+  expect(reconnect.form.getAttribute('action')).toBe('/api/ext/biz/profile/login?consent=1');
   assertNoCodes();
 });
 
@@ -157,6 +164,19 @@ test('offers sign-in when the Setup status request has no profile session', asyn
   assertNoCodes();
 });
 
+test('review saves the snapshot and offers one confirmation to publish', async () => {
+  serveStatus(status());
+  const prepared = preview();
+  post('publish-preview', prepared);
+  post('publish', {version: prepared.version});
+  await mount();
+  await click(t('setup.publish'));
+  expect(postBodies('publish-preview')).toEqual([{saveSnapshot: true}]);
+  expect(postBodies('publish')).toEqual([]);
+  await click(t('setup.pub.confirm'));
+  expect(postBodies('publish')).toEqual([{version: prepared.version, digest: prepared.digest}]);
+});
+
 test('shows a failed publish check and blocks confirmation', async () => {
   serveStatus(status());
   const diagnostic = 'machine-specific paths in: project/team.yaml';
@@ -191,7 +211,7 @@ test('refreshes a 409 stale preview and waits for another confirmation', async (
   expect(screen.getByRole('alert').textContent).toContain(t('setup.errors.preview_stale'));
   expect(screen.getByText('De v2 a v4')).toBeTruthy();
   expect(screen.queryByText('De v2 a v3')).toBeNull();
-  expect(postBodies('publish-preview')).toEqual([{}, {}]);
+  expect(postBodies('publish-preview')).toEqual([{saveSnapshot: true}, {}]);
   expect(postBodies('publish')).toEqual([{ version: first.version, digest: first.digest }]);
   assertNoCodes();
 
@@ -199,7 +219,7 @@ test('refreshes a 409 stale preview and waits for another confirmation', async (
   post('publish', { output: 'published v4 (1 files) to Biz', version: 'v4' });
   await click(t('setup.pub.confirm'));
   expect(postBodies('publish').at(-1)).toEqual({ version: second.version, digest: second.digest });
-  expect(screen.getByText('Setup v4 publicado.')).toBeTruthy();
+  expect(screen.getByText(t('setup.publishedVersion', {version:'v4'}))).toBeTruthy();
   assertNoCodes();
 });
 
@@ -287,16 +307,43 @@ test('regression: the shown version follows Biz after a publish', async () => {
   post('publish', { output: 'published v4 (1 files) to Biz', version: 'v4' });
   await click(t('setup.pub.confirm'));
   expect(postBodies('publish')).toEqual([{ version: next.version, digest: next.digest }]);
-  expect(screen.getByText('Setup v4 publicado.')).toBeTruthy();
-  expect(screen.getByText('Conectado. Setup v5 aplicado.')).toBeTruthy();
-  expect(screen.queryByText(/Conectado\. Setup v[124]\b/)).toBeNull();
+  expect(screen.getByText(t('setup.publishedVersion', {version:'v4'}))).toBeTruthy();
+  expect(screen.getByText(t('setup.connectedPublisher', {version:'v4'}))).toBeTruthy();
+  expect(screen.getByText(t('setup.receiveAvailable', {version:'v5'}))).toBeTruthy();
   assertNoCodes();
 });
 
-test('regression: the shown version follows Biz after a publish from outside the panel', async () => {
-  serveStatus(status({ bizVersion: 'v3', offered: offer('v3') }));
-  await mount();
-  expect(screen.getByText('Conectado. Setup v3 aplicado.')).toBeTruthy();
-  expect(screen.queryByText('Conectado. Setup v2 aplicado.')).toBeNull();
+test('a member reviews and applies an available version without disconnecting', async () => {
+  serveStatus(status({ admin: false, bizVersion: 'v3', offered: offer('v3') }));
+  const incoming = { setup: offer('v3'), replaced: [], removalCount: 0, digest: 'incoming-digest' };
+  post('preview', incoming);
+  await mount({ ...access, admin: false });
+  expect(screen.getByText(t('setup.connected', {version:'v2'}))).toBeTruthy();
+  expect(screen.getByText(t('setup.receiveAvailable', {version:'v3'}))).toBeTruthy();
+  expect(screen.queryByRole('button', {name:t('setup.publish')})).toBeNull();
+  await click(t('setup.receive'));
+  await click(t('setup.cancel'));
+  expect(postBodies('cancel')).toEqual([]);
+  await click(t('setup.receive'));
+  post('confirm', {version:'v3'});
+  serveStatus(status({ admin:false, version:'v3', shownVersion:'v3', bizVersion:'v3', offered:offer('v3') }));
+  await click(t('setup.receiveConfirm'));
+  expect(postBodies('confirm')).toEqual([{digest:'incoming-digest'}]);
+  expect(screen.getByText(t('setup.connected', {version:'v3'}))).toBeTruthy();
   assertNoCodes();
+});
+
+test('shows progress on the active button until the preview responds', async () => {
+  serveStatus(status());
+  let resolve;
+  const response = new Promise(done => { resolve = done; });
+  vi.stubGlobal('fetch', (url, options) =>
+    url === `${path}/publish-preview` ? response : fakeFetch(url, options));
+  await mount();
+  await click(t('setup.publish'));
+  expect(button(t('setup.progress.publish-preview')).getAttribute('aria-busy')).toBe('true');
+  expect(button(t('setup.receive')).disabled).toBe(true);
+  expect(button(t('setup.receive')).getAttribute('aria-busy')).toBe('false');
+  await act(async () => resolve(Response.json(preview())));
+  expect(button(t('setup.pub.confirm')).disabled).toBe(false);
 });

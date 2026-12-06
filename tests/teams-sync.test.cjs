@@ -191,6 +191,13 @@ test('both sides changed: status reports a conflict, proposing and pulling stop 
   assert.equal(mcp.teams.e1.version, 2);
 });
 
+test('download preview carries the published mascot appearance', () => {
+  const team = 'bots: [{name: Desk, appearance: {color: purple, mascotBody: drop}}]';
+  assert.deepEqual(sync.preview({team, skills: []}, require('../extensions/biz/team.cjs').yamlModule()).bots, [{
+    name: 'Desk', title: '', appearance: {color: 'purple', mascotBody: 'drop'},
+  }]);
+});
+
 test('pulling writes the package for review, waits for apply, then settles as synced', async () => {
   const {root} = project();
   const mcp = biz({e7: {version: 4, paquete: {formato: 'omb-team/1', departamento: 'Marketing', team: 'team m4', skills: []}}});

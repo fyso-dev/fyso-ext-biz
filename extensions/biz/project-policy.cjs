@@ -19,10 +19,12 @@ const profileRoutes = new Map([
   ['/api/ext/biz/profile/handoff/claim', ['POST']],
   ['/extensions/biz/oauth/callback', ['GET']],
   ['/api/ext/biz/profile/status', ['GET']],
+  ['/api/ext/biz/profile/bot-model', ['GET', 'POST']],
   ['/api/ext/biz/profile/logout', ['POST']],
   ['/api/ext/biz/profile/mcp-token', ['POST']],
   // Managed setup: the profile session is the credential; Biz decides what it may do.
   ['/api/ext/biz/profile/setup/status', ['GET']],
+  ['/api/ext/biz/profile/setup/publication-pending', ['GET']],
   ...['preview', 'publish-preview', 'confirm', 'cancel', 'publish', 'merge', 'disconnect'].map(op => [`/api/ext/biz/profile/setup/${op}`, ['POST']]),
 ]);
 const shell = /^\/(?:index\.html|assets\/[a-z0-9_./-]+|favicon\.[a-z0-9]+)?$/i;

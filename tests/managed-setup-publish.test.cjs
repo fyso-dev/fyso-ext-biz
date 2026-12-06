@@ -27,6 +27,29 @@ async function panel(h) {
   return (method, op, body) => request(method, `/profile/setup/${op}`, body);
 }
 
+test('snapshot and review captures native edits only on request and still requires confirmation', async t => {
+  const h = harness(t, {scenario: 'admin'});
+  h.project.markStarted();
+  const request = await panel(h);
+  assert.equal((await request('POST', 'publish-preview')).status, 200);
+  assert.equal(h.runner.count(CMD.snapshot), 0);
+  const preview = await request('POST', 'publish-preview', {saveSnapshot: true});
+  assert.equal(preview.status, 200);
+  assert.match(preview.body.digest, /^[a-f0-9]{64}$/);
+  assert.equal(h.runner.count(CMD.snapshot), 1);
+  assert.equal(h.runner.count(CMD.publish), 0);
+});
+
+test('a member cannot save a snapshot through publication review', async t => {
+  const h = harness(t, {scenario: 'member'});
+  h.project.markStarted();
+  const request = await panel(h);
+  const denied = await request('POST', 'publish-preview', {saveSnapshot: true});
+  assert.equal(denied.status, 403);
+  assert.equal(h.runner.count(CMD.snapshot), 0);
+  assert.equal(h.runner.count(CMD.publish), 0);
+});
+
 test('a stale publish preview gets HTTP 409 and leaves the distribution untouched', async t => {
   const h = harness(t, {scenario: 'admin'});
   const request = await panel(h);
@@ -160,6 +183,7 @@ test('publish preview retries dist:key once before registering its key', async t
 
 test('sync republishes once after the recipients etag changes', async t => {
   const h = harness(t, {scenario: 'admin'});
+  h.project.writeDistribution();
   h.connect({version: 'v2', etag: 'e1', recipientsEtag: h.biz.recipientsEtag});
   assert.deepEqual(await h.managed.sync(), {status: 'noop'});
   assert.equal(h.runner.count(), 0);
@@ -242,4 +266,18 @@ test('publish preview reports an outdated framework when stderr rejects the flag
     const rejected = await request('POST', 'publish-preview');
     assert.deepEqual([rejected.status, rejected.body], [409, {error: 'framework_update_required'}]);
   }
+});
+
+test('the publication indicator is hidden until the admin has connected setup', async t => {
+  const h = harness(t, {scenario: 'admin'});
+  let checks = 0;
+  h.managed.publicationPending = async () => { checks++; return true; };
+  const request = await panel(h);
+  assert.deepEqual((await request('GET', 'publication-pending')).body, {pending: false});
+  assert.equal(checks, 0);
+  h.connect({version: 'v2', etag: 'e1'});
+  assert.deepEqual((await request('GET', 'publication-pending')).body, {pending: true});
+  h.managed.publicationPending = async () => false;
+  assert.deepEqual((await request('GET', 'publication-pending')).body, {pending: false});
+  assert.equal(h.runner.count(CMD.publish), 0);
 });
