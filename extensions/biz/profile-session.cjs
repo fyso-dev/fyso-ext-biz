@@ -624,7 +624,13 @@ function profileSessions({env = process.env, auth = store({env}), access = proje
     return found && touch(await fresh(found));
   }
 
-  return {handle, current, forUser, remote, revoke};
+  /** The access report of a web user's latest live profile session (departments and roles), or null without one. */
+  async function report(user) {
+    const session = await forUser(user);
+    return session ? reportOf(access, session.accessToken) : null;
+  }
+
+  return {handle, current, forUser, remote, revoke, report};
 }
 
 module.exports = {profileSessions};

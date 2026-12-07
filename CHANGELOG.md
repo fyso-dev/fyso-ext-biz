@@ -4,6 +4,8 @@ Versions are the Git tags of this repository. Earlier releases are described in 
 
 ## Unreleased
 
+- Departamento tab (E1) replaces the Business tab: department selector with the person's role, KPIs, objectives with Biz's progress, levers, open requests, the department's local bots and, when Biz offers `listar_personas_departamento`, its people. Lever detail (E2) shows what `vision_objetivo` returns (trigger and recurrence, next round, pending change, learnings, last requests) and links to decide in Fyso Business; a recurring approved or reinforced lever can bring its next round forward in Work.
+- Viewer-scoped panel API (C3): with Biz-managed access, `context`, `objective`, `department` and `work` serve only the departments of the signed-in person, and creating work needs Leader or Member there. Refusals answer `department_not_allowed`. Without managed access, for administrators and for local callers nothing changes. See [Viewer-scoped panel API](docs/integration.md#viewer-scoped-panel-api).
 - Teams publication checks exported souls, briefs and skills with the project's pinned Gitleaks and blocks machine-specific paths before upload.
 - Department sync withdraws delivered bots when an active person loses access to the department. It preserves local departments on name conflicts, reports each failed team, and retries failed delivery on the next sync.
 - The local teams sweep covers secret refusal, a local name conflict, withdrawal through the scheduled workflow, and delivery of an accepted proposal when the Biz lead seed is available.
