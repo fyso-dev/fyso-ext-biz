@@ -281,3 +281,20 @@ test('the publication indicator is hidden until the admin has connected setup', 
   assert.deepEqual((await request('GET', 'publication-pending')).body, {pending: false});
   assert.equal(h.runner.count(CMD.publish), 0);
 });
+
+test('pending changes are detected when the framework infers Biz without a distribution file', async () => {
+  const {setup} = require('../extensions/biz/managed-setup.cjs');
+  const root = require('node:os').tmpdir();
+  let result = DRY_RUN();
+  const managed = setup({root, access: {}, store: {}, runAsync: async (command, args, options) => {
+    assert.equal(command, 'mise');
+    assert.deepEqual(args, ['run', '-q', 'dist:publish', '--dry-run', '--json']);
+    assert.equal(options.cwd, root);
+    return {stdout: JSON.stringify(result)};
+  }});
+  assert.equal(await managed.publicationPending(), true);
+  result = {transport: 'biz', changed: false, uncommitted_changes: true};
+  assert.equal(await managed.publicationPending(), true);
+  result = {transport: 'git', changed: true, uncommitted_changes: true};
+  assert.equal(await managed.publicationPending(), false);
+});
