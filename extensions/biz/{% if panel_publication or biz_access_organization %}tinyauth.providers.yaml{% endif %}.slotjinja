@@ -22,7 +22,7 @@ fyso-biz:
   name: Fyso Business
   clientId: "${FYSO_AUTH_BIZ_LOGIN_CLIENT_ID}"
   clientSecret: "${FYSO_AUTH_BIZ_LOGIN_SECRET}"
-  authUrl: {{ (biz_url ~ '/oauth/authorize') | to_json }}
+  authUrl: {{ (biz_url ~ '/oauth/authorize?organization=' ~ (biz_access_organization | urlencode)) | to_json }}
   tokenUrl: {{ (biz_url ~ '/oauth/token') | to_json }}
   userinfoUrl: {{ (biz_url ~ '/oauth/userinfo') | to_json }}
   scopes: [framework_access]

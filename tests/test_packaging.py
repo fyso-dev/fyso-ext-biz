@@ -107,7 +107,7 @@ class Packaging(unittest.TestCase):
             self.assertIn('scopes: [framework_access]', provider)
             self.assertIn('clientId: "${FYSO_AUTH_BIZ_LOGIN_CLIENT_ID}"', provider)
             self.assertIn('clientSecret: "${FYSO_AUTH_BIZ_LOGIN_SECRET}"', provider)
-            self.assertIn('authUrl: "https://fyso.biz/oauth/authorize"', provider)
+            self.assertIn('authUrl: "https://fyso.biz/oauth/authorize?organization=fixture"', provider)
             # The project is optional; a project without an organization is still refused.
         with tempfile.TemporaryDirectory(prefix='biz-lone-') as temporary:
             lone = Path(temporary)
