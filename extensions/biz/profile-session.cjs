@@ -624,7 +624,19 @@ function profileSessions({env = process.env, auth = store({env}), access = proje
     return found && touch(await fresh(found));
   }
 
-  return {handle, current, forUser, remote, revoke};
+  /**
+   * The access report of the person making a request, for the panel API: `undefined` when Biz-managed access
+   * is off, `null` when nobody is signed in or the report cannot be read, the report otherwise.
+   */
+  async function viewer(req) {
+    if (!enabled) return undefined;
+    try {
+      const session = await current(req);
+      return session ? await reportOf(access, session.accessToken) : null;
+    } catch { return null; }
+  }
+
+  return {handle, current, forUser, remote, revoke, viewer};
 }
 
 module.exports = {profileSessions};

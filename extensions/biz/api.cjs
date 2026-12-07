@@ -1,7 +1,7 @@
 // Same-origin panel API (framework D79): the gateway forwards /api/ext/biz/<path> to this
 // handler on a private socket, behind the project's web login. Reads only, plus logout;
 // downloading a team stays a Dagu workflow because it commits to the repository.
-const biz = require('./biz.cjs'), auth = require('./auth.cjs');
+const biz = require('./biz.cjs'), auth = require('./auth.cjs'), shared = require('./context-share.cjs');
 
 const SESSION_TTL = 10 * 60 * 1000;
 // Errors after which a fresh MCP session (and a refreshed token) may succeed.
@@ -46,7 +46,7 @@ async function botInfo(bot, port) {
   return found ? {thread:found.activeTaskId, name:found.name} : null;
 }
 
-function api({env = process.env, transport = fetch, now = Date.now} = {}) {
+function api({env = process.env, transport = fetch, now = Date.now, viewer = async () => undefined, scan = shared.scanText} = {}) {
   // One MCP session and tool catalog reused across reads: initialize + tools/list cost
   // two round trips that each panel read paid before.
   let cached;
@@ -93,7 +93,35 @@ function api({env = process.env, transport = fetch, now = Date.now} = {}) {
       const available = result.solicitudes.filter(r => r.agenteDestino === result.agente).slice(0,100).map(r => ({id:r.id, title:r.titulo}));
       return {...require('./dispatch.cjs').status(env), available, identity:result.agente};
     }),
+    // Shared context: the notes of a department and of the organization, with who wrote them (Biz: buscar_contexto, ver_nota).
+    'GET /notes': query => withMcp(async mcp => shared.listNotes(mcp, {department:query.get('department') || '', query:query.get('q') || '', type:query.get('type') || ''}, await mcp.tools()))
+      .catch(error => { if (error.message === 'invalid_input') return {error:'invalid_input'}; throw error; }),
+    // The project wiki (project/wiki/), the pages a person may share from.
+    'GET /wiki': () => ({pages:shared.listPages(env)}),
+    'GET /wiki/page': query => { const page = shared.readPage(query.get('path'), env); return page ? shared.proposal(page) : {error:'page_not_found'}; },
     'POST /logout': () => { auth.store({env}).logout(); reset(); return biz.statusOf(env); },
+  };
+  // One wiki fact becomes a Biz note, written with this project's own Biz session as the viewer's action.
+  // Never retried: after an ambiguous answer the note may exist.
+  const shareNote = async (req, send) => {
+    let writing = false;
+    try {
+      let body = ''; for await (const chunk of req) { body += chunk; if (body.length > 20000) throw Error('invalid_input'); }
+      const data = shared.parseShare(JSON.parse(body));
+      if (!shared.mayWrite(await viewer(req), data.department)) return send(403, {error:'department_not_allowed'});
+      if (!shared.readPage(data.path, env)) return send(200, {error:'page_not_found'});
+      scan([data.title, data.text, data.why], env.FYSO_ROOT || process.cwd());
+      const mcp = await open();
+      if (!(await mcp.tools()).some(tool => tool.name === 'crear_nota')) throw Error('context_not_supported');
+      writing = true;
+      const result = await mcp.call('crear_nota', {tipo:data.type, titulo:data.title, cuerpo:data.text, ...(data.why && {porque:data.why}), alcance:'departamento', departamento_id:data.department});
+      if (!result || typeof result.id !== 'string') throw Error('uncertain');
+      send(200, {id:result.id, type:result.tipo || data.type});
+    } catch (error) {
+      if (writing && error.message === 'tool_denied' && shared.SHARE_REFUSALS.includes(error.bizCode)) send(200, {error:'refused', code:error.bizCode});
+      else if (writing) send(200, {error:'uncertain'});
+      else send(200, {error:['invalid_input','secret_detected','secret_scan_failed','context_not_supported'].includes(error.message) ? error.message : 'operation_failed'});
+    }
   };
   return async (req, res) => {
     const url = new URL(req.url, 'http://local');
@@ -129,6 +157,7 @@ function api({env = process.env, transport = fetch, now = Date.now} = {}) {
       }
       return;
     }
+    if (req.method === 'POST' && url.pathname === '/context/share') return shareNote(req, send);
     if (!route) { send(404, {error:'not_found'}); return; }
     try { send(200, await route(url.searchParams)); }
     catch (error) {

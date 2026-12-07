@@ -35,3 +35,9 @@ export type BizAccessDepartment = {id:string; name:string; role:{id:string|null;
 export type BizAccessPolicy = {preset:"cuidado"|"equilibrado"|"libre"|"personalizado"; extensions:number; mcp_servers:number; bots:number; read:number; write:number; shell:number; publish:number; ai:number};
 /** `reauthorizeRequired`: Biz cannot recover this old grant's identity, so the person must reconnect Fyso Biz. */
 export type BizAccess = {admin:boolean; departments:BizAccessDepartment[]; policy:BizAccessPolicy|null; reauthorizeRequired?:boolean};
+
+/** A note of the shared context as the extension reads it from Biz (`buscar_contexto` + `ver_nota`). `department: null` is organization-wide. */
+export type BizNote = {id:string; type:"decision"|"contexto"|"aprendizaje"|string; title:string; text:string; why?:string; department:string|null; createdAt:string; author?:string; byAgent:boolean; request?:string};
+export type BizNotes = {department:string|null; notes:BizNote[]; documents:{id:string; title:string; file:string; department:string|null; excerpt:string}[]; documentsUnavailable:boolean; more:boolean; error?:string};
+/** The page of the project wiki a note may be shared from, with the proposal the extension derives from it. */
+export type BizWikiProposal = {path:string; title:string; text:string; error?:string};

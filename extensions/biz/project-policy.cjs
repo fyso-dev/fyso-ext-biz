@@ -64,6 +64,11 @@ const exact = new Map([
   ['GET /api/ext/biz/objective', 'action:biz:read-objective'],
   ['GET /api/ext/biz/work', 'action:biz:read-work'],
   ['POST /api/ext/biz/work', 'action:biz:create-work'],
+  ['GET /api/ext/biz/notes', 'action:biz:read-context'],
+  // Sharing from the wiki: the pages and the note. The department check (Member or Lead there) is the API's own.
+  ['GET /api/ext/biz/wiki', 'action:biz:share-context'],
+  ['GET /api/ext/biz/wiki/page', 'action:biz:share-context'],
+  ['POST /api/ext/biz/context/share', 'action:biz:share-context'],
   ['POST /api/ext/biz/logout', 'action:biz:disconnect-agent'],
   ['POST /api/composio/setup', 'action:connectors:configure'],
   ['GET /api/omb/connectors/catalog', 'action:connectors:read'],

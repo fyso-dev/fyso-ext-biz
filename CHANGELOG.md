@@ -4,6 +4,7 @@ Versions are the Git tags of this repository. Earlier releases are described in 
 
 ## Unreleased
 
+- Bots search the shared context before a request and note decisions and learnings after it; the bot proxy now allows `reemplazar_nota` and keeps `archivar_nota` person-only. The Biz page has a Context tab (notes of the department and the organization, search by meaning, type filter) and a dialog to share a project wiki page as a note, checked with Gitleaks and limited to departments where the viewer is Member or Lead.
 - Teams publication checks exported souls, briefs and skills with the project's pinned Gitleaks and blocks machine-specific paths before upload.
 - Department sync withdraws delivered bots when an active person loses access to the department. It preserves local departments on name conflicts, reports each failed team, and retries failed delivery on the next sync.
 - The local teams sweep covers secret refusal, a local name conflict, withdrawal through the scheduled workflow, and delivery of an accepted proposal when the Biz lead seed is available.

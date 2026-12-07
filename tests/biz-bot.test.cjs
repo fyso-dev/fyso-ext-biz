@@ -233,3 +233,17 @@ test('retries are bounded, back off through an injected pause, and skip what a r
   server.port.architect = async p => { if (!hits++) throw Object.assign(new Error('Dagu GET /x failed (503): busy'), {}); return real(p); };
   assert.equal((await provisionWithRetry(server.port, {pause})).created, true);
 });
+
+test('the bot and the skill say to search the shared context before a request and note decisions and learnings after it', async () => {
+  const f = fixture();
+  await provision(f.port);
+  const soul = JSON.parse(Buffer.from(f.calls.find(c => c.OP === 'plan').BOT_B64, 'base64')).soul;
+  const skill = require('node:fs').readFileSync(require('node:path').join(__dirname, '../extensions/biz/skills/fyso-biz/SKILL.md'), 'utf8');
+  for (const text of [soul, skill]) {
+    for (const tool of ['buscar_contexto', 'crear_nota', 'reemplazar_nota']) assert.match(text, new RegExp(tool));
+    assert.match(text, /solicitud_id/);
+    assert.match(text, /secrets?|credential/i);
+  }
+  assert.match(skill, /archive/i);
+  assert.doesNotMatch(soul, /archivar_nota/);
+});

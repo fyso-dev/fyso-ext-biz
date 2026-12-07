@@ -8,11 +8,12 @@ import { forget, read, remember, remembered } from "../api/read";
 import { Teams } from "./Teams";
 import { Business } from "./Business";
 import { Work } from "./Work";
+import { Context } from "./Context";
 import { Access, useBizAccess, useManagedAccess } from "./Access";
 import { Setup } from "./Setup";
 import { Empty, Loading, Notice } from "../components/ui";
 
-type Tab = "teams" | "business" | "work" | "access" | "setup";
+type Tab = "teams" | "business" | "work" | "context" | "access" | "setup";
 
 export function Biz() {
   const {t} = useTranslation();
@@ -129,6 +130,7 @@ export function Biz() {
           <button type="button" role="tab" aria-selected={activeTab === "teams"} onClick={()=>choose("teams")}>{t("biz.tabTeams")}</button>
           <button type="button" role="tab" aria-selected={activeTab === "business"} onClick={()=>choose("business")}>{t("biz.tabBusiness")}</button>
           <button type="button" role="tab" aria-selected={activeTab === "work"} onClick={()=>choose("work")}>{t("biz.tabWork")}</button>
+          <button type="button" role="tab" aria-selected={activeTab === "context"} onClick={()=>choose("context")}>{t("biz.tabContext")}</button>
           {showAccess && <button type="button" role="tab" aria-selected={activeTab === "access"} onClick={()=>choose("access")}>{t("biz.tabAccess")}</button>}
         </>}
         {showSetup && <button type="button" role="tab" aria-selected={activeTab === "setup"} onClick={()=>choose("setup")}>{t("biz.tabSetup")}</button>}
@@ -137,7 +139,7 @@ export function Biz() {
         {activeTab === "setup" && showSetup ? <Setup access={managed?.connected ? access : null} /> : connection?.connected && <>
           {activeTab === "access" && showAccess && access ? <Access access={access} /> : activeTab === "teams"
             ? <Teams admin={access?.admin} bizUrl={connection.url} teams={overview?.teams} error={overview?.error} loading={loading} reload={load} />
-            : activeTab === "business" ? <Business onContext={setContext} /> : <Work />}
+            : activeTab === "business" ? <Business onContext={setContext} /> : activeTab === "context" ? <Context access={access} /> : <Work />}
           {activeTab === "teams" && connection.method === "oauth" && <Mail />}
         </>}
       </div>

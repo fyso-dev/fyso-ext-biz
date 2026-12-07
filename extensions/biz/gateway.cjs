@@ -96,8 +96,8 @@ if (require.main === module) {
   // passes an authenticated loopback address instead (FYSO_EXT_LISTEN).
   const socket = process.env.FYSO_EXT_SOCKET, loopback = process.env.FYSO_EXT_LISTEN;
   if (socket || loopback) {
-    const api = require('./api.cjs').api();
     const profiles = require('./profile-session.cjs').profileSessions();
+    const api = require('./api.cjs').api({viewer: req => profiles.viewer(req)});
     const policy = require('./project-policy.cjs').projectPolicy({profiles});
     const mcp = require('./mcp-policy.cjs').mcpPolicy({profiles});
     const handler = async (req, res) => {
