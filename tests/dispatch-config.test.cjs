@@ -28,7 +28,7 @@ test('validates a native bot and commits only the dispatch file; preserves dirty
   });
   const targetEnv = {...env, FYSO_BIZ_TARGET: 'bot-1'};
   assert.deepEqual(await configure(targetEnv), {ok: true});
-  assert.deepEqual(JSON.parse(project.readFile(config)), {enabled: true, kind: 'bot', target: 'bot-1'});
+  assert.deepEqual(JSON.parse(project.readFile(config)), {enabled: true, default: 'bot-1'});
   assert.equal(git('show', '--format=', '--name-only', 'HEAD').trim(), config);
   assert.equal(project.readFile('other'), 'two');
   assert.equal(transport.mock.callCount(), 1);
@@ -75,4 +75,38 @@ test('rejects an empty directory at the dispatch configuration path', async t =>
   fs.mkdirSync(project.path(config));
   await assert.rejects(configure(env), {message: 'invalid_config_file'});
   assert.equal(git('status', '--porcelain', '--', config).trim(), '');
+});
+
+test('maps departments to bots, validates every distinct bot once and drops empty ones', async t => {
+  const {project, git, env} = fixture(t);
+  const transport = t.mock.method(globalThis, 'fetch', async () => Response.json({bots: [{id: 'a'}, {id: 'b'}]}));
+  assert.deepEqual(await configure({...env, FYSO_BIZ_TARGET: 'a', FYSO_BIZ_DEPARTMENTS: 'd1:b,d2:a,d3:'}), {ok: true});
+  assert.deepEqual(JSON.parse(project.readFile(config)), {enabled: true, default: 'a', departments: {d1: 'b', d2: 'a'}});
+  assert.equal(transport.mock.callCount(), 1);
+  assert.equal(git('show', '--format=', '--name-only', 'HEAD').trim(), config);
+  // Departments without a default are enough; nothing selected disables.
+  await configure({...env, FYSO_BIZ_TARGET: '', FYSO_BIZ_DEPARTMENTS: 'd1:b'});
+  assert.deepEqual(JSON.parse(project.readFile(config)), {enabled: true, departments: {d1: 'b'}});
+  await configure({...env, FYSO_BIZ_TARGET: '', FYSO_BIZ_DEPARTMENTS: 'd1:'});
+  assert.deepEqual(JSON.parse(project.readFile(config)), {enabled: false});
+});
+
+test('rejects a department map with an unknown bot or a malformed pair', async t => {
+  const {project, env} = fixture(t);
+  t.mock.method(globalThis, 'fetch', async () => Response.json({bots: [{id: 'a'}]}));
+  await assert.rejects(configure({...env, FYSO_BIZ_DEPARTMENTS: 'd1:missing'}), {message: 'invalid_bot'});
+  for (const bad of ['d1', 'd1:a:b', 'bad/id:a', 'd1:bad bot', '{"d1":"a"}']) {
+    await assert.rejects(configure({...env, FYSO_BIZ_DEPARTMENTS: bad}), {message: 'invalid_input'}, bad);
+  }
+  assert.equal(project.readFile(config), null);
+});
+
+test('a room set before departments existed stays the default while it is left selected', async t => {
+  const {project, git, env} = fixture(t);
+  project.writeFile(config, JSON.stringify({enabled: true, kind: 'room', target: 'room-1'}));
+  git('add', config);
+  git('commit', '-qm', 'legacy');
+  t.mock.method(globalThis, 'fetch', async () => Response.json({bots: [{id: 'b'}]}));
+  await configure({...env, FYSO_BIZ_TARGET: 'room-1', FYSO_BIZ_DEPARTMENTS: 'd1:b'});
+  assert.deepEqual(JSON.parse(project.readFile(config)), {enabled: true, default: {kind: 'room', target: 'room-1'}, departments: {d1: 'b'}});
 });

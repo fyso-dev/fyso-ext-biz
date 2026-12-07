@@ -46,3 +46,17 @@ export type BizAccessDepartment = {id:string; name:string; role:{id:string|null;
 export type BizAccessPolicy = {preset:"cuidado"|"equilibrado"|"libre"|"personalizado"; extensions:number; mcp_servers:number; bots:number; read:number; write:number; shell:number; publish:number; ai:number};
 /** `reauthorizeRequired`: Biz cannot recover this old grant's identity, so the person must reconnect Fyso Biz. */
 export type BizAccess = {admin:boolean; departments:BizAccessDepartment[]; policy:BizAccessPolicy|null; reauthorizeRequired?:boolean};
+
+/** Where a request's work goes: a project bot, or (a file from before departments existed) a room. */
+export type DispatchTarget = {kind:"bot"|"room"; target:string};
+export type DispatchEntry = {id:string; state:"sent"|"uncertain"; at:string; department?:string; target:DispatchTarget};
+/** `GET /work`: the department → bot map, what was delivered and what could not be, and this environment's Biz identity. */
+export type WorkStatus = {error?:string; identity?:string; enabled:boolean; default?:DispatchTarget|null; departments?:Record<string,DispatchTarget>;
+  skipped?:{id:string; department:string; reason:string}[]; entries?:DispatchEntry[]};
+export type RequestState = "pending"|"in_progress"|"question"|"done"|"failed";
+/** One request of a department in `GET /requests`. */
+export type BizRequest = {id:string; title:string; state:RequestState; department:string; krId:string; leverId:string; agent:string; requestedBy:string; createdAt:string; updatedAt:string};
+export type BizRequests = {requests:BizRequest[]; truncated:boolean; error?:string};
+/** `GET /request`: progress oldest first, evidence and the page in Biz where a person answers. */
+export type BizRequestDetail = {id:string; department:string; state:RequestState; waiting:boolean; agent:string; objective:string; requestedBy:string; createdAt:string;
+  steps:{at:string; status:string; text:string}[]; plan:{title:string; status:string}[]; evidence:{name:string; url?:string}[]; link:string; error?:string};

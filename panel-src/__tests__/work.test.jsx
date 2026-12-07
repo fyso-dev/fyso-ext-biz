@@ -1,0 +1,205 @@
+import { act, cleanup, fireEvent, render, screen, within } from '@testing-library/react';
+import { beforeEach, expect, test, vi } from 'vitest';
+import { fakeFetch, route } from './fake-fetch.mjs';
+import { translate as t } from './panel-sdk';
+
+const flush = () => act(async () => {});
+const sales = { id: 'd1', name: 'Ventas' }, product = { id: 'd2', name: 'Producto' };
+const context = (department = '', objectives = []) => ({
+  collectedAt: '2026-12-01T12:00:00.000Z', toolCount: 3, organization: 'Acme', departments: [sales, product], department,
+  capabilities: {}, warnings: [], truncated: false, kpis: [], requests: [], objectives,
+});
+const objective = { id: 'o1', name: 'Crecer', status: 'activo', progress: 0.5, keyResults: [{ id: 'kr1', name: 'Leads', status: 'activo', kpiId: '', initial: 0, value: 5, target: 10, progress: 0.5 }] };
+const plan = { objectiveId: 'o1', name: 'Crecer', paused: false, pending: false, checkin: null, decisions: [], truncated: false, levers: [
+  { id: 'p1', name: 'Seguimiento', status: 'aprobada', trigger: 'recurring', krId: 'kr1', description: '', hypothesis: '', assignment: '', requests: [] },
+  { id: 'p2', name: 'Una vez', status: 'aprobada', trigger: 'single', krId: 'kr1', description: '', hypothesis: '', assignment: '', requests: [] },
+] };
+const status = (extra = {}) => ({ enabled: true, identity: 'Fyso project', default: { kind: 'bot', target: 'agent' }, departments: {}, skipped: [], entries: [], ...extra });
+const request = (id, department, state, extra = {}) => ({ id, title: `Solicitud ${id}`, state, department, krId: '', leverId: '', agent: 'Agente Ventas', requestedBy: '', createdAt: '2026-12-01T10:00:00Z', updatedAt: '2026-12-02T10:00:00Z', ...extra });
+const listUrl = department => `/api/ext/biz/requests?department=${department}`;
+
+function setup({ departments, work = status(), list = { requests: [], truncated: false } } = {}) {
+  route('GET', '/api/ext/biz/work', work);
+  route('GET', '/api/ext/biz/context?department=', departments ? { ...context(), departments } : context());
+  route('GET', listUrl('d1'), list);
+  route('GET', listUrl('d2'), { requests: [request('c', 'd2', 'pending', { agent: '', requestedBy: 'diego@example.invalid' })], truncated: false });
+  route('GET', listUrl(''), { requests: [...list.requests, request('c', 'd2', 'pending', { agent: '', requestedBy: 'diego@example.invalid' })], truncated: false });
+  return import('../screens/Work').then(({ Work }) => render(<Work />));
+}
+beforeEach(() => vi.resetModules());
+
+test('routing lists one bot per department plus the default and saves department:bot pairs, keeping departments it does not show', async () => {
+  await setup({ work: status({ departments: { d1: { kind: 'bot', target: 'agent' }, hidden: { kind: 'bot', target: 'other' } } }) });
+  await flush();
+  const routing = screen.getByRole('region', { name: t('biz.workRoutingTitle') });
+  expect(within(routing).getByText(t('biz.workRoutingIntro', { identity: 'Fyso project' }))).toBeTruthy();
+  expect(within(routing).getByRole('combobox', { name: 'Ventas' }).value).toBe('agent');
+  expect(within(routing).getByRole('combobox', { name: 'Producto' }).value).toBe('');
+  expect(within(routing).getByRole('combobox', { name: t('biz.workOtherDepartments') }).value).toBe('agent');
+  fireEvent.change(within(routing).getByRole('combobox', { name: 'Producto' }), { target: { value: 'agent' } });
+  fireEvent.change(within(routing).getByRole('combobox', { name: t('biz.workOtherDepartments') }), { target: { value: '' } });
+  route('POST', '/test/dagu/ext-biz-dispatch-config', { outputs: { result: JSON.stringify({ ok: true }) } });
+  fireEvent.click(within(routing).getByRole('button', { name: t('biz.workSaveRouting') }));
+  await flush();
+  const call = fakeFetch.mock.calls.find(([url]) => url === '/test/dagu/ext-biz-dispatch-config');
+  expect(JSON.parse(call[1].body).FYSO_BIZ_TARGET).toBe('');
+  expect(JSON.parse(call[1].body).FYSO_BIZ_DEPARTMENTS.split(',').sort()).toEqual(['d1:agent', 'd2:agent', 'hidden:other']);
+  expect(screen.getByText(t('biz.workRoutingSaved'))).toBeTruthy();
+});
+
+test('a failed save of the routing says so and keeps the form', async () => {
+  await setup();
+  await flush();
+  route('POST', '/test/dagu/ext-biz-dispatch-config', { outputs: { result: JSON.stringify({ error: 'x' }) } });
+  fireEvent.click(screen.getByRole('button', { name: t('biz.workSaveRouting') }));
+  await flush();
+  expect(screen.getAllByRole('alert').some(node => node.textContent.includes(t('biz.workConfigError')))).toBe(true);
+});
+
+test('requests show state, who has them and what they wait for, and a row opens to its progress and evidence', async () => {
+  const waiting = request('b', 'd1', 'question', { title: 'Lista de invitados' });
+  await setup({ list: { requests: [request('a', 'd1', 'in_progress', { leverId: 'p1', title: 'Armar la secuencia' }), waiting, request('e', 'd1', 'done'), request('f', 'd1', 'failed')], truncated: false },
+    work: status({ entries: [{ id: 'a', state: 'sent', at: '2026-12-02T10:00:00Z', target: { kind: 'bot', target: 'agent' } }, { id: 'b', state: 'uncertain', at: '2026-12-02T10:00:00Z', target: { kind: 'bot', target: 'agent' } }] }) });
+  await flush();
+  const requests = screen.getByRole('region', { name: t('biz.reqTitle') });
+  expect(within(requests).getByRole('button', { name: 'Ventas' }).getAttribute('aria-pressed')).toBe('true');
+  for (const state of ['in_progress', 'question', 'done', 'failed']) expect(within(requests).getAllByText(t(`biz.reqState.${state}`)).length).toBeGreaterThan(0);
+  expect(within(requests).getByText(/Agente Ventas · palanca · enviada a agent/)).toBeTruthy();
+  expect(within(requests).getByText(new RegExp(t('biz.reqWaitingYou')))).toBeTruthy();
+  expect(screen.getAllByRole('status').some(node => node.textContent.includes(t('biz.workUncertainNotice', { count: 1 })))).toBe(true);
+  route('GET', '/api/ext/biz/request?id=b', { id: 'b', department: 'd1', state: 'question', waiting: true, agent: 'Agente Ventas', objective: 'Crecer', requestedBy: '', createdAt: '', plan: [{ title: 'Paso uno', status: 'completed' }],
+    steps: [{ at: '2026-12-01T10:00:00Z', status: 'in_progress', text: 'Tomada por Agente Ventas' }, { at: '2026-12-01T11:00:00Z', status: 'awaiting_feedback', text: '¿Incluyo a quienes pidieron demo?' }],
+    evidence: [{ name: 'lista.csv' }, { name: 'informe.pdf', url: 'https://biz.example.invalid/e/informe.pdf' }], link: 'https://biz.example.invalid/trabajo?solicitud=b' });
+  fireEvent.click(within(requests).getByRole('button', { name: /Lista de invitados/ }));
+  await flush();
+  expect(screen.getByText('¿Incluyo a quienes pidieron demo?')).toBeTruthy();
+  expect(screen.getByText('Tomada por Agente Ventas')).toBeTruthy();
+  expect(screen.getByText('lista.csv')).toBeTruthy();
+  expect(screen.getByText('Paso uno', { exact: false })).toBeTruthy();
+  expect(screen.getByRole('link', { name: 'informe.pdf' }).getAttribute('href')).toBe('https://biz.example.invalid/e/informe.pdf');
+  expect(screen.getByRole('link', { name: `${t('biz.reqAnswer')} ↗` }).getAttribute('href')).toBe('https://biz.example.invalid/trabajo?solicitud=b');
+});
+
+test('a request that does not wait for a person has no link to answer, and a failed detail is reported', async () => {
+  await setup({ list: { requests: [request('a', 'd1', 'in_progress'), request('z', 'd1', 'pending', { title: 'Sin detalle' })], truncated: false } });
+  await flush();
+  route('GET', '/api/ext/biz/request?id=a', { id: 'a', department: 'd1', state: 'in_progress', waiting: false, agent: '', objective: '', requestedBy: '', createdAt: '', plan: [], steps: [], evidence: [], link: 'https://biz.example.invalid/trabajo?solicitud=a' });
+  fireEvent.click(screen.getByRole('button', { name: /Solicitud a/ }));
+  await flush();
+  expect(screen.getByText(t('biz.reqNoEvidence'))).toBeTruthy();
+  expect(screen.getByText(t('biz.reqNoProgress'))).toBeTruthy();
+  expect(screen.queryByRole('link', { name: `${t('biz.reqAnswer')} ↗` })).toBeNull();
+  route('GET', '/api/ext/biz/request?id=z', { error: 'tool_denied' });
+  fireEvent.click(screen.getByRole('button', { name: /Sin detalle/ }));
+  await flush();
+  expect(screen.getAllByRole('alert').some(node => node.textContent.includes(t('biz.reqDetailError')))).toBe(true);
+});
+
+test('the department filter reads that department, and Todas reads every one in scope; a request created by another department shows its author', async () => {
+  await setup();
+  await flush();
+  const requests = screen.getByRole('region', { name: t('biz.reqTitle') });
+  expect(within(requests).getByText(t('biz.reqEmpty'))).toBeTruthy();
+  fireEvent.click(within(requests).getByRole('button', { name: 'Producto' }));
+  await flush();
+  expect(within(requests).getByText(/sin agente asignado · creada por diego@example.invalid/)).toBeTruthy();
+  fireEvent.click(within(requests).getByRole('button', { name: t('biz.reqAll') }));
+  await flush();
+  expect(fakeFetch.mock.calls.some(([url]) => url === listUrl(''))).toBe(true);
+});
+
+test('a read-only department is listed but cannot receive a new request', async () => {
+  await setup({ departments: [{ ...sales, write: true, role: 'lider' }, { ...product, write: false, role: 'lectura' }] });
+  await flush();
+  const form = screen.getByRole('region', { name: t('biz.workNew') });
+  const options = within(within(form).getByLabelText(t('biz.department'))).getAllByRole('option').map(o => o.textContent);
+  expect(options).toEqual([t('biz.selectDepartment'), 'Ventas', 'Producto']);
+  route('GET', '/api/ext/biz/context?department=d2', { ...context('d2'), departments: [{ ...sales, write: true }, { ...product, write: false }] });
+  fireEvent.change(within(form).getByLabelText(t('biz.department')), { target: { value: 'd2' } });
+  await flush();
+  expect(within(form).getByText(t('biz.readOnlyNotice', { department: 'Producto' }))).toBeTruthy();
+  expect(within(form).getByRole('button', { name: t('biz.workCreate') }).disabled).toBe(true);
+});
+
+test('a lever preselected from the lever detail comes with its objective and is sent with it', async () => {
+  route('GET', '/api/ext/biz/work', status());
+  route('GET', '/api/ext/biz/context?department=d1', context('d1', [objective]));
+  route('GET', listUrl('d1'), { requests: [], truncated: false });
+  route('GET', listUrl(''), { requests: [], truncated: false });
+  route('GET', '/api/ext/biz/objective?id=o1&department=d1', plan);
+  const { Work } = await import('../screens/Work');
+  render(<Work anchor={{ department: 'd1', objective: 'o1', lever: 'p1' }} />);
+  await flush(); await flush();
+  const form = screen.getByRole('region', { name: t('biz.workNew') });
+  expect(within(form).getByLabelText(t('biz.workAnchor')).value).toBe('lever:p1');
+  fireEvent.change(within(form).getByLabelText(t('biz.workTitle')), { target: { value: 'Ronda' } });
+  fireEvent.change(within(form).getByLabelText(t('biz.workInstructions')), { target: { value: 'Ya' } });
+  route('POST', '/api/ext/biz/work', { id: 'n2' });
+  fireEvent.click(within(form).getByRole('button', { name: t('biz.workCreate') }));
+  await flush();
+  const post = fakeFetch.mock.calls.find(([url, init]) => url === '/api/ext/biz/work' && init?.method === 'POST');
+  expect(JSON.parse(post[1].body)).toMatchObject({ department: 'd1', objective: 'o1', lever: 'p1' });
+});
+
+test('a new request for this environment keeps its agent; one for the department sends no destination and anchors to a key result or a recurring lever', async () => {
+  await setup();
+  await flush();
+  route('GET', '/api/ext/biz/context?department=d1', context('d1', [objective]));
+  route('GET', '/api/ext/biz/objective?id=o1&department=d1', plan);
+  const form = screen.getByRole('region', { name: t('biz.workNew') });
+  fireEvent.change(within(form).getByLabelText(t('biz.department')), { target: { value: 'd1' } });
+  await flush();
+  fireEvent.change(within(form).getByLabelText(t('biz.workObjective')), { target: { value: 'o1' } });
+  await flush();
+  const anchor = within(form).getByLabelText(t('biz.workAnchor'));
+  expect([...anchor.querySelectorAll('option')].map(o => o.textContent)).toEqual([t('biz.workOptional'), 'Leads', 'Seguimiento · aprobada']);
+  expect(within(form).getByLabelText(t('biz.workWhoMine')).checked).toBe(true);
+  expect(within(form).getByText(t('biz.workDestination', { identity: 'Fyso project' }))).toBeTruthy();
+  fireEvent.click(within(form).getByLabelText(t('biz.workWhoDepartment')));
+  expect(within(form).getByText(t('biz.workDestinationDepartment'))).toBeTruthy();
+  fireEvent.change(anchor, { target: { value: 'lever:p1' } });
+  fireEvent.change(within(form).getByLabelText(t('biz.workTitle')), { target: { value: 'Ronda de enero' } });
+  fireEvent.change(within(form).getByLabelText(t('biz.workInstructions')), { target: { value: 'Armá la lista' } });
+  route('POST', '/api/ext/biz/work', { id: 'new1' });
+  fireEvent.click(within(form).getByRole('button', { name: t('biz.workCreate') }));
+  await flush();
+  const post = fakeFetch.mock.calls.find(([url, init]) => url === '/api/ext/biz/work' && init?.method === 'POST');
+  expect(JSON.parse(post[1].body)).toEqual({ department: 'd1', destination: 'department', title: 'Ronda de enero', instructions: 'Armá la lista', objective: 'o1', lever: 'p1' });
+  expect(screen.getByText(t('biz.workCreated', { id: 'new1' }))).toBeTruthy();
+  // The list was read again to show it.
+  expect(fakeFetch.mock.calls.filter(([url]) => url === listUrl('d1')).length).toBeGreaterThan(1);
+});
+
+test.each([
+  [{ error: 'refused', code: 'palanca_disparo_unico' }, t('biz.workRefusals.palanca_disparo_unico')],
+  [{ error: 'department_not_allowed' }, t('biz.departmentNotAllowed')],
+  [{ error: 'tool_denied' }, t('biz.workCreateDenied')],
+  [{ error: 'uncertain' }, t('biz.workCreateUncertain')],
+])('creating reports %j without retrying', async (answer, message) => {
+  await setup();
+  await flush();
+  route('GET', '/api/ext/biz/context?department=d1', context('d1', []));
+  const form = screen.getByRole('region', { name: t('biz.workNew') });
+  fireEvent.change(within(form).getByLabelText(t('biz.department')), { target: { value: 'd1' } });
+  await flush();
+  fireEvent.change(within(form).getByLabelText(t('biz.workTitle')), { target: { value: 'T' } });
+  fireEvent.change(within(form).getByLabelText(t('biz.workInstructions')), { target: { value: 'I' } });
+  route('POST', '/api/ext/biz/work', answer);
+  fireEvent.click(within(form).getByRole('button', { name: t('biz.workCreate') }));
+  await flush();
+  expect(within(form).getByRole('alert').textContent).toContain(message);
+  expect(fakeFetch.mock.calls.filter(([url, init]) => url === '/api/ext/biz/work' && init?.method === 'POST').length).toBe(1);
+});
+
+test('requests that could not be delivered for lack of a bot are announced, and a failed read is reported', async () => {
+  await setup({ work: status({ skipped: [{ id: 'x', department: 'd9', reason: 'department_not_mapped' }] }) });
+  await flush();
+  expect(screen.getAllByRole('status').some(node => node.textContent.includes(t('biz.workSkipped', { count: 1 })))).toBe(true);
+  cleanup();
+  route('GET', '/api/ext/biz/work', { error: 'unavailable' }, 503);
+  route('GET', '/api/ext/biz/context?department=', context());
+  const { Work } = await import('../screens/Work');
+  render(<Work />);
+  await flush();
+  expect(screen.getByRole('alert').textContent).toContain(t('biz.workError'));
+});

@@ -63,6 +63,8 @@ const exact = new Map([
   ['GET /api/ext/biz/context', 'action:biz:read-context'],
   ['GET /api/ext/biz/objective', 'action:biz:read-objective'],
   ['GET /api/ext/biz/work', 'action:biz:read-work'],
+  ['GET /api/ext/biz/requests', 'action:biz:read-work'],
+  ['GET /api/ext/biz/request', 'action:biz:read-work'],
   ['POST /api/ext/biz/work', 'action:biz:create-work'],
   ['POST /api/ext/biz/logout', 'action:biz:disconnect-agent'],
   ['POST /api/composio/setup', 'action:connectors:configure'],

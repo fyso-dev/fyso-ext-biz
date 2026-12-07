@@ -118,6 +118,21 @@ ol.biz-benefits li::before { content: counter(biz-step); width: 20px; height: 20
 /* Work: lists as panel rows. */
 .biz-work-list { margin: 0; }
 .biz-work-list .row { font-size: 13px; }
+.biz-route-select { max-width: 260px; }
+.biz-label { font-size: 12px; font-weight: 700; color: var(--fy-mute); text-transform: uppercase; letter-spacing: .04em; }
+.biz-form-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 14px; }
+.biz-fieldset { border: 0; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 8px; min-width: 0; }
+.biz-req + .biz-req { border-top: 1px solid var(--fy-line); }
+.biz-req-head { all: unset; box-sizing: border-box; display: flex; align-items: center; gap: 12px; width: 100%; padding: 12px 20px; font-size: 13px; cursor: pointer; }
+.biz-req-head:hover { background: var(--fy-surface-2); }
+.biz-req-head:focus-visible { outline: 2px solid var(--fy-accent); outline-offset: -2px; }
+.biz-req-detail { display: flex; flex-wrap: wrap; gap: 20px; padding: 4px 20px 16px; font-size: 13px; }
+.biz-req-col { flex: 1 1 220px; display: flex; flex-direction: column; gap: 8px; min-width: 0; overflow-wrap: anywhere; }
+.biz-req-col:first-child { flex: 2 1 360px; }
+.biz-req-step { display: flex; gap: 10px; }
+.biz-req-step > :first-child { white-space: nowrap; }
+.biz-req-plan { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 4px; }
+@media (max-width: 640px) { .biz-form-grid { grid-template-columns: 1fr; } }
 
 /* Publish and apply previews: totals, one summary row per kind, lists that open on demand. */
 .biz-preview-panel { display: flex; flex-direction: column; gap: 14px; padding: 16px; border-radius: var(--fy-radius-box); background: var(--fy-surface-2); }

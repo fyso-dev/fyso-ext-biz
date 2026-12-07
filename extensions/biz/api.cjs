@@ -130,6 +130,18 @@ function api({env = process.env, transport = fetch, now = Date.now, viewer = asy
       const available = result.solicitudes.filter(r => r.agenteDestino === result.agente && allowed(scope, r.departamentoId || r.departamento_id)).slice(0,100).map(r => ({id:r.id, title:r.titulo}));
       return {...require('./dispatch.cjs').status(env), available, identity:result.agente};
     }),
+    // Requests of one department (or every one the viewer reads), each with its state; detail comes from GET /request.
+    'GET /requests': async (query, scope) => {
+      const department = query.get('department') || '';
+      if (department && !allowed(scope, department)) return {requests:[], truncated:false};
+      return withMcp(mcp => biz.requests(mcp, {department, departments:scope ? new Set(scope.departments.keys()) : null}));
+    },
+    'GET /request': async (query, scope) => {
+      const result = await withMcp(mcp => biz.request(mcp, query.get('id') || '', {origin:require('./auth.cjs').origin(env.FYSO_BIZ_URL || '')}));
+      // A request of a department the viewer does not read is as absent as one Biz does not show.
+      if (!allowed(scope, result.department)) throw Object.assign(Error('tool_denied'), {bizCode:'not_found'});
+      return result;
+    },
     'POST /logout': () => { auth.store({env}).logout(); reset(); return biz.statusOf(env); },
   };
   return async (req, res) => {
@@ -152,14 +164,22 @@ function api({env = process.env, transport = fetch, now = Date.now, viewer = asy
         const data = JSON.parse(body);
         const valid = v => typeof v === 'string' && v.trim().length > 0 && v.length <= 10000;
         if (!valid(data.title) || !valid(data.instructions) || !valid(data.department) || (data.kr && !valid(data.kr)) || (data.lever && !valid(data.lever)) || (data.kr && data.lever)) throw Error('invalid_input');
+        if (data.destination !== undefined && !DESTINATIONS.includes(data.destination)) throw Error('invalid_input');
+        // The gateway checked the capability; which departments the person writes in is checked here (viewer.cjs).
         const scope = await scopeOf(req);
         if (!writable(scope, data.department)) throw refuse();
         const mcp = await open();
         // The department, objective, KR and lever must agree: Biz resolves a lever or KR by itself, not by the department sent.
         if (scope && (data.kr || data.lever) && !(typeof data.objective === 'string' && await biz.anchorBelongs(mcp, {department:data.department, objective:data.objective, kr:data.kr, lever:data.lever}))) throw refuse();
-        const identity = await mcp.call('solicitudes_disponibles');
-        if (!valid(identity.agente) || identity.agente.length > 120) throw Error('invalid_input');
-        const args = {ejecutor:'agente', agente_destino:identity.agente, titulo:data.title.trim(), instrucciones:data.instructions.trim(), ...(data.lever ? {palanca_id:data.lever} : data.kr ? {key_result_id:data.kr} : {departamento_id:data.department})};
+        // `mine`: this environment's own agent. `department`: no destination, so an agent of a person who is Member or
+        // Leader of the department takes it (Biz decides who; fyso-business #663).
+        let destination = {};
+        if (data.destination !== 'department') {
+          const identity = await mcp.call('solicitudes_disponibles');
+          if (!valid(identity.agente) || identity.agente.length > 120) throw Error('invalid_input');
+          destination = {agente_destino:identity.agente};
+        }
+        const args = {ejecutor:'agente', ...destination, titulo:data.title.trim(), instrucciones:data.instructions.trim(), ...(data.lever ? {palanca_id:data.lever} : data.kr ? {key_result_id:data.kr} : {departamento_id:data.department})};
         // Never retry a business mutation after an ambiguous response.
         creating = true;
         const result = await mcp.call('crear_solicitud', args);
@@ -182,6 +202,7 @@ function api({env = process.env, transport = fetch, now = Date.now, viewer = asy
   };
 }
 
+const DESTINATIONS = ['mine', 'department'];
 // Refusals `crear_solicitud` answers with a code (fyso-business src/mcp/build-server.ts and mensajes-agente-destino.ts).
 const WORK_REFUSALS = ['palanca_disparo_unico','palanca_no_aprobada','palanca_cortada','not_found','objetivo_pausado','acceso_denegado','key_result_inexistente','departamento_inexistente','departamento_requerido',
   'destino_invalido','destino_retirado','ejecutor_requerido','parametro_invalido','parametro_requerido','agente_desconocido','agente_ambiguo','agente_sin_alcance','agentes_oauth_no_disponibles'];

@@ -238,3 +238,118 @@ test('access: without a connection Biz is not contacted', async () => {
   assert.equal((await call(api({env:env(organization), transport:none.transport}), 'GET', '/access')).body.access, 'not_connected');
   assert.equal(none.seen.length, 0);
 });
+
+// Requests of a department (E3) and creation with a destination and a viewer check (C4).
+const {Readable} = require('node:stream');
+function requestsBiz(calls = []) {
+  const base = biz().transport;
+  const raw = (id, department, extra = {}) => ({id, titulo:`Request ${id}`, estado:'pending', departamentoId:department, createdAt:'2026-12-01T10:00:00Z', oculta:false, ...extra});
+  const tasks = {local:[
+    raw('r1', 'd1', {estado:'handed_off', agenteNombre:'Agente Ventas', palancaId:'p1', supervisorUpdates:[{estado:'in_progress', ocurrioEn:'2026-12-02T10:00:00Z', mensaje:'working'}]}),
+    raw('r2', 'd1', {estado:'handed_off', agenteNombre:'Agente Ventas', supervisorUpdates:[{estado:'in_progress', ocurrioEn:'2026-12-02T09:00:00Z', mensaje:'a'}, {estado:'awaiting_feedback', ocurrioEn:'2026-12-03T09:00:00Z', mensaje:'Include demos?'}]}),
+    raw('r3', 'd2', {solicitadoPor:'diego@example.invalid'}), raw('r4', 'd1', {estado:'done', keyResultId:'kr1'}),
+    raw('r5', 'd1', {oculta:true}), raw('r6', 'd1', {runnerTaskKind:'plan_objetivo'}), raw('r7', '')], cloud:[raw('r8', 'd1', {estado:'failed'})]};
+  const view = {id:'r2', estado:'en_curso', estadoSupervisor:'awaiting_feedback', departamentoId:'d1', tomadaPor:'Agente Ventas', objetivo:{id:'o1', nombre:'Crecer'}, solicitadaPor:'ana@example.invalid',
+    creadaEn:'2026-12-01T10:00:00Z', plan:{pasos:[{id:'s1', titulo:'Draft', estado:'completed'}]},
+    actividad:[{ocurrioEn:'2026-12-03T09:00:00Z', estado:'awaiting_feedback', mensaje:'Include demos?'}, {ocurrioEn:'2026-12-02T09:00:00Z', estado:'in_progress', mensaje:'Taken'}],
+    evidencia:['lista.csv', 'https://biz.example.invalid/evidence/solicitudes/abc/informe.pdf', 'javascript:alert(1)']};
+  const transport = async (url, options) => {
+    const request = JSON.parse(options.body);
+    if (request.method === 'tools/call') {
+      const {name, arguments:args} = request.params; calls.push([name, args]);
+      const answer = result => new Response(JSON.stringify({jsonrpc:'2.0', id:request.id, result}), {headers:{'content-type':'application/json'}});
+      if (name === 'listar_solicitudes') return answer(text(tasks));
+      if (name === 'ver_solicitud') return answer(args.solicitud_id === 'r2' ? text(view) : args.solicitud_id === 'r3' ? text({...view, id:'r3', departamentoId:'d2'}) : {isError:true, content:[{type:'text', text:'not_found: nope'}]});
+      if (name === 'solicitudes_disponibles') return answer(text({agente:'Project A', solicitudes:[]}));
+      if (name === 'crear_solicitud') return answer(text({id:'new1'}));
+    }
+    return base(url, options);
+  };
+  return {transport, calls};
+}
+const withEnv = () => env({BOT_FYSO_BIZ_TOKEN:'TEST_ONLY', FYSO_BIZ_URL:'https://biz.example.invalid'});
+const level = (id, objetivos) => ({id, name:id, role:{id:objetivos >= 2 ? 'miembro' : 'lectura', name:'Role', levels:{objetivos}}, teams:[]});
+// The viewer of the department branch (viewer.cjs): the scope of an access report, as the gateway resolves it from `Remote-User`.
+const scoped = report => async () => require('../extensions/biz/viewer.cjs').scopeOf(report);
+const post = (handler, url, body) => new Promise(resolve => {
+  const req = Readable.from([JSON.stringify(body)]); req.method = 'POST'; req.url = url;
+  handler(req, {writeHead() {}, end(text) { resolve(JSON.parse(text)); }});
+});
+
+test('requests of a department show state, agent and who they wait for, newest first', async () => {
+  const {transport} = requestsBiz();
+  const handler = api({env:withEnv(), transport});
+  const one = await call(handler, 'GET', '/requests?department=d1');
+  const byId = Object.fromEntries(one.body.requests.map(r => [r.id, r]));
+  assert.deepEqual(Object.keys(byId).sort(), ['r1', 'r2', 'r4', 'r8']);
+  assert.deepEqual([byId.r1.state, byId.r2.state, byId.r4.state, byId.r8.state], ['in_progress', 'question', 'done', 'failed']);
+  assert.equal(byId.r1.agent, 'Agente Ventas'); assert.equal(byId.r1.leverId, 'p1'); assert.equal(byId.r4.krId, 'kr1');
+  assert.equal(one.body.requests[0].id, 'r2');
+  const all = await call(handler, 'GET', '/requests');
+  assert.deepEqual(all.body.requests.map(r => r.id).sort(), ['r1', 'r2', 'r3', 'r4', 'r8']);
+  const other = all.body.requests.find(r => r.id === 'r3');
+  assert.equal(other.state, 'pending'); assert.equal(other.agent, ''); assert.equal(other.requestedBy, 'diego@example.invalid');
+});
+
+test('a request shows its progress oldest first, evidence and the link to answer in Biz', async () => {
+  const {transport} = requestsBiz();
+  const handler = api({env:withEnv(), transport});
+  const {body} = await call(handler, 'GET', '/request?id=r2');
+  assert.equal(body.state, 'question'); assert.equal(body.waiting, true); assert.equal(body.agent, 'Agente Ventas'); assert.equal(body.objective, 'Crecer');
+  assert.deepEqual(body.steps.map(s => s.text), ['Taken', 'Include demos?']);
+  assert.deepEqual(body.plan, [{title:'Draft', status:'completed'}]);
+  assert.deepEqual(body.evidence, [{name:'lista.csv'}, {name:'informe.pdf', url:'https://biz.example.invalid/evidence/solicitudes/abc/informe.pdf'}, {name:'javascript:alert(1)'}]);
+  assert.equal(body.link, 'https://biz.example.invalid/trabajo?solicitud=r2');
+  assert.equal((await call(handler, 'GET', '/request?id=../x')).body.error, 'invalid_request');
+  assert.equal((await call(handler, 'GET', '/request?id=missing')).body.error, 'tool_denied');
+});
+
+test('a viewer reads requests only of the departments where their role reads, and a request of another is absent', async () => {
+  const {transport} = requestsBiz();
+  const viewer = scoped({admin:false, departments:[level('d1', 1)]});
+  const handler = api({env:withEnv(), transport, viewer});
+  assert.deepEqual((await call(handler, 'GET', '/requests')).body.requests.map(r => r.department).filter((d, i, a) => a.indexOf(d) === i), ['d1']);
+  assert.deepEqual((await call(handler, 'GET', '/requests?department=d2')).body.requests, []);
+  assert.equal((await call(handler, 'GET', '/request?id=r3')).body.error, 'tool_denied');
+  assert.equal((await call(handler, 'GET', '/request?id=r2')).body.state, 'question');
+  const admin = api({env:withEnv(), transport, viewer:scoped({admin:true, departments:[]})});
+  assert.ok((await call(admin, 'GET', '/requests')).body.requests.some(r => r.department === 'd2'));
+});
+
+test('creating work without a destination leaves the agent to Biz; the default destination stays this environment', async () => {
+  const {transport, calls} = requestsBiz();
+  const handler = api({env:withEnv(), transport});
+  assert.deepEqual(await post(handler, '/work', {department:'d1', title:'T', instructions:'I', destination:'department'}), {id:'new1'});
+  assert.deepEqual(calls.filter(([n]) => n === 'crear_solicitud').at(-1)[1], {ejecutor:'agente', titulo:'T', instrucciones:'I', departamento_id:'d1'});
+  assert.ok(!calls.some(([n]) => n === 'solicitudes_disponibles'), 'no identity is needed without a destination');
+  await post(handler, '/work', {department:'d1', title:'T', instructions:'I', destination:'mine', kr:'kr1'});
+  assert.deepEqual(calls.filter(([n]) => n === 'crear_solicitud').at(-1)[1], {ejecutor:'agente', agente_destino:'Project A', titulo:'T', instrucciones:'I', key_result_id:'kr1'});
+  assert.deepEqual(await post(handler, '/work', {department:'d1', title:'T', instructions:'I', destination:'anyone'}), {error:'invalid_input'});
+});
+
+test('a viewer without write access to the department is refused before Biz is contacted', async () => {
+  for (const departments of [[level('d1', 1)], [level('d2', 2)]]) {
+    const {transport, calls} = requestsBiz();
+    const handler = api({env:withEnv(), transport, viewer:scoped({admin:false, departments})});
+    assert.deepEqual(await post(handler, '/work', {department:'d1', title:'T', instructions:'I', destination:'department'}), {error:'department_not_allowed'});
+    assert.equal(calls.length, 0);
+  }
+  const {transport, calls} = requestsBiz();
+  assert.deepEqual(await post(api({env:withEnv(), transport, viewer:scoped({admin:false, departments:[level('d1', 2)]})}), '/work', {department:'d1', title:'T', instructions:'I', destination:'department'}), {id:'new1'});
+  // Legacy project mode and a viewer without a session are not restricted here: the gateway policy decided.
+  for (const options of [{env:env({BOT_FYSO_BIZ_TOKEN:'TEST_ONLY', FYSO_BIZ_ACCESS_PROJECT:'p1'}), viewer:async () => null}, {env:withEnv(), viewer:async () => null}, {env:withEnv()}]) {
+    const created = await post(api({transport:requestsBiz().transport, ...options}), '/work', {department:'d1', title:'T', instructions:'I', destination:'department'});
+    assert.deepEqual(created, {id:'new1'});
+  }
+  assert.ok(calls.length > 0);
+});
+
+test('a refusal Biz gives for a request without destination is a definite answer', async () => {
+  const base = requestsBiz().transport;
+  const transport = async (url, options) => {
+    const request = JSON.parse(options.body);
+    if (request.method === 'tools/call' && request.params.name === 'crear_solicitud') return new Response(JSON.stringify({jsonrpc:'2.0', id:request.id, result:{isError:true, content:[{type:'text', text:'acceso_denegado: no role'}]}}), {headers:{'content-type':'application/json'}});
+    return base(url, options);
+  };
+  assert.deepEqual(await post(api({env:withEnv(), transport}), '/work', {department:'d1', title:'T', instructions:'I', destination:'department'}), {error:'refused', code:'acceso_denegado'});
+});
