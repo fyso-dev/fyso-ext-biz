@@ -179,7 +179,7 @@ test('gateway entry point starts the login listener, receiver and private API ro
   const mcp = t.mock.fn((req, res) => res.writeHead(201).end());
   const dependencies = {
     './email.cjs': {startReceiver: receiver},
-    './api.cjs': {api: () => handled},
+    './api.cjs': {api: options => { assert.equal(typeof options.viewer, 'function', 'the panel API resolves the viewer of each request'); return handled; }},
     './profile-session.cjs': {profileSessions: () => profiles},
     './project-policy.cjs': {projectPolicy: options => { assert.equal(options.profiles, profiles); return policy; }},
     './mcp-policy.cjs': {mcpPolicy: options => { assert.equal(options.profiles, profiles); return mcp; }},

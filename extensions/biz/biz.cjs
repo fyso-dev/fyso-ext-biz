@@ -164,6 +164,25 @@ async function vision(mcp, objectiveId) {
   if (data.objetivo?.id !== objectiveId) throw Error('objective_mismatch');
   return normalizeVision(data);
 }
+// Biz's `disparo` (vision_objetivo): `recurrente` carries `repeticion.tipo` (diaria, semanal, mensual) and `cuando`, the
+// same schedule in words (fyso-business src/mcp/disparo-para-agente.ts). Nothing is invented when Biz sends less.
+function recurrenceOf(disparo) {
+  if (disparo?.tipo !== 'recurrente') return null;
+  const kind = disparo.repeticion?.tipo;
+  return {kind:['diaria','semanal','mensual'].includes(kind) ? kind : '', text:string(disparo.cuando)};
+}
+// `cambioPendiente` (src/modules/trabajo-por-objetivo/tipos.ts): a reinforcement (the fields it would change) or a cut, with the agent's reason.
+function pendingOf(change) {
+  if (change?.tipo !== 'refuerzo' && change?.tipo !== 'corte') return null;
+  const fields = change.campos && typeof change.campos === 'object' ? change.campos : {};
+  return {type:change.tipo === 'corte' ? 'cut' : 'reinforce', reason:string(change.porque),
+    ...(change.tipo === 'refuerzo' && {fields:{name:string(fields.titulo), description:string(fields.queHace), hypothesis:string(fields.hipotesis),
+      trigger:fields.disparo?.tipo === 'unico' ? 'single' : fields.disparo?.tipo === 'recurrente' ? 'recurring' : '', recurrence:recurrenceOf(fields.disparo)}})};
+}
+// `aprendizajes` of a palanca (src/modules/trabajo-por-objetivo/leer-plan.ts AprendizajeDelPlan), newest first.
+const learning = a => ({id:string(a.id), requestId:string(a.solicitudId), tried:string(a.queSeProbo), expected:string(a.queSeEsperaba), measured:string(a.queSeMidio),
+  conclusion:string(a.conclusion), author:string(a.autor), agent:string(a.autorAgente), at:string(a.creadoEn)});
+const LEARNINGS = 10;
 function normalizeVision(data) {
   return {objectiveId:string(data.objetivo.id), name:string(data.objetivo.nombre), paused:data.objetivo.pausado === true,
     pending:data.pendiente === true,
@@ -172,17 +191,90 @@ function normalizeVision(data) {
       krId:string(p.keyResultId || p.key_result_id),
       // Biz's `disparo`: `unico` (one request, made by the approval) or `recurrente`. '' when this Biz does not say.
       trigger:p.disparo?.tipo === 'unico' ? 'single' : p.disparo?.tipo === 'recurrente' ? 'recurring' : '',
-      description:string(p.queHace), hypothesis:string(p.hipotesis), assignment:string(p.asignacion?.a),
-      requests:list(p.ultimasSolicitudes).slice(0,10).map(state)})),
+      recurrence:recurrenceOf(p.disparo),
+      description:string(p.queHace), hypothesis:string(p.hipotesis), assignment:string(p.asignacion?.a), assignee:string(p.asignacion?.nombre),
+      pendingChange:pendingOf(p.cambioPendiente), cutReason:string(p.motivoCorte),
+      // `proximaRonda` is only present on a recurring approved or reinforced palanca.
+      nextRound:p.proximaRonda?.fecha ? {at:string(p.proximaRonda.fecha), automatic:p.proximaRonda.laCreaElAgendador === true} : null,
+      learnings:list(p.aprendizajes).slice(0,LEARNINGS).map(learning),
+      requests:list(p.ultimasSolicitudes).slice(0,10).map(r=>({...state(r), executor:string(r.ejecutor), createdAt:string(r.creadaEn), round:string(r.rondaPrevista)}))})),
     decisions:list(data.decisionesAbiertas).slice(0,LIMIT).map(d=>({...state(d),name:string(d.pregunta || d.titulo || d.descripcion)})),
-    truncated:list(data.palancas).length>LIMIT || list(data.decisionesAbiertas).length>LIMIT || list(data.palancas).some(p=>list(p.ultimasSolicitudes).length>10),
+    truncated:list(data.palancas).length>LIMIT || list(data.decisionesAbiertas).length>LIMIT || list(data.palancas).some(p=>list(p.ultimasSolicitudes).length>10 || list(p.aprendizajes).length>LEARNINGS),
   };
 }
-module.exports = {client, collect, endpoint, vision, normalizeVision, krProgress};
+// People of a department, only when Biz offers `listar_personas_departamento` (release item B4; absent today).
+const PEOPLE_ROLES = new Set(['lider', 'miembro', 'lectura']);
+const personRole = value => { const id = string(value?.id ?? value); return PEOPLE_ROLES.has(id) ? id : id ? 'custom' : ''; };
+const person = p => ({id:string(p.id || p.persona_id), name:string(p.nombre), role:personRole(p.rol)});
+const MAX_OBJECTIVES_READ = 20;
+/**
+ * What the department view adds to the context: the levers of its objectives (one `vision_objetivo` per objective, each
+ * normalized as in the objective plan), the people when Biz offers them, and the local bots of its Biz teams (`teamIds`,
+ * from the project's team sync state). Optional reads never fail the whole read.
+ */
+async function department(mcp, id, {root = process.cwd(), teamIds} = {}) {
+  if (!id || id.length > 200) throw Error('unknown_department');
+  await mcp.initialize();
+  const tools = await mcp.tools(), names = new Set(tools.map(t=>t.name));
+  if (!names.has('contexto')) throw Error('context_not_supported');
+  const warnings = [];
+  const context = await mcp.call('contexto', {departamento_id:id});
+  if (context.departamento?.id !== id) throw Error('department_mismatch');
+  const leversSupported = tools.some(t=>t.name === 'vision_objetivo' && t.annotations?.readOnlyHint === true);
+  const levers = [];
+  if (leversSupported) {
+    for (const o of list(context.objetivos).slice(0,MAX_OBJECTIVES_READ)) {
+      try {
+        const plan = normalizeVision(await mcp.call('vision_objetivo', {objetivo_id:string(o.id)}));
+        for (const lever of plan.levers) levers.push({...lever, objectiveId:plan.objectiveId, objectiveName:plan.name});
+      } catch { warnings.push('levers'); }
+    }
+  }
+  let people = {supported:false, list:[]};
+  if (names.has('listar_personas_departamento')) {
+    try {
+      const result = await mcp.call('listar_personas_departamento', {departamento_id:id});
+      people = {supported:true, list:list(result.personas).slice(0,LIMIT).map(person)};
+    } catch { people = {supported:true, list:[]}; warnings.push('people'); }
+  }
+  let ids = teamIds;
+  if (!ids && names.has('departamentos_framework')) {
+    try {
+      const found = list((await mcp.call('departamentos_framework', {})).departamentos).find(d=>string(d.departamento_id) === id);
+      ids = list(found?.equipos).map(t=>string(t.equipo_id));
+    } catch { warnings.push('bots'); }
+  }
+  return {department:id, levers, leversSupported, people, bots:localBots(root, ids ?? []), warnings:[...new Set(warnings)],
+    truncated:list(context.objetivos).length > MAX_OBJECTIVES_READ};
+}
+/** The bots the project holds for those Biz teams, from `project/biz-teams.json` (team sync state). */
+function localBots(root, teamIds) {
+  const wanted = new Set(teamIds), found = [];
+  const state = require('./teams-sync.cjs').readState(root);
+  for (const [team, record] of Object.entries(state.departments)) {
+    if (!wanted.has(string(record?.equipoId))) continue;
+    for (const bot of list(record.bots)) found.push({name:string(bot), team});
+  }
+  return found;
+}
+/** Whether the KR or lever the panel asked to anchor work on belongs to the objective, and the objective to the department. */
+async function anchorBelongs(mcp, {department:id, objective, kr, lever}) {
+  await mcp.initialize();
+  const found = list((await mcp.call('contexto', {departamento_id:id})).objetivos).find(o=>o.id === objective);
+  if (!found) return false;
+  if (kr) return list(found.keyResults).some(k=>k.id === kr);
+  if (lever) return list((await mcp.call('vision_objetivo', {objetivo_id:objective})).palancas).some(p=>p.id === lever);
+  return true;
+}
+/** Whether an objective is one of a department's. */
+async function objectiveIn(mcp, id, objective) {
+  return anchorBelongs(mcp, {department:id, objective});
+}
+module.exports = {client, collect, endpoint, vision, normalizeVision, krProgress, department, anchorBelongs, objectiveIn};
 const ERRORS = ['invalid_origin','missing_token','access_denied','remote_unavailable','connection_failed','response_too_large','invalid_response','remote_error','tool_denied','incomplete_catalog','context_not_supported','department_mismatch',
   'not_connected','oauth_not_supported','refresh_busy','teams_not_supported','unsupported_format','invalid_export','invalid_team_file','name_conflict','no_model','team_conflict','uncommitted_changes','secret_detected','secret_scan_failed','unsafe_path','name_taken',
   'templates_not_supported','publish_not_supported','unknown_department','version_conflict','conflict','no_package','departamento_requerido','acceso_denegado','unexpected_response',
-  'proposals_not_supported','linked_to_biz','not_renamed','not_published','biz_http_error','operation_failed'];
+  'proposals_not_supported','department_not_allowed','linked_to_biz','not_renamed','not_published','biz_http_error','operation_failed'];
 // A personal token (sops) wins; otherwise the grant from the panel's OAuth login.
 async function token(env = process.env) {
   if (env.BOT_FYSO_BIZ_TOKEN) return {token:env.BOT_FYSO_BIZ_TOKEN, oauth:false};

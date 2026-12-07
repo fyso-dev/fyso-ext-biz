@@ -22,6 +22,18 @@ With Biz-managed access (`biz_access_organization` set; `biz_access_project` is 
 
 Creation of a request, authorization, execution, delivery verification and acceptance remain separate Biz decisions. No panel refresh mutates business records. Native bot mutations need an explicit human instruction and Biz authorization.
 
+## Viewer-scoped panel API
+
+The agent connection belongs to one person, but several people sign in to the panel. With Biz-managed access (`biz_access_organization`, no legacy `biz_access_project`), `viewer.cjs` resolves each request to the signed-in person through the gateway's `Remote-User` (the profile cookie is stripped before the extension routes) and their access report (`departments` with the role of each). `api.cjs` then:
+
+- serves `GET /context`, `GET /department` and `GET /objective` only for those departments (`objective` also needs `department` and checks that Biz lists the objective in it) and lists only them in the selector, each with `role` and `write`;
+- filters the available work by the request's department and refuses `POST /work` unless the person is Leader or Member in the department (a custom role needs operate level in objectives or agents); a KR or lever anchor must come with its `objective` and belong to it and to the department;
+- answers `{"error": "department_not_allowed"}` (HTTP 200, like every other panel error) otherwise.
+
+Unscoped, as before: managed access off, administrators, a report without departments, local callers without `Remote-User` (the desktop app on the private socket). A signed-in person whose session or report cannot be read sees nothing.
+
+`GET /department?department=<id>` adds the department's levers (one `vision_objetivo` per objective, at most 20), its people when Biz offers `listar_personas_departamento` (`{supported:false}` otherwise) and the local bots of the department's Biz teams (from `project/biz-teams.json`; the teams come from the access report or `departamentos_framework`).
+
 ## The environment's access, for local callers
 
 `GET /access` on the panel API socket (`/tmp/fyso-ext-biz-<FYSO_HTTP_PORT>.sock`, D79, owner-only) answers whether this environment's own connection still reaches Fyso Business. The desktop app reads it for running environments; through the panel gateway the managed-access policy refuses it like any undeclared route. Each call is live and bounded at 15 seconds: it renews the token when due and never uses a cached MCP session or access report. The answer is `{access, checkedAt}`, plus `error` (a code from `ERRORS`) when `unreachable` and `reason: "reauthorize_required"` when Biz asked to authorize again.

@@ -1,15 +1,26 @@
+export type BizDepartmentRole = "lider"|"miembro"|"lectura"|"custom";
 export type BizItem = {id:string; name:string; status:string};
 export type BizSnapshot = {
   collectedAt:string; toolCount:number; organization?:string; url?:string;
-  departments:{id:string;name:string}[]; department:string;
+  /** `role` and `write` only when the extension scopes the viewer to their departments (Biz-managed access); absent means everything, writable. */
+  departments:{id:string;name:string;role?:BizDepartmentRole|null;write?:boolean}[]; department:string;
   capabilities:Record<string, 'available'|'unavailable'|'failed'>;
-  warnings:string[]; truncated:boolean;
+  warnings:string[]; truncated:boolean; error?:string;
   kpis:(BizItem & {value:number|null; target:number|null; unit:string; targetMax?:number|null; operator:string; window:number|null; measuredAt:string})[];
   objectives:(BizItem & {progress:number; keyResults:(BizItem & {kpiId:string;initial:number|null;value:number|null;target:number|null;progress:number})[]})[];
   requests:(BizItem & {krId:string;executor:string})[];
 };
 
-export type BizPlan = {objectiveId:string; name:string; paused:boolean; pending:boolean; checkin:{status:string;expectedAt:string}|null; levers:(BizItem & {krId:string;trigger:'single'|'recurring'|'';description:string;hypothesis:string;assignment:string;requests:BizItem[]})[]; decisions:BizItem[]; truncated:boolean};
+export type BizRecurrence = {kind:"diaria"|"semanal"|"mensual"|""; text:string};
+export type BizPendingChange = {type:"cut"|"reinforce"; reason:string; fields?:{name:string; description:string; hypothesis:string; trigger:"single"|"recurring"|""; recurrence:BizRecurrence|null}};
+export type BizLearning = {id:string; requestId:string; tried:string; expected:string; measured:string; conclusion:string; author:string; agent:string; at:string};
+export type BizLever = BizItem & {krId:string; trigger:"single"|"recurring"|""; recurrence:BizRecurrence|null; description:string; hypothesis:string; assignment:string; assignee:string;
+  pendingChange:BizPendingChange|null; cutReason:string; nextRound:{at:string; automatic:boolean}|null; learnings:BizLearning[];
+  requests:(BizItem & {executor:string; createdAt:string; round:string})[]};
+export type BizPlan = {objectiveId:string; name:string; paused:boolean; pending:boolean; checkin:{status:string;expectedAt:string}|null; levers:BizLever[]; decisions:BizItem[]; truncated:boolean};
+/** What the department view reads besides the context: its levers (with their objective), people when Biz offers them, local bots. */
+export type BizDepartmentView = {department:string; leversSupported:boolean; levers:(BizLever & {objectiveId:string; objectiveName:string})[];
+  people:{supported:boolean; list:{id:string; name:string; role:BizDepartmentRole|""}[]}; bots:{name:string; team:string}[]; warnings:string[]; truncated:boolean; error?:string};
 
 export type BizStatus = {connected:boolean; method?:'token'|'oauth'; connectedAt?:string; url?:string; login?:string|null; error?:string};
 export type BizTeam = {managed?:boolean; id:string; slug:string; name:string; description:string; version:number|null; agents:number|null; skills:number|null; localVersion:number|null; department:string|null};

@@ -46,7 +46,19 @@ async function botInfo(bot, port) {
   return found ? {thread:found.activeTaskId, name:found.name} : null;
 }
 
-function api({env = process.env, transport = fetch, now = Date.now} = {}) {
+// Viewer scope (viewer.cjs): `null` serves everything (managed access off, administrators, local callers); otherwise only the
+// departments of the signed-in person, and writes only where they are Leader or Member.
+const allowed = (scope, id) => !scope || scope.departments.has(id);
+const writable = (scope, id) => !scope || scope.departments.get(id)?.write === true;
+const refuse = () => Error('department_not_allowed');
+// The departments the person may see, with their role, instead of every department the connection reaches.
+function scopedContext(data, scope) {
+  if (data.department && !allowed(scope, data.department)) throw refuse();
+  const rows = data.departments.filter(d => allowed(scope, d.id)).map(d => ({...d, role:scope.departments.get(d.id).role, write:scope.departments.get(d.id).write}));
+  return {...data, departments:rows};
+}
+
+function api({env = process.env, transport = fetch, now = Date.now, viewer = async () => null, root = process.cwd()} = {}) {
   // One MCP session and tool catalog reused across reads: initialize + tools/list cost
   // two round trips that each panel read paid before.
   let cached;
@@ -85,12 +97,37 @@ function api({env = process.env, transport = fetch, now = Date.now} = {}) {
       if (RETRY.has(error.message)) { reset(); return biz.overview(env, () => open()); }
       throw error;
     }),
-    'GET /context': query => withMcp(mcp => biz.context(mcp, query.get('department') || '')),
-    'GET /objective': query => withMcp(mcp => biz.vision(mcp, query.get('id') || '')),
-    'GET /work': () => withMcp(async mcp => {
+    'GET /context': async (query, scope) => {
+      let department = query.get('department') || '';
+      if (scope) {
+        if (department && !allowed(scope, department)) throw refuse();
+        // One department of the person: open it, as Biz does for a single department.
+        if (!department && scope.departments.size === 1) department = [...scope.departments.keys()][0];
+      }
+      const data = await withMcp(mcp => biz.context(mcp, department));
+      return scope ? scopedContext(data, scope) : data;
+    },
+    // A department's levers, people (when Biz offers them) and the local bots of its teams.
+    'GET /department': async (query, scope) => {
+      const id = query.get('department') || '';
+      if (!allowed(scope, id)) throw refuse();
+      return withMcp(mcp => biz.department(mcp, id, {root, teamIds:scope?.departments.get(id)?.teams}));
+    },
+    'GET /objective': async (query, scope) => {
+      const id = query.get('id') || '';
+      return withMcp(async mcp => {
+        // The plan has no department of its own: the panel names it and Biz's context says whether the objective is its.
+        if (scope) {
+          const department = query.get('department') || '';
+          if (!allowed(scope, department) || !await biz.objectiveIn(mcp, department, id)) throw refuse();
+        }
+        return biz.vision(mcp, id);
+      });
+    },
+    'GET /work': (query, scope) => withMcp(async mcp => {
       const result = await mcp.call('solicitudes_disponibles');
       if (!Array.isArray(result.solicitudes) || typeof result.agente !== 'string') throw Error('invalid_response');
-      const available = result.solicitudes.filter(r => r.agenteDestino === result.agente).slice(0,100).map(r => ({id:r.id, title:r.titulo}));
+      const available = result.solicitudes.filter(r => r.agenteDestino === result.agente && allowed(scope, r.departamentoId || r.departamento_id)).slice(0,100).map(r => ({id:r.id, title:r.titulo}));
       return {...require('./dispatch.cjs').status(env), available, identity:result.agente};
     }),
     'POST /logout': () => { auth.store({env}).logout(); reset(); return biz.statusOf(env); },
@@ -102,6 +139,8 @@ function api({env = process.env, transport = fetch, now = Date.now} = {}) {
       res.writeHead(status, {'Content-Type':'application/json', 'Cache-Control':'no-store'});
       res.end(JSON.stringify(body));
     };
+    // A viewer that cannot be resolved sees nothing rather than everything.
+    const scopeOf = async request => { try { return await viewer(request); } catch { return {departments:new Map()}; } };
     const mailAction = url.pathname.startsWith('/mail/') && url.pathname.slice(6);
     if (req.method === 'POST' && MAIL_ACTIONS.includes(mailAction)) {
       return updateMailbox(req, send, mailAction, env);
@@ -113,7 +152,11 @@ function api({env = process.env, transport = fetch, now = Date.now} = {}) {
         const data = JSON.parse(body);
         const valid = v => typeof v === 'string' && v.trim().length > 0 && v.length <= 10000;
         if (!valid(data.title) || !valid(data.instructions) || !valid(data.department) || (data.kr && !valid(data.kr)) || (data.lever && !valid(data.lever)) || (data.kr && data.lever)) throw Error('invalid_input');
+        const scope = await scopeOf(req);
+        if (!writable(scope, data.department)) throw refuse();
         const mcp = await open();
+        // The department, objective, KR and lever must agree: Biz resolves a lever or KR by itself, not by the department sent.
+        if (scope && (data.kr || data.lever) && !(typeof data.objective === 'string' && await biz.anchorBelongs(mcp, {department:data.department, objective:data.objective, kr:data.kr, lever:data.lever}))) throw refuse();
         const identity = await mcp.call('solicitudes_disponibles');
         if (!valid(identity.agente) || identity.agente.length > 120) throw Error('invalid_input');
         const args = {ejecutor:'agente', agente_destino:identity.agente, titulo:data.title.trim(), instrucciones:data.instructions.trim(), ...(data.lever ? {palanca_id:data.lever} : data.kr ? {key_result_id:data.kr} : {departamento_id:data.department})};
@@ -125,12 +168,12 @@ function api({env = process.env, transport = fetch, now = Date.now} = {}) {
       } catch (error) {
         // A refusal Biz coded is a definite answer (nothing was created), never an uncertain write.
         if (creating && error.message === 'tool_denied' && WORK_REFUSALS.includes(error.bizCode)) send(200, {error:'refused', code:error.bizCode});
-        else send(200, {error:error.message === 'invalid_input' || error.message === 'tool_denied' ? error.message : 'uncertain'});
+        else send(200, {error:['invalid_input', 'tool_denied', 'department_not_allowed'].includes(error.message) ? error.message : 'uncertain'});
       }
       return;
     }
     if (!route) { send(404, {error:'not_found'}); return; }
-    try { send(200, await route(url.searchParams)); }
+    try { send(200, await route(url.searchParams, await scopeOf(req))); }
     catch (error) {
       // Same structured failure the Dagu workflows print; never internal details.
       const code = error.bizCode === 'acceso_denegado' ? error.bizCode : biz.ERRORS.includes(error.message) ? error.message : 'operation_failed';
