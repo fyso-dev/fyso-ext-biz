@@ -77,6 +77,9 @@ const panelMetadata = new Set(['/config/project.json', '/config/apps.json', '/co
 const dagName = '([a-z0-9][a-z0-9_.-]{0,127})';
 const dag = new RegExp(`^/api/dagu/dags/${dagName}(?:/(dag-runs|start|enqueue))?$`);
 const run = new RegExp(`^/api/dagu/dag-runs/${dagName}/[a-zA-Z0-9_-]{1,128}(?:/(outputs))?$`);
+const catalogStart = '/api/dagu/dags/fyso-ext-catalog/start';
+const catalogRuns = '/api/dagu/dags/fyso-ext-catalog/dag-runs';
+const catalogRun = /^\/api\/dagu\/dag-runs\/fyso-ext-catalog\/[a-zA-Z0-9_-]{1,128}(?:\/outputs)?$/;
 // Answering a waiting human task (human-requests' Pending page) acts on the run,
 // so it needs the same permission as starting the workflow.
 const humanTask = new RegExp(`^/api/dagu/dag-runs/${dagName}/[a-zA-Z0-9_-]{1,128}/human-tasks/(?:resume|[a-zA-Z0-9_.-]{1,128}/(?:complete|push-back))$`);
@@ -266,8 +269,11 @@ function projectPolicy({env = process.env, profiles, access = projectAccess({env
     if (profileRoutes.get(path)?.includes(method)) return reply(204);
 
     if (!session) return reply(403);
-    const entryOnly = read.has(method) && (shell.test(path) || panelMetadata.has(path) || path === '/api/session');
-    const permission = capability(method, path);
+    // The Marketplace starts a read-only lookup and polls its result through Dagu.
+    const catalogLookup = (method === 'POST' && path === catalogStart) ||
+      (method === 'GET' && (path === catalogRuns || catalogRun.test(path)));
+    const entryOnly = catalogLookup || (read.has(method) && (shell.test(path) || panelMetadata.has(path) || path === '/api/session'));
+    const permission = entryOnly ? null : capability(method, path);
     if (!permission && !entryOnly) return reply(403);
     try {
       const report = await reportOf(access, session.accessToken);
