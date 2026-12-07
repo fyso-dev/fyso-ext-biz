@@ -1,3 +1,5 @@
 name: {es: Fyso Biz, en: Fyso Biz}
 icon: /extensions/biz/panel/fyso-mark.png
 url: /extensions/biz/panel/index.html
+# Native view in the Herdr shell (slot C, framework extensions-contract §9).
+herdr: herdr/overview
