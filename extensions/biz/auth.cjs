@@ -100,6 +100,9 @@ function store({env = process.env, transport = fetch, now = Date.now} = {}) {
     const url = new URL(meta.authorization_endpoint);
     url.search = new URLSearchParams({response_type: 'code', client_id: clientId, redirect_uri: redirectUri, scope,
       state, code_challenge: crypto.createHash('sha256').update(verifier).digest('base64url'), code_challenge_method: 'S256'}).toString();
+    if (scope === PROFILE_SCOPE && env.FYSO_BIZ_ACCESS_ORGANIZATION) {
+      url.searchParams.set('organization', env.FYSO_BIZ_ACCESS_ORGANIZATION);
+    }
     return {url: url.toString(), state, verifier, clientId, redirectUri, scope, origin: bizOrigin()};
   }
 
