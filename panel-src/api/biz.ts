@@ -60,3 +60,8 @@ export type BizRequests = {requests:BizRequest[]; truncated:boolean; error?:stri
 /** `GET /request`: progress oldest first, evidence and the page in Biz where a person answers. */
 export type BizRequestDetail = {id:string; department:string; state:RequestState; waiting:boolean; agent:string; objective:string; requestedBy:string; createdAt:string;
   steps:{at:string; status:string; text:string}[]; plan:{title:string; status:string}[]; evidence:{name:string; url?:string}[]; link:string; error?:string};
+/** A note of the shared context as the extension reads it from Biz (`buscar_contexto` + `ver_nota`). `department: null` is organization-wide. */
+export type BizNote = {id:string; type:"decision"|"contexto"|"aprendizaje"|string; title:string; text:string; why?:string; department:string|null; createdAt:string; author?:string; byAgent:boolean; request?:string};
+export type BizNotes = {department:string|null; notes:BizNote[]; documents:{id:string; title:string; file:string; department:string|null; excerpt:string}[]; documentsUnavailable:boolean; more:boolean; error?:string};
+/** The page of the project wiki a note may be shared from, with the proposal the extension derives from it. */
+export type BizWikiProposal = {path:string; title:string; text:string; error?:string};

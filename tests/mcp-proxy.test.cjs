@@ -16,8 +16,8 @@ function relay() {
 }
 
 test('the allow-list holds reads and the work cycle, never person-side decisions', () => {
-  for (const name of ['solicitudes_disponibles', 'tomar_solicitud', 'soltar_solicitud', 'registrar_avance', 'subir_evidencia', 'cerrar_solicitud', 'crear_nota', 'crear_solicitud', 'guardar_plan_objetivo', 'ver_solicitud', 'contexto']) assert.ok(proxy.ALLOWED.has(name), name);
-  for (const name of ['aprobar_palanca', 'aceptar_entrega', 'autorizar_ejecucion', 'responder_decision', 'pedir_cambios', 'cancelar_solicitud', 'ejecutar_accion', 'eliminar_kpi']) assert.ok(!proxy.ALLOWED.has(name), name);
+  for (const name of ['solicitudes_disponibles', 'tomar_solicitud', 'soltar_solicitud', 'registrar_avance', 'subir_evidencia', 'cerrar_solicitud', 'crear_nota', 'reemplazar_nota', 'buscar_contexto', 'ver_nota', 'crear_solicitud', 'guardar_plan_objetivo', 'ver_solicitud', 'contexto']) assert.ok(proxy.ALLOWED.has(name), name);
+  for (const name of ['aprobar_palanca', 'aceptar_entrega', 'autorizar_ejecucion', 'responder_decision', 'pedir_cambios', 'cancelar_solicitud', 'ejecutar_accion', 'eliminar_kpi', 'archivar_nota']) assert.ok(!proxy.ALLOWED.has(name), name);
 });
 
 test('answers initialize locally and lists only allowed tools', async () => {
@@ -89,4 +89,17 @@ test('serves newline-delimited JSON-RPC over stdio', async () => {
   assert.ok(messages.some(m => m.id === 1 && m.result));
   assert.ok(messages.some(m => m.id === null && m.error.code === -32700));
   assert.ok(messages.some(m => m.id === 2 && m.error.code === -32602));
+});
+
+test('a bot may correct its own note but never archive one, and the refusal never reaches Biz', async () => {
+  const r = relay();
+  const replace = await proxy.handle({jsonrpc: '2.0', id: 40, method: 'tools/call', params: {name: 'reemplazar_nota', arguments: {reemplaza_a: 'n1', tipo: 'contexto', titulo: 'T', cuerpo: 'C'}}}, r);
+  assert.ok(replace.result);
+  assert.deepEqual(r.calls.map(c => c.params.name), ['reemplazar_nota']);
+  const archive = await proxy.handle({jsonrpc: '2.0', id: 41, method: 'tools/call', params: {name: 'archivar_nota', arguments: {nota_id: 'n1'}}}, r);
+  assert.equal(archive.error.code, -32602);
+  assert.match(archive.error.message, /archivar_nota/);
+  assert.equal(r.calls.length, 1);
+  const list = await proxy.handle({jsonrpc: '2.0', id: 42, method: 'tools/list'}, Object.assign(async () => ({tools: [{name: 'reemplazar_nota'}, {name: 'archivar_nota'}]}), {}));
+  assert.deepEqual(list.result.tools.map(t => t.name), ['reemplazar_nota']);
 });

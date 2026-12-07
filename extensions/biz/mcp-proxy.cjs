@@ -9,6 +9,7 @@ const biz = require('./biz.cjs');
  * The only Biz tools bots may see or call. Everything else is hidden from
  * tools/list and refused on tools/call. Add a tool here only when it reads, or
  * when it is part of the agent work cycle or an explicitly permitted proposal.
+ * `archivar_nota` is deliberately absent: removing shared context from other people's view is a person's call.
  */
 const ALLOWED = new Set([
   // Reads.
@@ -17,7 +18,7 @@ const ALLOWED = new Set([
   'ver_solicitud', 'ver_entrega', 'ver_nota',
   // Agent work cycle: pull, take, report, prove, close.
   'solicitudes_disponibles', 'tomar_solicitud', 'soltar_solicitud', 'registrar_avance', 'subir_evidencia',
-  'cerrar_solicitud', 'crear_nota',
+  'cerrar_solicitud', 'crear_nota', 'reemplazar_nota',
   // Proposals remain subject to Biz's own authorization and human decisions.
   'crear_solicitud', 'guardar_plan_objetivo',
 ]);

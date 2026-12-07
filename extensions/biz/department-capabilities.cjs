@@ -112,6 +112,8 @@ function expandCapabilities(report, {inventory = {extensions: [], apps: [], work
       'action:biz:read-objective', 'action:biz:read-work', 'action:biz:read-mailboxes');
   }
   if (objetivos >= 2) add.push('action:biz:create-work', 'action:biz:manage-mailboxes');
+  // Sharing a wiki page as a note: a Member or Lead of a department writes there (the API checks which one).
+  if (report.admin === true || (report.departments || []).some(d => ['lider', 'miembro'].includes(d?.role?.id))) add.push('action:biz:share-context');
   return {...report, capabilities: [...new Set([...report.capabilities, ...add])]};
 }
 

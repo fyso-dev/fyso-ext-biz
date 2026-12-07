@@ -200,3 +200,17 @@ button.btn[aria-busy="true"]::before {
 @media (prefers-reduced-motion: reduce) {
   button.btn[aria-busy="true"]::before { animation: none; }
 }
+
+/* Shared context tab: the list beside a side card, and the share dialog (scrim from the text token, never a literal color). */
+.biz-context { display: flex; flex-wrap: wrap; gap: 20px; align-items: flex-start; }
+.biz-context-main { flex: 999 1 560px; min-width: 0; }
+.biz-context-side { flex: 1 1 300px; min-width: 0; display: flex; flex-direction: column; gap: 20px; }
+.biz-context-search { flex: 1 1 260px; min-width: 0; }
+.biz-context-list { margin: 0; padding: 0; list-style: none; }
+.biz-context-row { align-items: flex-start; gap: 12px; padding: 14px 0; overflow-wrap: anywhere; }
+.biz-dialog-backdrop { position: fixed; inset: 0; z-index: 50; display: flex; align-items: flex-start; justify-content: center; padding: 60px 16px; overflow: auto;
+  background: color-mix(in srgb, var(--fy-text) 40%, transparent); }
+.biz-dialog { width: 100%; max-width: 560px; padding: 24px; display: flex; flex-direction: column; gap: 14px; box-shadow: var(--fy-shadow-card); background: var(--fy-surface); }
+.biz-dialog-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 14px; }
+.biz-dialog-actions { display: flex; justify-content: flex-end; gap: 8px; flex-wrap: wrap; }
+@media (max-width: 520px) { .biz-dialog-grid { grid-template-columns: minmax(0, 1fr); } }

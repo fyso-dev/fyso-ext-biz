@@ -9,11 +9,12 @@ import { Teams } from "./Teams";
 import { Business } from "./Business";
 import type { LeverAnchor } from "./Lever";
 import { Work } from "./Work";
+import { Context } from "./Context";
 import { Access, useBizAccess, useManagedAccess } from "./Access";
 import { Setup } from "./Setup";
 import { Empty, Loading, Notice } from "../components/ui";
 
-type Tab = "teams" | "department" | "work" | "access" | "setup";
+type Tab = "teams" | "department" | "work" | "context" | "access" | "setup";
 
 export function Biz() {
   const {t} = useTranslation();
@@ -133,6 +134,7 @@ export function Biz() {
           <button type="button" role="tab" aria-selected={activeTab === "teams"} onClick={()=>choose("teams")}>{t("biz.tabTeams")}</button>
           <button type="button" role="tab" aria-selected={activeTab === "department"} onClick={()=>choose("department")}>{t("biz.tabDepartment")}</button>
           <button type="button" role="tab" aria-selected={activeTab === "work"} onClick={()=>choose("work")}>{t("biz.tabWork")}</button>
+          <button type="button" role="tab" aria-selected={activeTab === "context"} onClick={()=>choose("context")}>{t("biz.tabContext")}</button>
           {showAccess && <button type="button" role="tab" aria-selected={activeTab === "access"} onClick={()=>choose("access")}>{t("biz.tabAccess")}</button>}
         </>}
         {showSetup && <button type="button" role="tab" aria-selected={activeTab === "setup"} onClick={()=>choose("setup")}>{t("biz.tabSetup")}</button>}
@@ -141,7 +143,7 @@ export function Biz() {
         {activeTab === "setup" && showSetup ? <Setup access={managed?.connected ? access : null} /> : connection?.connected && <>
           {activeTab === "access" && showAccess && access ? <Access access={access} /> : activeTab === "teams"
             ? <Teams admin={access?.admin} bizUrl={connection.url} teams={overview?.teams} error={overview?.error} loading={loading} reload={load} />
-            : activeTab === "department" ? <Business onContext={setContext} bizUrl={connection.url} onOpenWork={()=>choose("work")} onAdvance={advance} /> : <Work key={anchor?.nonce ?? 0} anchor={anchor} />}
+            : activeTab === "department" ? <Business onContext={setContext} bizUrl={connection.url} onOpenWork={()=>choose("work")} onAdvance={advance} /> : activeTab === "context" ? <Context /> : <Work key={anchor?.nonce ?? 0} anchor={anchor} />}
           {activeTab === "teams" && connection.method === "oauth" && <Mail />}
         </>}
       </div>
