@@ -79,15 +79,18 @@ async function assignedTeams(mcp, env) {
 
 const recordById = (state, equipoId) => Object.entries(state.departments).find(([, r]) => r?.equipoId === equipoId);
 
-async function localDigest(tpl, root, department) {
-  try { return (await tpl.exportDepartment(department, {root})).digest; } catch { return null; }
+async function localDigest(tpl, root, department, expected) {
+  try {
+    const exported = await tpl.exportDepartment(department, {root});
+    return exported.legacyDigest && exported.legacyDigest === expected ? expected : exported.digest;
+  } catch { return null; }
 }
 
 /**
  * Deliver the project's teams. Returns `{managed: false}` when managed access is not
  * configured; otherwise the project and, per team, whether it was applied now.
  */
-async function deliver({mcp, root, env = process.env, tpl, helper, actions, git, yaml, access, credential, withdrawIds = [], retryPull = run => run()}) {
+async function deliver({mcp, root, env = process.env, tpl, helper, actions, git, yaml, access, credential, withdrawIds = [], deferRetirement = false, retryPull = run => run()}) {
   if (!configured(env)) return {managed: false};
   if (require('./managed-setup.cjs').isFrozen(env)) return {managed: true, skipped: 'frozen', project: null, departments: [], teams: []};
   // By department, a grant Biz cannot identify (old OAuth grant) would look like a person with no
@@ -101,6 +104,7 @@ async function deliver({mcp, root, env = process.env, tpl, helper, actions, git,
     return {managed: true, skipped: guard, project: null, departments: [], teams: []};
   }
   const destructive = guard === 'ok';
+  if (deferRetirement && !destructive) return {managed: true, skipped: 'unreadable', unreadable: true, teams: []};
   helper ??= managedBots(root);
   tpl ??= sync.templates(root);
   actions ??= panelActions(root, env);
@@ -131,7 +135,10 @@ async function deliver({mcp, root, env = process.env, tpl, helper, actions, git,
   const declared = new Map((file.teams || []).map(t => [t.name, new Set()]));
   for (const bot of file.bots || []) declared.get(bot.team)?.add(bot.name);
   const assignedIds = new Set(teams.map(t => t.equipoId));
-  const withdrawn = new Set(withdrawIds);
+  const assignedTeamIds = assignment.teams.map(team => team.equipoId);
+  const confirmed = allowedIds && new Set(assignedTeamIds).size === allowedIds.size
+    && assignedTeamIds.every(id => allowedIds.has(id));
+  const withdrawn = new Set(confirmed ? withdrawIds : []);
   const previous = new Map(teams.map(team => recordById(state, team.equipoId)).filter(Boolean));
   for (const entry of Object.entries(state.departments)) if (!previous.has(entry[0])) previous.set(...entry);
   for (const [name, record] of previous) {
@@ -145,7 +152,7 @@ async function deliver({mcp, root, env = process.env, tpl, helper, actions, git,
     const entry = recordById(state, team.equipoId), record = entry?.[1];
     const current = record && !record.pending && versions[team.equipoId] != null && versions[team.equipoId] === record.version
       && declared.has(entry[0]) && (record.bots || []).every(name => declared.get(entry[0]).has(name))
-      && await localDigest(tpl, root, entry[0]) === record.digest;
+      && await localDigest(tpl, root, entry[0], record.digest) === record.digest;
     if (current) { owned.set(entry[0], record.bots || []); results.push({equipoId: team.equipoId, department: entry[0], version: record.version, applied: false}); }
     else todo.push(team);
   }
@@ -188,7 +195,9 @@ async function deliver({mcp, root, env = process.env, tpl, helper, actions, git,
   await markManaged({root, equipoIds: results.filter(r => !r.error && !r.skipped).map(r => r.equipoId), git,
     unflag: destructive && legacy, assignedIds});
 
-  return {managed: true, project, departments: assigned, teams: results, ...(destructive ? {} : {unreadable: true})};
+  return {managed: true, project, departments: assigned, teams: results,
+    ...(destructive && byDepartment && deferRetirement ? {assignedTeamIds} : {}),
+    ...(destructive ? {} : {unreadable: true})};
 }
 
 /**
@@ -210,7 +219,7 @@ async function guardOf(access, credential) {
 /** The pull is applied, as the panel's status() records it: the department matches the package. */
 async function settle({root, tpl, equipoId, git}) {
   const state = sync.readState(root), entry = recordById(state, equipoId);
-  if (!entry?.[1].pending || await localDigest(tpl, root, entry[0]) !== entry[1].digest) return null;
+  if (!entry?.[1].pending || await localDigest(tpl, root, entry[0], entry[1].digest) !== entry[1].digest) return null;
   delete entry[1].pending;
   return sync.saveState(root, state, `biz: applied department ${entry[0]}`, git);
 }

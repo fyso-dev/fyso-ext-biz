@@ -29,7 +29,7 @@ function project() {
   return {root, env: {FYSO_DATA: data, FYSO_BIZ_ACCESS_ORGANIZATION: 'acme', FYSO_BIZ_URL: 'https://biz.test'}};
 }
 
-function harness({reports, plan, recipients = {recipients: [], etag: 'r1'}, teams = {managed: true, teams: []}, tokenFails = false, sopsKeys = null, dry = DRY(), published = 'published v3 (234 files) to Biz'} = {}) {
+function harness({reports, plan, recipients = {recipients: [], etag: 'r1'}, teams = {managed: true, teams: []}, tokenFails = false, sopsKeys = null, nativeRequest, dry = DRY(), published = 'published v3 (234 files) to Biz'} = {}) {
   const p = project();
   const calls = [];
   const state = {registered: [], grant: true, tree: 'tree1', dry, published, current: [].concat(reports || report())[0]};
@@ -65,7 +65,7 @@ function harness({reports, plan, recipients = {recipients: [], etag: 'r1'}, team
     if (cmd === 'node' && args[0].endsWith('bot-architect.cjs')) return JSON.stringify({bots: [{id: 'b1', name: 'Mine'}], planId: 'p1'});
     return '';
   };
-  const s = setup({env: p.env, root: p.root, access, store, run, yaml: miniYaml, deliverTeams: async () => teams, now: () => 1000, sleep: () => {}});
+  const s = setup({env: p.env, root: p.root, access, store, run, yaml: miniYaml, deliverTeams: async () => teams, nativeRequest, now: () => 1000, sleep: () => {}});
   return {...p, s, calls, state, access, store, exits};
 }
 
@@ -97,8 +97,64 @@ test('compatible mode removes only what contradicts the policy', () => {
   // No policy, or an admin: nothing is removed.
   assert.equal(JSON.stringify(removalsOf({...base, report: report({policy: null})})), JSON.stringify({extensions: [], mcp_servers: [], bots: [], teams: []}));
   assert.deepEqual(removalsOf({...base, report: report({admin: true})}).extensions, []);
-  // Switching to a department with no overlap withdraws both of the old teams.
-  assert.deepEqual(removalsOf({...base, report: report({departments: [{id: 'd', teams: [{id: 'zzz'}]}]})}).teams.map(t => t.department), ['Ventas', 'Soporte']);
+  // Team ids of another space than the delivered ones are not comparable: no team is judged lost.
+  assert.deepEqual(removalsOf({...base, report: report({departments: [{id: 'd', teams: [{id: 'zzz'}]}]})}).teams, []);
+  const moved = report({departments: [{id: 'd2', teams: [{id: 'e3'}]}]});
+  assert.deepEqual(removalsOf({...base, report: moved}).teams, []);
+  assert.deepEqual(removalsOf({...base, report: moved, assignedTeamIds: ['e3']}).teams.map(t => t.equipoId), ['e1', 'e2']);
+});
+
+test('confirmed reassignment retires an empty department and retains the assigned team', async t => {
+  const current = report({departments: [{id: 'sales', teams: [{id: 'sales-team'}]}],
+    capabilities: ['app:panel', 'framework:bots:create'], etag: 'move'});
+  const requests = [];
+  const nativeRequest = async (url, init) => {
+    requests.push([url, init.method]);
+    return init.method === 'DELETE'
+      ? Response.json({sections: ['Sales']})
+      : Response.json({bots: [], groups: [], sections: ['Support', 'Sales']});
+  };
+  const h = harness({reports: current, plan: {...PLAN(), up_to_date: true}, nativeRequest,
+    teams: {managed: true, assignedTeamIds: ['sales-team'], teams: []}});
+  h.env.FYSO_OMB_PORT = '19844';
+  t.after(() => fs.rmSync(h.root, {recursive: true, force: true}));
+  const stateFile = path.join(h.root, 'project/biz-teams.json');
+  fs.writeFileSync(stateFile, JSON.stringify({departments: {
+    Support: {equipoId: 'support-team', managed: true, bots: []},
+    Sales: {equipoId: 'sales-team', managed: true, bots: []},
+  }}));
+  const teamFile = path.join(h.root, 'project/bots/team.yaml');
+  fs.writeFileSync(teamFile, 'teams: [{name: Support}, {name: Sales}]\nbots: []\n');
+  writeState(h.env, {connected: true, etag: 'previous'});
+  const result = await h.s.sync();
+  assert.deepEqual(result.removed.teams, ['Support']);
+  assert.deepEqual(Object.keys(JSON.parse(fs.readFileSync(stateFile)).departments), ['Sales']);
+  assert.doesNotMatch(fs.readFileSync(teamFile, 'utf8'), /Support/);
+  assert.match(fs.readFileSync(teamFile, 'utf8'), /Sales/);
+  assert.deepEqual(requests.filter(([, method]) => method === 'DELETE'),
+    [['http://127.0.0.1:19844/api/sidebar-sections?section=Support', 'DELETE']]);
+  assert.equal((await h.s.sync()).status, 'noop');
+});
+
+test('a failed confirmed team retirement keeps its provenance and retries the same etag', async t => {
+  const current = report({departments: [{id: 'sales', teams: [{id: 'sales-team'}]}],
+    capabilities: ['app:panel', 'framework:bots:create'], etag: 'move'});
+  const h = harness({reports: current, plan: {...PLAN(), up_to_date: true},
+    teams: {managed: true, assignedTeamIds: ['sales-team'], teams: []}});
+  t.after(() => fs.rmSync(h.root, {recursive: true, force: true}));
+  const stateFile = path.join(h.root, 'project/biz-teams.json');
+  fs.writeFileSync(stateFile, JSON.stringify({departments: {
+    Support: {equipoId: 'support-team', managed: true, bots: []},
+  }}));
+  writeState(h.env, {connected: true, etag: 'previous'});
+  // The native port is intentionally absent, so removal of the department itself cannot finish.
+  for (let attempt = 0; attempt < 2; attempt++) {
+    const result = await h.s.sync();
+    assert.deepEqual(result.removed.teams, []);
+    assert.ok(result.failed.some(failure => failure.kind === 'teams' && failure.id === 'Support'));
+    assert.equal(readState(h.env).etag, null);
+    assert.equal(JSON.parse(fs.readFileSync(stateFile)).departments.Support.equipoId, 'support-team');
+  }
 });
 
 test('connect: the preview lists everything, registers the key and changes nothing; confirm applies it', async () => {
@@ -177,6 +233,8 @@ test('sync: a failed, empty or reauthorize answer pauses and removes nothing', a
 
 test('sync: an admin publishes again when recipients are pending or changed', async () => {
   const h = harness({reports: report({admin: true}), plan: PLAN(), recipients: {recipients: [], etag: 'r2'}});
+  fs.mkdirSync(path.join(h.root, "project"), {recursive: true});
+  fs.writeFileSync(path.join(h.root, "project/distribution.yaml"), "repo: biz\n");
   await h.s.apply({digest: (await h.s.preview()).digest});
   h.state.current = report({admin: true, recipientsPending: 1});
   h.calls.length = 0;
@@ -382,6 +440,8 @@ test('publish: the admin registers its own key before the first publish (Biz has
 
 test('sync: an admin whose own key was pending registers it before republishing', async () => {
   const h = harness({reports: report({admin: true}), plan: PLAN(), recipients: {recipients: [], etag: 'r2'}});
+  fs.mkdirSync(path.join(h.root, "project"), {recursive: true});
+  fs.writeFileSync(path.join(h.root, "project/distribution.yaml"), "repo: biz\n");
   await h.s.apply({digest: (await h.s.preview()).digest});
   h.state.registered.length = 0;
   h.state.current = report({admin: true, recipientsPending: 1});
@@ -449,6 +509,8 @@ test('panel publish: stale_base asks for "update and merge", which merges and pu
 
 test('sync: admin auto-republish merges once on stale_base and retries; a conflict pauses it with a notice', async () => {
   const h = harness({reports: report({admin: true}), plan: PLAN(), recipients: {recipients: [], etag: 'r2'}});
+  fs.mkdirSync(path.join(h.root, "project"), {recursive: true});
+  fs.writeFileSync(path.join(h.root, "project/distribution.yaml"), "repo: biz\n");
   await h.s.apply({digest: (await h.s.preview()).digest});
   h.state.current = report({admin: true, recipientsPending: 1});
   h.exits['dist:publish'] = [3, 0];
@@ -474,6 +536,8 @@ test('sync: admin auto-republish merges once on stale_base and retries; a confli
 
 test('publisher that never installed the setup (exit 5) is told to install it first; sync only notices', async () => {
   const h = harness({reports: report({admin: true}), plan: PLAN(), recipients: {recipients: [], etag: 'r2'}});
+  fs.mkdirSync(path.join(h.root, "project"), {recursive: true});
+  fs.writeFileSync(path.join(h.root, "project/distribution.yaml"), "repo: biz\n");
   h.exits['dist:publish'] = [5];
   await assert.rejects(h.s.publishPreview(), {message: 'setup_not_installed'});
   await h.s.apply({digest: (await h.s.preview()).digest});
@@ -538,6 +602,8 @@ test('publish: when the output has no version, dist:status says which one is ins
 
 test('sync: the automatic republish records the new version and a notice too', async () => {
   const h = harness({reports: report({admin: true}), plan: PLAN(), recipients: {recipients: [], etag: 'r2'}});
+  fs.mkdirSync(path.join(h.root, "project"), {recursive: true});
+  fs.writeFileSync(path.join(h.root, "project/distribution.yaml"), "repo: biz\n");
   await h.s.apply({digest: (await h.s.preview()).digest});
   h.state.current = report({admin: true, recipientsPending: 1});
   await h.s.sync();
@@ -1037,4 +1103,15 @@ test('sync retries partial and top-level delivery errors with the same access et
   assert.equal((await h.s.sync()).status, 'applied');
   assert.equal(readState(h.env).etag, 'e1');
   assert.equal((await h.s.sync()).status, 'noop');
+});
+
+test('sync: a receiver with an admin session applies a new version without publishing', async () => {
+  const h = harness({reports: report({admin: true}), plan: PLAN()});
+  await h.s.apply({digest: (await h.s.preview()).digest});
+  h.state.current = report({admin: true, recipientsPending: 1, setup: {...SETUP, version: 'v3'}, etag: 'e3'});
+  h.calls.length = 0;
+  assert.equal((await h.s.sync()).status, 'applied');
+  assert.equal(readState(h.env).version, 'v3');
+  assert.ok(!h.calls.some(call => call.includes('dist:publish')));
+  assert.ok(!readState(h.env).notices.some(notice => notice.kind === 'publish_failed'));
 });

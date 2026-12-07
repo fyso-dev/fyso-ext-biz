@@ -155,8 +155,8 @@ test('fake-biz: decision, identity, per-token people, pending recipients and rev
   assert.equal(await access.can('other', 'app:panel'), true);
   assert.equal(await access.can('frozen-tok', 'app:panel'), false, 'frozen answers allowed: false');
   assert.deepEqual(biz.last('decision').query, {organization: 'acme', project: 'installation', capability: 'app:panel'});
-  assert.deepEqual(await access.identity('admin-tok'), {subject: 'p-admin'});
-  assert.deepEqual(await access.identity('other'), {subject: 'person-1'});
+  assert.deepEqual(await access.identity('admin-tok'), {subject: 'p-admin', organization: 'acme'});
+  assert.deepEqual(await access.identity('other'), {subject: 'person-1', organization: 'acme'});
   biz.revoke('other');
   await assert.rejects(access.identity('other'), {status: 401});
   biz.scenario('admin').pendingRecipients(2);

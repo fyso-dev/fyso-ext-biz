@@ -3,13 +3,13 @@ import { useEffect, useRef, useState } from "@fyso/panel";
 import { useTranslation } from "@fyso/panel";
 import { External, useDaguAction, useStore } from "@fyso/panel";
 import type { BizOverview, BizSnapshot, BizStatus } from "../api/biz";
+import { usePanelAccess } from "../api/panel-access";
 import { forget, read, remember, remembered } from "../api/read";
 import { Teams } from "./Teams";
 import { Business } from "./Business";
 import { Work } from "./Work";
 import { Access, useBizAccess, useManagedAccess } from "./Access";
 import { Setup } from "./Setup";
-import { usePanelAccess } from "../api/panel-access";
 import { Empty, Loading, Notice } from "../components/ui";
 
 type Tab = "teams" | "business" | "work" | "access" | "setup";
@@ -23,12 +23,15 @@ export function Biz() {
   const teamsAction = useDaguAction<BizOverview>(s.backend, "ext-biz-team", "result");
   const logoutAction = useDaguAction<BizStatus>(s.backend, "ext-biz-team", "result");
   // The last answer shows at once; the page refreshes it in the background.
-  const [overview, setOverview] = useState<BizOverview|undefined>(()=>remembered<BizOverview>("overview"));
+  const [overview, setOverview] = useState<BizOverview|undefined>(()=>{
+    const cached = remembered<BizOverview>("overview");
+    return cached?.connection?.connected ? cached : undefined;
+  });
   const [loading, setLoading] = useState(false);
   const [leaving, setLeaving] = useState(false);
-  const [disconnectError, setDisconnectError] = useState(false);
+  const [disconnectError, setDisconnectError] = useState<"disconnectDenied"|"disconnectFailed">();
   const [context, setContext] = useState<BizSnapshot>();
-  const [tab, setTab] = useState<Tab>(()=>{ try { return sessionStorage.getItem("biz.tab") === "business" ? "business" : "teams"; } catch { return "teams"; } });
+  const [tab, setTab] = useState<Tab>(()=>{ if (new URLSearchParams(location.search).get("page") === "publication") return "setup"; try { return sessionStorage.getItem("biz.tab") === "business" ? "business" : "teams"; } catch { return "teams"; } });
   // Biz-managed access only: the person's departments and framework freedom (null otherwise).
   const access = useBizAccess();
   // Managed access configured at all (profile/status answers 200) and whether a profile session exists.
@@ -58,15 +61,31 @@ export function Biz() {
   useEffect(()=>{ if (installed) void load(); return ()=>{ epoch.current++; }; }, [installed, tokenSet]);
   const choose = (next:Tab) => { setTab(next); try { sessionStorage.setItem("biz.tab", next); } catch { /* optional */ } };
   const disconnect = async () => {
-    setLeaving(true);
-    setDisconnectError(false);
-    const result = await read<BizStatus>("logout", ()=>logoutAction.start({FYSO_BIZ_OP:"logout"}), {method:"POST"});
-    setLeaving(false);
-    if (!result) { setDisconnectError(true); return; }
-    forget(); setOverview(undefined); setContext(undefined);
-    await load();
+    if (leaving || !canDisconnect) return;
+    setLeaving(true); setDisconnectError(undefined);
+    try {
+      const response = await fetch("/api/ext/biz/logout", {method:"POST", credentials:"same-origin", headers:{Accept:"application/json"}});
+      if (response.status === 401 || response.status === 403) {
+        setDisconnectError("disconnectDenied");
+        return;
+      }
+      const json = (response.headers.get("content-type") ?? "").includes("application/json");
+      // Older gateways have no agent logout endpoint. Never retry an ambiguous mutation or a denial.
+      const unavailable = response.status === 404 || response.status === 405 || (response.ok && !json);
+      const result:BizStatus|undefined = unavailable
+        ? await logoutAction.start({FYSO_BIZ_OP:"logout"})
+        : response.ok ? await response.json() : undefined;
+      if (result?.connected !== false || result.error) { setDisconnectError("disconnectFailed"); return; }
+      forget(); setOverview(undefined); setContext(undefined);
+      await load();
+    } catch {
+      setDisconnectError("disconnectFailed");
+    } finally {
+      setLeaving(false);
+    }
   };
   const connection = overview?.connection;
+  const verifyingConnection = loading || managed === undefined || (managed.connected && access === undefined);
   const activeTab = connection?.connected === false ? "setup" : tab;
   const host = connection?.url ? new URL(connection.url).host : "fyso.biz";
 
@@ -76,17 +95,18 @@ export function Biz() {
       {connection?.connected && <div className="biz-account">
         <span className="pill pill-ok" role="status"><span className="dot" aria-hidden="true" />{context?.organization ? t("biz.connectedTo", {org:context.organization}) : t("biz.connected")}</span>
         {connection.url && <External href={connection.url}>{t("biz.open")}</External>}
-        {connection.method === "oauth" && canDisconnect && <button type="button" className="btn btn-sm btn-ghost" disabled={leaving} onClick={()=>void disconnect()}>{t("biz.disconnect")}</button>}
+        {connection.method === "oauth" && canDisconnect && <button type="button" className="btn btn-sm btn-ghost" aria-busy={leaving} disabled={leaving} onClick={()=>void disconnect()}>{t(leaving ? "biz.disconnecting" : "biz.disconnect")}</button>}
       </div>}
     </div>
 
-    {disconnectError && <Notice tone="down">{t("biz.teamErrors.workflow_not_started")}</Notice>}
+    {disconnectError && <Notice tone="down">{t(`biz.${disconnectError}`)}</Notice>}
     {s.extensions.status === "error" && <Notice tone="down">{t("biz.configError")} <button type="button" className="btn btn-sm btn-soft" onClick={s.reload}>{t("common.retry")}</button></Notice>}
     {installed && !connection && (overview?.error && !loading
       ? <Empty icon="!"><p role="alert">{t(overview.error === "workflow_not_started" ? "biz.teamErrors.workflow_not_started" : "biz.connectionError")}</p><button type="button" className="btn btn-soft" onClick={()=>void load()}>{t("common.retry")}</button></Empty>
       : <Loading text={t("biz.connecting")} />)}
 
-    {installed && connection && !connection.connected && <section className="card biz-hero" aria-labelledby="biz-connect">
+    {installed && connection?.connected === false && verifyingConnection && !showSetup && <Loading text={t("biz.connecting")} />}
+    {installed && connection && !connection.connected && !verifyingConnection && <section className="card biz-hero" aria-labelledby="biz-connect">
       <span className="empty-icon" aria-hidden="true">⇄</span>
       <h2 id="biz-connect" className="empty-title">{t("biz.connectTitle")}</h2>
       <p className="mute">{t("biz.connectDescription")}</p>
@@ -114,7 +134,7 @@ export function Biz() {
         {showSetup && <button type="button" role="tab" aria-selected={activeTab === "setup"} onClick={()=>choose("setup")}>{t("biz.tabSetup")}</button>}
       </div>
       <div className="biz-panel" role="tabpanel">
-        {activeTab === "setup" && showSetup ? <Setup access={managed?.connected ? access ?? null : null} /> : connection?.connected && <>
+        {activeTab === "setup" && showSetup ? <Setup access={managed?.connected ? access : null} /> : connection?.connected && <>
           {activeTab === "access" && showAccess && access ? <Access access={access} /> : activeTab === "teams"
             ? <Teams admin={access?.admin} bizUrl={connection.url} teams={overview?.teams} error={overview?.error} loading={loading} reload={load} />
             : activeTab === "business" ? <Business onContext={setContext} /> : <Work />}

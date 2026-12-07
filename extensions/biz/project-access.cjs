@@ -98,8 +98,8 @@ function projectAccess({env = process.env, transport = fetch, now = Date.now, ro
           profile.organization !== env.FYSO_BIZ_ACCESS_ORGANIZATION) {
         throw Error('invalid_biz_profile');
       }
-      // Biz's framework_access userinfo has no email today; when it sends one the panel session checks it.
-      return {subject: profile.sub, ...(typeof profile.email === 'string' && profile.email ? {email: profile.email} : {})};
+      const name = typeof profile.nombre === 'string' ? profile.nombre.trim().slice(0, 200) : '';
+      return {subject: profile.sub, organization: profile.organization, ...(typeof profile.email === 'string' && profile.email ? {email: profile.email} : {}), ...(name && {name})};
     },
 
     async can(profileToken, capability) {

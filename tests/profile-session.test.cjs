@@ -417,12 +417,13 @@ test('the setup status carries the version Biz shows, and records a self-publish
   const managedSetup = {status: () => ({connected: true, version: 'v2', selfPublished: null, paused: null, notices: []}), noteReport: report => seen.push(report.setup.version)};
   const authLogin = {saveProfile() {}, async beginProfile() { return {state: 's', url: 'https://biz.test/oauth/authorize?state=s'}; },
     async finishProfile() { return {accessToken: 't', expiresAt: Date.now() + 3600000}; }};
-  const access = {async identity() { return {subject: 'x'}; }, async report() { return {capabilities: [], admin: true, departments: [], policy: null, reauthorizeRequired: false, setup: {version: 'v3'}}; }};
+  const access = {async identity() { return {subject: 'x', name: 'Ana Pérez', organization: 'org'}; }, async report() { return {capabilities: [], admin: true, departments: [], policy: null, reauthorizeRequired: false, setup: {version: 'v3'}}; }};
   const p = profileSessions({env, auth: authLogin, managedSetup, access});
   const login = await invoke(p, request('/profile/login', 'ana', {method: 'POST'}));
   const cb = await invoke(p, request('/profile/callback?state=s&code=c', 'ana', {cookie: login.headers['Set-Cookie'].split(';')[0]}));
   const out = await invoke(p, request('/profile/setup/status', 'ana', {cookie: cb.headers['Set-Cookie'][1].split(';')[0]}));
   assert.equal(JSON.parse(out.body).bizVersion, 'v3');
+  assert.deepEqual(JSON.parse(out.body).account, {name: 'Ana Pérez', organization: 'org'});
   assert.deepEqual(seen, ['v3']);
 });
 
@@ -882,9 +883,9 @@ test('when the web login names the person by email it must be the Biz account th
 test('the access client passes the email Biz sends in the profile, and omits it otherwise', async () => {
   const {projectAccess} = require('../extensions/biz/project-access.cjs');
   const identity = profile => projectAccess({env, transport: async () => Response.json({sub: 's', scope: 'framework_access', organization: 'org', ...profile})}).identity('t');
-  assert.deepEqual(await identity({}), {subject: 's'});
-  assert.deepEqual(await identity({email: 'ana@example.com'}), {subject: 's', email: 'ana@example.com'});
-  assert.deepEqual(await identity({email: 42}), {subject: 's'});
+  assert.deepEqual(await identity({}), {subject: 's', organization: 'org'});
+  assert.deepEqual(await identity({email: 'ana@example.com'}), {subject: 's', organization: 'org', email: 'ana@example.com'});
+  assert.deepEqual(await identity({email: 42}), {subject: 's', organization: 'org'});
 });
 
 test('a session nobody uses for a week ends and revokes its grant; using it keeps it, even past a week in total', async t => {
@@ -946,4 +947,20 @@ test('a grant that opens no session is revoked: a profile Biz rejects, a refused
     for (let i = 0; i < 5; i++) await new Promise(resolve => setImmediate(resolve));
     assert.deepEqual(revoked, [{clientId: 'c', refreshToken: 'refresh'}], name);
   }
+});
+
+test('explicit reconnect requests consent without changing normal sign-in', async () => {
+  const profiles = profileSessions({
+    env, access: {},
+    auth: { async beginProfile() {
+      return {state: 'reconnect-state', url: 'https://biz.test/oauth/authorize?state=reconnect-state&code_challenge=challenge'};
+    }},
+  });
+  const normal = await invoke(profiles, request('/profile/login', 'ana', {method: 'POST'}));
+  assert.equal(new URL(normal.headers.Location).searchParams.has('prompt'), false);
+  const explicit = await invoke(profiles, request('/profile/login?consent=1', 'ana', {method: 'POST'}));
+  assert.equal(explicit.status, 303);
+  const destination = new URL(explicit.headers.Location);
+  assert.equal(destination.searchParams.get('prompt'), 'consent');
+  assert.equal(destination.searchParams.get('code_challenge'), 'challenge');
 });

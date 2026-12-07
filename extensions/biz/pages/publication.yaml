@@ -1,0 +1,4 @@
+name: {es: Publicar en Fyso Biz, en: Publish to Fyso Biz}
+url: /extensions/biz/panel/index.html
+topbar: true
+visible: {api: profile/setup/publication-pending, field: pending}

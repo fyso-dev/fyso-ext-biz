@@ -116,6 +116,43 @@ test('only an administrator sees Connect and Disconnect for the agent', async ()
   expect(screen.getByText(t('biz.connectAdminOnly'))).toBeTruthy();
 });
 
+test('Biz ignores a cached disconnected state while checking the current connection', async () => {
+  const { Biz } = await import('../screens/Biz');
+  route('GET', accessUrl, undefined, 204);
+  route('GET', '/api/ext/biz/profile/status', undefined, 404);
+  route('POST', teamWorkflow, daguResult(sync));
+  sessionStorage.setItem('biz.cache.overview', JSON.stringify({connection: {connected: false, login: '/agent/login'}}));
+  let resolveOverview;
+  const overview = new Promise(resolve => { resolveOverview = resolve; });
+  const fetch = globalThis.fetch;
+  vi.stubGlobal('fetch', (url, init) => url === teamsUrl ? overview : fetch(url, init));
+  render(<Biz />);
+  expect(screen.getByText(t('biz.connecting'))).toBeTruthy();
+  expect(screen.queryByRole('heading', {name: t('biz.connectTitle')})).toBeNull();
+  resolveOverview(Response.json({connection: {connected: true}, teams: [team]}));
+  await flush();
+  expect(screen.getByRole('heading', {name: team.name})).toBeTruthy();
+});
+
+test('Biz Setup shows a skeleton while access validation is still pending', async () => {
+  const { Biz } = await import('../screens/Biz');
+  route('GET', '/api/ext/biz/profile/status', {connected: true});
+  route('GET', '/api/ext/biz/profile/setup/status', {connected: true, notices: []});
+  route('GET', teamsUrl, {connection: {connected: false, login: '/agent/login'}});
+  let resolveAccess;
+  const accessCheck = new Promise(resolve => { resolveAccess = resolve; });
+  const fetch = globalThis.fetch;
+  vi.stubGlobal('fetch', (url, init) => url === accessUrl ? accessCheck : fetch(url, init));
+  render(<Biz />);
+  await flush();
+  expect(screen.getByText(t('setup.loading')).closest('[aria-busy="true"]')).toBeTruthy();
+  expect(screen.queryByRole('button', {name: t('access.connectButton')})).toBeNull();
+  resolveAccess(Response.json({departments: []}));
+  await flush();
+  expect(screen.queryByText(t('setup.loading'))).toBeNull();
+  expect(screen.getByRole('heading', {name: t('setup.title')})).toBeTruthy();
+});
+
 test('Biz waits for the connection before opening Setup automatically', async () => {
   const { Biz } = await import('../screens/Biz');
   const setupUrl = '/api/ext/biz/profile/setup/status';

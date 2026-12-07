@@ -547,7 +547,7 @@ test('a changed access etag pulls and applies the new version of a held team', a
   assert.equal((await workflow.sync()).status, 'noop');
 });
 
-test('setup sync withdraws a lost department through Bot Architect when no prior team is held', async () => {
+test('setup sync preserves ownership while agent and profile assignments disagree', async () => {
   const {setup: setupSync, writeState, readState} = require('../extensions/biz/managed-setup.cjs');
   const s = setup({tools: ['departamentos_framework', 'listar_equipos', 'exportar_equipo']});
   const env = {FYSO_BIZ_ACCESS_ORGANIZATION: ORG, FYSO_DATA: path.join(s.root, '.data')};
@@ -577,15 +577,14 @@ test('setup sync withdraws a lost department through Bot Architect when no prior
       return '{}';
     }});
   const result = await workflow.sync();
-  assert.deepEqual(result.removed.teams.sort(), ['Soporte', 'Ventas']);
-  assert.deepEqual([...runtime], []);
-  assert.deepEqual(declaration(s.root).bots, []);
-  assert.deepEqual(calls, Array.from({length: 3}, () => ['list', 'plan', 'apply']).flat());
-  assert.ok(Object.values(sync.readState(s.root).departments).every(record => !record.managed));
-  assert.equal(readState(env).etag, report.etag);
+  assert.deepEqual(result.removed.teams, []);
+  assert.deepEqual([...runtime.keys()], lost);
+  assert.deepEqual(calls, []);
+  assert.ok(Object.values(sync.readState(s.root).departments).every(record => record.managed));
+  assert.equal(readState(env).etag, null);
 });
 
-test('setup sync withdraws a lost department when Biz refuses the agent (no current department in its scope)', async () => {
+test('setup sync preserves departments and retries when Biz refuses the agent', async () => {
   const {setup: setupSync, writeState, readState} = require('../extensions/biz/managed-setup.cjs');
   const s = setup({tools: ['departamentos_framework', 'listar_equipos', 'exportar_equipo']});
   const env = {FYSO_BIZ_ACCESS_ORGANIZATION: ORG, FYSO_DATA: path.join(s.root, '.data')};
@@ -610,9 +609,9 @@ test('setup sync withdraws a lost department when Biz refuses the agent (no curr
       return '{}';
     }});
   const result = await workflow.sync();
-  assert.deepEqual(result.removed.teams.sort(), ['Soporte', 'Ventas']);
-  assert.deepEqual([...runtime], []);
-  assert.ok(Object.values(sync.readState(s.root).departments).every(record => !record.managed));
+  assert.deepEqual(result.removed.teams, []);
+  assert.deepEqual([...runtime.keys()], ['Vendedor', 'Agente', 'Triage']);
+  assert.ok(Object.values(sync.readState(s.root).departments).every(record => record.managed));
   assert.equal(readState(env).etag, null, 'the refused delivery is retried on the next sync');
 });
 
@@ -630,9 +629,9 @@ test('a per-team acceso_denegado keeps its bizCode on the team result', async ()
   assert.deepEqual(result.teams[1], {equipoId: 'e2', department: 'Soporte', error: 'remote_error', bizCode: 'acceso_denegado'});
 });
 
-test('setup sync withdraws a lost department when Biz refuses the agent per team, never on another team error', async () => {
+test('setup sync preserves departments on all per-team errors without independent assignment', async () => {
   const {setup: setupSync, writeState, readState} = require('../extensions/biz/managed-setup.cjs');
-  for (const [bizCode, unreadable, withdrawn] of [['acceso_denegado', false, ['Soporte']], ['other', false, []], ['acceso_denegado', true, []]]) {
+  for (const [bizCode, unreadable] of [['acceso_denegado', false], ['other', false], ['acceso_denegado', true]]) {
     const s = setup({tools: ['departamentos_framework', 'listar_equipos', 'exportar_equipo']});
     const env = {FYSO_BIZ_ACCESS_ORGANIZATION: ORG, FYSO_DATA: path.join(s.root, '.data')};
     await s.run({env});
@@ -660,10 +659,10 @@ test('setup sync withdraws a lost department when Biz refuses the agent per team
       }});
     const result = await workflow.sync();
     const label = `${bizCode}${unreadable ? ' unreadable' : ''}`;
-    assert.deepEqual(result.removed?.teams ?? [], withdrawn, label);
-    assert.deepEqual([...runtime.keys()], withdrawn.length ? ['Vendedor'] : ['Vendedor', 'Agente', 'Triage'], label);
+    assert.deepEqual(result.removed?.teams ?? [], [], label);
+    assert.deepEqual([...runtime.keys()], ['Vendedor', 'Agente', 'Triage'], label);
     assert.equal(sync.readState(s.root).departments.Ventas.managed, true, label);
-    assert.equal(Boolean(sync.readState(s.root).departments.Soporte.managed), !withdrawn.length, label);
+    assert.equal(Boolean(sync.readState(s.root).departments.Soporte.managed), true, label);
   }
 });
 
