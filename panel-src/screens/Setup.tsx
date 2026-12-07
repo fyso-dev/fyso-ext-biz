@@ -91,18 +91,20 @@ export function Setup({access}:{access:BizAccess|null|undefined}) {
   };
   const run = async (op:string, body?:object, done?:(r:any)=>void) => {
     if (busy) return;
+    const genericError = ["publish-preview", "publish", "merge"].includes(op) ? "publish_failed" : "setup_failed";
+    const report = (code:string, detail?:string) => fail(code === "setup_failed" ? genericError : code, detail);
     setOperation(op); setMessage(undefined); setReauth(false);
     try {
       const result = await post(op, body);
       setStale(false); setConflicts([]); setNotInstalled(false);
-      if (result.error) { fail(result.error, result.detail); setStale(result.error === "stale_base"); setNotInstalled(result.error === "setup_not_installed"); setConflicts(Array.isArray(result.files) ? result.files : []);
+      if (result.error) { report(result.error, result.detail); setStale(result.error === "stale_base"); setNotInstalled(result.error === "setup_not_installed"); setConflicts(Array.isArray(result.files) ? result.files : []);
         if (result.error === "stale_base" || result.error === "setup_not_installed") setPub(undefined);
         // The project moved after the preview: show the new one, never publish what was not shown.
-        if (result.error === "preview_stale") { const again = await post("publish-preview"); if (again.error) { setPub(undefined); fail(again.error, again.detail); } else { setPub(again); fail("preview_stale"); } }
+        if (result.error === "preview_stale") { const again = await post("publish-preview"); if (again.error) { setPub(undefined); report(again.error, again.detail); } else { setPub(again); fail("preview_stale"); } }
       } else done?.(result);
       await load();
     } catch {
-      fail("setup_failed");
+      fail(genericError);
     } finally {
       setOperation(undefined);
     }

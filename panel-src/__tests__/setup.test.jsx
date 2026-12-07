@@ -146,6 +146,19 @@ test.each(setupErrors)('localizes %s in a publish error and stored notice', asyn
   assertNoCodes();
 });
 
+test.each(['generic response', 'network failure'])('reports a publish failure alongside the applied setup (%s)', async failure => {
+  serveStatus(status());
+  await mount();
+  if (failure === 'network failure') fakeFetch.mockRejectedValueOnce(new Error('offline'));
+  else post('publish-preview', { error: 'setup_failed', detail: 'Gateway unavailable' }, 502);
+  await click(t('setup.publish'));
+  const alert = within(screen.getByRole('alert'));
+  expect(alert.getByText(failure === 'network failure'
+    ? t('setup.errors.publish_failed')
+    : `${t('setup.errors.publish_failed')} (Gateway unavailable)`)).toBeTruthy();
+  expect(screen.getByText('Conectado. Setup v2 aplicado.')).toBeTruthy();
+});
+
 test('shows no access when a signed-in person has never received setup', async () => {
   serveStatus(status({
     connected: false, version: null, shownVersion: null, appliedAt: null,
