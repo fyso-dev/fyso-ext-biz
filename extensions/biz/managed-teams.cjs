@@ -11,6 +11,7 @@
 const fs = require('node:fs'), path = require('node:path'), {execFileSync} = require('node:child_process');
 const sync = require('./teams-sync.cjs');
 const biz = require('./biz.cjs');
+const departmentsSection = require('./team-departments.cjs');
 
 const OWNER = 'biz';
 const ERRORS = ['managed_bots_not_supported', 'managed_teams_not_supported', 'organization_mismatch', 'project_not_assigned',
@@ -57,12 +58,17 @@ async function departmentTeams(mcp, env) {
   const result = await mcp.call('departamentos_framework', {});
   if (!result || !Array.isArray(result.departamentos)) throw Error('unexpected_response');
   if (result.organizacion !== env.FYSO_BIZ_ACCESS_ORGANIZATION) throw Error('organization_mismatch');
-  const seen = new Map();
+  const seen = new Map(), teamDepartments = new Map();
   const departments = result.departamentos.map(d => {
-    for (const team of teamList(d?.equipos)) if (!seen.has(team.equipoId)) seen.set(team.equipoId, team);
-    return {id: String(d?.departamento_id ?? ''), name: d?.nombre ?? null};
+    const department = {id: String(d?.departamento_id ?? ''), name: d?.nombre ?? null};
+    for (const team of teamList(d?.equipos)) {
+      if (!seen.has(team.equipoId)) seen.set(team.equipoId, team);
+      // A team in several departments lists all of them in its brief (team-departments.cjs).
+      teamDepartments.set(team.equipoId, [...(teamDepartments.get(team.equipoId) || []), department]);
+    }
+    return department;
   });
-  return {project: null, departments, teams: [...seen.values()]};
+  return {project: null, departments, teams: [...seen.values()], teamDepartments};
 }
 
 /** The project's teams as Biz assigned them (legacy path), checked against this install's answers. */
@@ -118,6 +124,7 @@ async function deliver({mcp, root, env = process.env, tpl, helper, actions, git,
   if (!offered) throw Error('managed_teams_not_supported');
   const assignment = byDepartment ? await departmentTeams(mcp, env) : await assignedTeams(mcp, env);
   const {project, departments: assigned} = assignment;
+  const departmentsOf = team => assignment.teamDepartments?.get(team.equipoId) || [];
   const teams = allowedIds ? assignment.teams.filter(team => allowedIds.has(team.equipoId)) : assignment.teams;
   // Biz's current versions, to skip a team that is already applied.
   const versions = {};
@@ -151,6 +158,7 @@ async function deliver({mcp, root, env = process.env, tpl, helper, actions, git,
   for (const team of teams) {
     const entry = recordById(state, team.equipoId), record = entry?.[1];
     const current = record && !record.pending && versions[team.equipoId] != null && versions[team.equipoId] === record.version
+      && departmentsSection.same(record.departments, departmentsOf(team))
       && declared.has(entry[0]) && (record.bots || []).every(name => declared.get(entry[0]).has(name))
       && await localDigest(tpl, root, entry[0], record.digest) === record.digest;
     if (current) { owned.set(entry[0], record.bots || []); results.push({equipoId: team.equipoId, department: entry[0], version: record.version, applied: false}); }
@@ -160,7 +168,7 @@ async function deliver({mcp, root, env = process.env, tpl, helper, actions, git,
   for (const team of todo) {
     let pulled;
     try {
-      pulled = await retryPull(() => sync.pull({mcp, root, tpl, equipoId: team.equipoId, overwrite: true, unattended: true, git, yaml}));
+      pulled = await retryPull(() => sync.pull({mcp, root, tpl, equipoId: team.equipoId, overwrite: true, unattended: true, git, yaml, departments: departmentsOf(team)}));
       const proposed = new Map(owned);
       proposed.delete(pulled.department);
       proposed.set(pulled.department, pulled.bots.map(bot => bot.name));
