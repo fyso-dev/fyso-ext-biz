@@ -1,8 +1,9 @@
 // Viewer-scoped panel API (C3). The agent connection belongs to one person, but several people sign in to the
 // panel. When Biz-managed access is on, each request is resolved to the signed-in person's departments (the
 // `departments` of their access report) and the department routes of api.cjs serve only those; writes only where
-// the person is a Leader or Member. Without that information (managed access off, a local caller on the private
-// socket, an administrator, a Biz that sends no departments) the scope is `null` and nothing changes.
+// the person is a Leader or Member. A person with an empty department list gets an empty scope (nothing). Without that information
+// (managed access off, a local caller on the private socket, an administrator, a Biz whose report has no `departments`) the scope is
+// `null` and nothing changes.
 const WRITE_ROLES = new Set(['lider', 'miembro']);
 const KNOWN_ROLES = new Set(['lider', 'miembro', 'lectura']);
 
@@ -16,7 +17,9 @@ function writable(role) {
 
 /** `{departments: Map(id -> {id, name, role, write, teams})}` of an access report, or `null` when it does not scope. */
 function scopeOf(report) {
-  if (!report || report.admin === true || !Array.isArray(report.departments) || !report.departments.length) return null;
+  // A report with no `departments` field (an older Biz) does not scope. One that carries the field, even empty, does: a
+  // person with no department sees and writes nothing.
+  if (!report || report.admin === true || !Array.isArray(report.departments)) return null;
   return {departments: new Map(report.departments.map(d => [d.id, {
     id: d.id, name: d.name, write: writable(d.role), teams: (d.teams || []).map(team => team.id),
     role: d.role ? (KNOWN_ROLES.has(d.role.id) ? d.role.id : 'custom') : null}]))};

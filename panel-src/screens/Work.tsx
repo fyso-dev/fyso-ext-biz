@@ -16,12 +16,12 @@ export function Work({anchor}:{anchor?:{department:string; objective:string; lev
   const [data, setData] = useState<WorkStatus>(), [context, setContext] = useState<BizSnapshot>();
   const [department, setDepartment] = useState(''), [ready, setReady] = useState(false), [error, setError] = useState(''), [refresh, setRefresh] = useState(0);
   const contextEpoch = useRef(0);
-  const load = async () => { const value = await read<WorkStatus>('work', async () => undefined); if (!value || value.error) setError('workError'); else { setError(''); setData(value); } };
+  const load = async () => { const value = await read<WorkStatus>('work', async () => undefined); if (!value || value.error) setError(value?.error === 'department_not_allowed' ? 'noDepartments' : 'workError'); else { setError(''); setData(value); } };
   const loadContext = async (id:string) => {
     const current = ++contextEpoch.current; setReady(false);
     const value = await read<BizSnapshot>(`context?department=${encodeURIComponent(id)}`, async () => undefined);
     if (current !== contextEpoch.current) return;
-    if (!value || !Array.isArray(value.departments)) { setError('workError'); return; }
+    if (!value || !Array.isArray(value.departments)) { setError(value?.error === 'department_not_allowed' ? 'noDepartments' : 'workError'); return; }
     setContext(value); setDepartment(value.department || id); setReady(true);
   };
   useEffect(() => { void load(); void loadContext(anchor?.department ?? ''); return () => { contextEpoch.current++; }; }, []);

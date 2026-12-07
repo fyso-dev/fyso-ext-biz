@@ -51,6 +51,8 @@ async function botInfo(bot, port) {
 const allowed = (scope, id) => !scope || scope.departments.has(id);
 const writable = (scope, id) => !scope || scope.departments.get(id)?.write === true;
 const refuse = () => Error('department_not_allowed');
+// A person with no department at all (an empty scope) reaches none of the department routes, and Biz is not contacted.
+const SCOPED_ROUTES = new Set(['GET /context', 'GET /department', 'GET /objective', 'GET /work', 'GET /requests', 'GET /request', 'GET /notes', 'GET /wiki', 'GET /wiki/page']);
 // The departments the person may see, with their role, instead of every department the connection reaches.
 function scopedContext(data, scope) {
   if (data.department && !allowed(scope, data.department)) throw refuse();
@@ -226,7 +228,11 @@ function api({env = process.env, transport = fetch, now = Date.now, viewer = asy
     }
     if (req.method === 'POST' && url.pathname === '/context/share') return shareNote(req, send);
     if (!route) { send(404, {error:'not_found'}); return; }
-    try { send(200, await route(url.searchParams, await scopeOf(req))); }
+    try {
+      const scope = await scopeOf(req);
+      if (scope && !scope.departments.size && SCOPED_ROUTES.has(`${req.method} ${url.pathname}`)) throw refuse();
+      send(200, await route(url.searchParams, scope));
+    }
     catch (error) {
       // Same structured failure the Dagu workflows print; never internal details.
       const code = error.bizCode === 'acceso_denegado' ? error.bizCode : biz.ERRORS.includes(error.message) ? error.message : 'operation_failed';

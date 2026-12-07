@@ -66,8 +66,9 @@ test('the viewer scope: Leader and Member write, read-only does not, custom role
   assert.equal(writable({id:'x', levels:{agentes:2}}), true); assert.equal(writable({id:'x', levels:{agentes:1, objetivos:1}}), false);
   assert.deepEqual([...member.departments.values()].map(d => [d.id, d.role, d.write]), [['dA', 'miembro', true], ['dB', 'lectura', false]]);
   assert.equal(scopeOf({admin:true, departments:[{...A, role:role('lectura'), teams:[]}]}), null);
-  // No departments information: today's behavior.
-  assert.equal(scopeOf({admin:false, departments:[]}), null);
+  // A report without the `departments` field (an older Biz) does not scope; one that carries it empty scopes to nothing.
+  assert.equal(scopeOf({admin:false}), null);
+  assert.equal(scopeOf({admin:false, departments:[]}).departments.size, 0);
 });
 
 test('viewerScope resolves the gateway user, fails closed for a person it cannot read and never scopes local callers or other modes', async () => {
@@ -177,4 +178,21 @@ test('profile sessions report nothing for a web user without a live session', as
   const {profileSessions} = require('../extensions/biz/profile-session.cjs');
   const profiles = profileSessions({env:{...environment(), FYSO_BIZ_ACCESS_ORGANIZATION:'acme'}, access:{report:async () => { throw Error('not asked'); }}, managedSetup:{}});
   assert.equal(await profiles.report('nobody'), null);
+});
+
+test('a non-admin with no departments reads and writes nothing and Biz is not contacted; admins and reports without the field stay unscoped', async () => {
+  const profiles = {report:async user => ({ana:{admin:false, departments:[]}, root:{admin:true, departments:[]}, old:{admin:false}}[user] ?? null)};
+  const viewer = viewerScope({env:{FYSO_BIZ_ACCESS_ORGANIZATION:'acme'}, profiles});
+  const as = user => async req => viewer({...req, headers:{'remote-user':user}});
+  const reads = ['/context?department=', '/context?department=dA', '/department?department=dA', '/objective?id=o-dA&department=dA', '/work', '/requests', '/notes?department=dA', '/wiki'];
+  const fake = fakeBiz(), refused = api({env:environment(), transport:fake.transport, viewer:as('ana')});
+  for (const url of reads) assert.deepEqual(await request(refused, 'GET', url), {error:'department_not_allowed'}, url);
+  assert.deepEqual(await request(refused, 'POST', '/work', {title:'T', instructions:'I', department:'dA'}), {error:'department_not_allowed'});
+  assert.deepEqual(await request(refused, 'POST', '/context/share', {path:'a.md', department:'dA', type:'contexto', title:'T', text:'X'}), {error:'department_not_allowed'});
+  assert.equal(fake.calls.length, 0, 'Biz is never contacted');
+  for (const user of ['root', 'old']) {
+    const handler = api({env:environment(), transport:fakeBiz().transport, viewer:as(user)});
+    assert.equal((await request(handler, 'GET', '/context?department=dB')).department, 'dB', user);
+    assert.deepEqual(await request(handler, 'POST', '/work', {title:'T', instructions:'I', department:'dA'}), {id:'new'}, user);
+  }
 });

@@ -378,7 +378,7 @@
     "syncReadOnly": "Your access to this project is read-only: the departments sync is run by someone who can change the project.",
     "tabDepartment": "Department",
     "departmentNotAllowed": "Your role does not include this department in Fyso Business.",
-    "noDepartments": "You are not in any department yet.",
+    "noDepartments": "You have no departments assigned in Fyso Business.",
     "departmentScope": "You see and act only in the departments where you have a role.",
     "readOnlyNotice": "You have read-only access in {{department}}: you can see the board, but not create Requests in this department.",
     "progressFormula": "Progress = (current − initial) / (target − initial)",

@@ -378,7 +378,7 @@
     "syncReadOnly": "Tu acceso a este proyecto es de solo lectura: la sincronización de departamentos la ejecuta quien puede modificar el proyecto.",
     "tabDepartment": "Departamento",
     "departmentNotAllowed": "Tu rol no incluye este departamento en Fyso Business.",
-    "noDepartments": "Todavía no estás en ningún departamento.",
+    "noDepartments": "No tenés departamentos asignados en Fyso Business.",
     "departmentScope": "Ves y actuás solo en los departamentos donde tenés rol.",
     "readOnlyNotice": "Tenés solo lectura en {{department}}: podés ver el tablero, pero no crear Solicitudes en este departamento.",
     "progressFormula": "Avance = (actual − inicial) / (meta − inicial)",

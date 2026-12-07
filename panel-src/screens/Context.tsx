@@ -18,14 +18,14 @@ export function Context() {
   const [department, setDepartment] = useState("");
   const [query, setQuery] = useState(""), [type, setType] = useState("");
   const [data, setData] = useState<BizNotes>();
-  const [failed, setFailed] = useState(false), [sharing, setSharing] = useState(false), [shared, setShared] = useState("");
+  const [none, setNone] = useState(false), [failed, setFailed] = useState(false), [sharing, setSharing] = useState(false), [shared, setShared] = useState("");
   const epoch = useRef(0);
 
   useEffect(()=>{
     let live = true;
     void read<BizSnapshot>("context?department=", async()=>undefined).then(value=>{
       if (!live) return;
-      if (!value || !Array.isArray(value.departments)) setFailed(true); else { setSnapshot(value); setDepartment(value.department || ""); }
+      if (!value || !Array.isArray(value.departments)) { setFailed(true); setNone(value?.error === "department_not_allowed"); } else { setSnapshot(value); setDepartment(value.department || ""); }
     });
     return ()=>{ live = false; };
   }, []);
@@ -43,7 +43,7 @@ export function Context() {
   // eslint-disable-next-line react-hooks/exhaustive-deps
   useEffect(()=>{ if (snapshot) void load(); return ()=>{ epoch.current++; }; }, [snapshot, department, search, type]);
 
-  if (failed && !snapshot) return <Notice tone="down">{t("biz.context.error")}</Notice>;
+  if (failed && !snapshot) return <Notice tone="down">{t(none ? "biz.noDepartments" : "biz.context.error")}</Notice>;
   if (!snapshot) return <Loading text={t("biz.loading")} />;
   const name = snapshot.departments.find(d=>d.id === department)?.name;
   // The context lists the person's own departments, each flagged `write: false` for a read-only role (viewer.cjs); the extension checks it again on the server.

@@ -540,7 +540,7 @@ test('Business starts again from the person\'s own departments when the remember
   route('GET', contextUrl, { error: 'department_not_allowed' });
   render(<Business onContext={quiet} />);
   await flush();
-  alert(t('biz.departmentNotAllowed'));
+  alert(t('biz.noDepartments'));
 });
 
 test('Business keeps the dashboard when the levers read fails, and says so', async () => {

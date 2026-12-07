@@ -52,7 +52,7 @@ export function Business({onContext, bizUrl, onOpenWork, onAdvance}:{onContext:(
     setLoading(false);
     // A department remembered from an earlier visit may no longer be the person's: start again from their own.
     if (result?.error === "department_not_allowed" && id) { remember(LAST, ""); setData(undefined); void refresh(""); return; }
-    if (!result || !Array.isArray(result.departments)) { setFailed(result?.error === "department_not_allowed" ? "biz.departmentNotAllowed" : result ? "biz.connectionError" : "biz.teamErrors.workflow_not_started"); return; }
+    if (!result || !Array.isArray(result.departments)) { setFailed(result?.error === "department_not_allowed" ? "biz.noDepartments" : result ? "biz.connectionError" : "biz.teamErrors.workflow_not_started"); return; }
     setDepartments(result.departments);
     setData(result); onContext(result);
     remember(`context:${id}`, result); remember(LAST, id);

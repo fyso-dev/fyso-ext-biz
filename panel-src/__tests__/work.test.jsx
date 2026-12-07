@@ -203,3 +203,13 @@ test('requests that could not be delivered for lack of a bot are announced, and 
   await flush();
   expect(screen.getByRole('alert').textContent).toContain(t('biz.workError'));
 });
+
+test('a person with no department gets the notice instead of a department selector', async () => {
+  route('GET', '/api/ext/biz/work', { error: 'department_not_allowed' });
+  route('GET', '/api/ext/biz/context?department=', { error: 'department_not_allowed' });
+  const { Work } = await import('../screens/Work');
+  render(<Work />);
+  await flush();
+  expect(screen.getByRole('alert').textContent).toContain(t('biz.noDepartments'));
+  expect(screen.queryByLabelText(t('biz.department'))).toBeNull();
+});
