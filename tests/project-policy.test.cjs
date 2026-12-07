@@ -127,6 +127,37 @@ test('separates workflow metadata, execution, outputs, and extension actions', a
   assert.equal(await check(handler, '/api/dagu/dags/invoice'), 403);
 });
 
+test('panel members can load the Marketplace catalog with only panel access', async () => {
+  let session = {accessToken: 'person'};
+  let capabilities = ['app:panel'];
+  let frozen = false;
+  const handler = projectPolicy({
+    env, profiles: {current: () => session},
+    access: {report: async () => ({capabilities, frozen})},
+  });
+  const start = '/api/dagu/dags/fyso-ext-catalog/start';
+  const run = '/api/dagu/dag-runs/fyso-ext-catalog/run_1';
+  const post = {method: 'POST'};
+  assert.equal(await check(handler, start, post), 204);
+  assert.equal(await check(handler, '/api/dagu/dags/fyso-ext-catalog/dag-runs'), 204);
+  assert.equal(await check(handler, run), 204);
+  assert.equal(await check(handler, `${run}/outputs`), 204);
+  for (const workflow of ['fyso-ext-install', 'fyso-ext-remove', 'fyso-ext-catalog-copy']) {
+    assert.equal(await check(handler, `/api/dagu/dags/${workflow}/start`, post), 403);
+    assert.equal(await check(handler, `/api/dagu/dag-runs/${workflow}/run_1/outputs`), 403);
+  }
+  assert.equal(await check(handler, '/api/dagu/dags/fyso-ext-catalog/enqueue', post), 403);
+  assert.equal(await check(handler, run, post), 403);
+  frozen = true;
+  assert.equal(await check(handler, start, post), 403);
+  frozen = false;
+  capabilities = [];
+  assert.equal(await check(handler, start, post), 403);
+  assert.equal(await check(handler, run), 403);
+  session = null;
+  assert.equal(await check(handler, start, post), 403);
+});
+
 test('revokes the linked session before forwarding native web logout', async () => {
   const revocations = [];
   const handler = projectPolicy({env, profiles: {
