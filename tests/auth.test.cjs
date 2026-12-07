@@ -226,3 +226,17 @@ test('signing out revokes a panel grant at Biz only on its own origin, best effo
   }
   assert.deepEqual(revoked, ['refresh-x']);
 });
+
+test('managed panel OAuth requests the environment organization', async (t) => {
+  const e = {...env(), FYSO_BIZ_ACCESS_ORGANIZATION: 'globex'};
+  t.after(() => fs.rmSync(e.FYSO_DATA, {recursive: true, force: true}));
+  const {transport} = server();
+  const auth = store({env: e, transport});
+  const panel = await auth.beginProfile('http://panel.demo.localhost:6100/extensions/biz/oauth/callback');
+  const desktop = await auth.beginLoopbackProfile('http://127.0.0.1:6100/callback');
+  const agent = await auth.begin(addresses(e).callback);
+  for (const request of [panel, desktop]) {
+    assert.equal(new URL(request.url).searchParams.get('organization'), 'globex');
+  }
+  assert.equal(new URL(agent.url).searchParams.has('organization'), false);
+});
