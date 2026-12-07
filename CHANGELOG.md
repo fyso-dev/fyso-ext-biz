@@ -4,6 +4,9 @@ Versions are the Git tags of this repository. Earlier releases are described in 
 
 ## Unreleased
 
+- Work tab: dispatch by department. `project/biz-dispatch.json` maps each department to a project bot with a default bot for every other one (the single-target file is read as the default and migrates when the panel saves). A request with no bot for its department is skipped with a recorded reason, never reserved.
+- Work tab: the Requests card lists a department's requests with state, agent, progress, evidence and a link to answer in Fyso Business; New request can leave the destination to the department (any agent of a Member or Leader) and the extension API refuses departments where the viewer's role does not write.
+
 - Teams publication checks exported souls, briefs and skills with the project's pinned Gitleaks and blocks machine-specific paths before upload.
 - Department sync withdraws delivered bots when an active person loses access to the department. It preserves local departments on name conflicts, reports each failed team, and retries failed delivery on the next sync.
 - The local teams sweep covers secret refusal, a local name conflict, withdrawal through the scheduled workflow, and delivery of an accepted proposal when the Biz lead seed is available.

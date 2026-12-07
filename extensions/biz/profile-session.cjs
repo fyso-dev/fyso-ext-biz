@@ -624,7 +624,13 @@ function profileSessions({env = process.env, auth = store({env}), access = proje
     return found && touch(await fresh(found));
   }
 
-  return {handle, current, forUser, remote, revoke};
+  /** The access report (as behind GET /profile/access) of the person signed in at this browser, or null. */
+  async function report(req) {
+    const session = await current(req);
+    return session ? reportOf(access, session.accessToken) : null;
+  }
+
+  return {handle, current, forUser, remote, revoke, report};
 }
 
 module.exports = {profileSessions};

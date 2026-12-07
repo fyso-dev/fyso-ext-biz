@@ -179,10 +179,68 @@ function normalizeVision(data) {
   };
 }
 module.exports = {client, collect, endpoint, vision, normalizeVision, krProgress};
+// --- Requests of a department (`listar_solicitudes`, `ver_solicitud`) --------------------------------------------
+// States the panel shows: pending, in_progress, question (waits for a person), done, failed.
+const WAITING = new Set(['blocked', 'awaiting_feedback']);
+const first = (...values) => values.find(value => typeof value === 'string' && value) || '';
+function lastUpdate(updates) {
+  return list(updates).filter(u => u && typeof u === 'object').reduce((latest, u) =>
+    !latest || Date.parse(u.ocurrioEn) >= Date.parse(latest.ocurrioEn) ? u : latest, null);
+}
+/** One state from Biz's task state and the executor's last reported status (a pending task has no live execution). */
+function requestState({estado, supervisor, attention}) {
+  if (estado === 'done') return 'done';
+  if (estado === 'failed' || estado === 'cancelled') return 'failed';
+  if (estado === 'pending' || estado === 'draft' || !estado) return 'pending';
+  if (estado === 'awaiting_acceptance' || attention === true || WAITING.has(supervisor)) return 'question';
+  return supervisor === 'failed' ? 'failed' : 'in_progress';
+}
+/** Biz's own page for a request, where a person answers or decides. */
+const requestLink = (origin, id) => `${origin}/trabajo?solicitud=${encodeURIComponent(id)}`;
+function normalizeRequest(r) {
+  const updates = list(r.supervisorUpdates), last = lastUpdate(updates);
+  const state = requestState({estado:string(r.estado || r.status), supervisor:string(last?.estado || r.supervisorStatus), attention:r.needsAttention});
+  return {id:string(r.id), title:string(r.titulo), state, department:first(r.departamentoId, r.departamento_id), krId:first(r.keyResultId, r.key_result_id),
+    leverId:first(r.palancaId, r.palanca_id), agent:first(r.agenteNombre, r.agenteDestino?.nombre), requestedBy:string(r.solicitadoPor),
+    createdAt:string(r.createdAt), updatedAt:string(r.supervisorUpdatedAt || last?.ocurrioEn || r.createdAt)};
+}
+/**
+ * The requests Biz lists for this connection, newest first. `departments` (a Set of ids, or null for all) narrows them
+ * to the departments the viewer may read; `department` to one. Planning tasks, hidden and department-less ones are left out.
+ */
+async function requests(mcp, {department = '', departments = null} = {}) {
+  await mcp.initialize();
+  const data = await mcp.call('listar_solicitudes');
+  const all = [...list(data.local), ...list(data.cloud)].filter(r => r && typeof r === 'object' && r.oculta !== true && r.runnerTaskKind !== 'plan_objetivo').map(normalizeRequest)
+    .filter(r => r.id && r.department && (!departments || departments.has(r.department)) && (!department || r.department === department));
+  all.sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
+  return {requests:all.slice(0, LIMIT), truncated:all.length > LIMIT};
+}
+const evidenceOf = value => {
+  const text = string(value);
+  try { const url = new URL(text); if (['https:', 'http:'].includes(url.protocol)) return {name:decodeURIComponent(url.pathname.split('/').filter(Boolean).at(-1) || url.hostname), url:url.href}; } catch { /* a plain name */ }
+  return {name:text};
+};
+/** One request with its progress (`ver_solicitud`): steps oldest first, evidence and whether it waits for a person. */
+async function request(mcp, id, {origin = ''} = {}) {
+  if (!/^[A-Za-z0-9_-]{1,200}$/.test(id || '')) throw Error('invalid_request');
+  await mcp.initialize();
+  const data = await mcp.call('ver_solicitud', {solicitud_id:id});
+  if (data.id !== id) throw Error('request_mismatch');
+  const waiting = requestState({estado:string(data.estado), supervisor:string(data.estadoSupervisor)}) === 'question';
+  return {id, department:string(data.departamentoId), state:requestState({estado:string(data.estado), supervisor:string(data.estadoSupervisor)}), waiting,
+    agent:first(data.tomadaPor, data.agenteDestino), objective:data.objetivo ? string(data.objetivo.nombre) : '', requestedBy:string(data.solicitadaPor),
+    createdAt:string(data.creadaEn),
+    steps:list(data.actividad).slice(0, 50).map(a => ({at:string(a.ocurrioEn), status:string(a.estado), text:string(a.mensaje)})).reverse(),
+    plan:list(data.plan?.pasos).slice(0, 50).map(p => ({title:string(p.titulo), status:string(p.estado)})),
+    evidence:list(data.evidencia).slice(0, 50).map(evidenceOf), link:requestLink(origin, id)};
+}
+Object.assign(module.exports, {requests, request, normalizeRequest, requestState, requestLink});
+
 const ERRORS = ['invalid_origin','missing_token','access_denied','remote_unavailable','connection_failed','response_too_large','invalid_response','remote_error','tool_denied','incomplete_catalog','context_not_supported','department_mismatch',
   'not_connected','oauth_not_supported','refresh_busy','teams_not_supported','unsupported_format','invalid_export','invalid_team_file','name_conflict','no_model','team_conflict','uncommitted_changes','secret_detected','secret_scan_failed','unsafe_path','name_taken',
   'templates_not_supported','publish_not_supported','unknown_department','version_conflict','conflict','no_package','departamento_requerido','acceso_denegado','unexpected_response',
-  'proposals_not_supported','linked_to_biz','not_renamed','not_published','biz_http_error','operation_failed'];
+  'invalid_request','request_mismatch','proposals_not_supported','linked_to_biz','not_renamed','not_published','biz_http_error','operation_failed'];
 // A personal token (sops) wins; otherwise the grant from the panel's OAuth login.
 async function token(env = process.env) {
   if (env.BOT_FYSO_BIZ_TOKEN) return {token:env.BOT_FYSO_BIZ_TOKEN, oauth:false};

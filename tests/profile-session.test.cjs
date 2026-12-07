@@ -74,6 +74,10 @@ test('binds the one-time OAuth callback and session to the authenticated browser
   const session = sessionCookie.split(';')[0];
   assert.equal((await profiles.current(request('/', 'ana', {cookie: session}))).subject, 'person-1');
   assert.equal((await profiles.current(request('/', 'luis', {cookie: session}))), null);
+  // `report` is the access report behind /profile/access, for the person of this browser only.
+  assert.deepEqual((await profiles.report(request('/', 'ana', {cookie: session}))).departments, []);
+  assert.equal(await profiles.report(request('/', 'luis', {cookie: session})), null);
+  assert.equal(await profiles.report(request('/', 'ana')), null);
   const report = await invoke(profiles, request('/profile/access', 'ana', {cookie: session}));
   assert.deepEqual(JSON.parse(report.body), {
     capabilities: ['app:panel', 'app:mcp'], remoteCredentialPath: '/api/ext/biz/profile/mcp-token',

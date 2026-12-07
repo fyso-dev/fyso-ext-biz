@@ -289,26 +289,6 @@ test('Teams renders loading, a populated card and the list error', async () => {
   alert(t('biz.teamErrors.connection_failed'));
 });
 
-test('Work loads available work and reports a failed work fetch', async () => {
-  const { Work } = await import('../screens/Work');
-  route('GET', contextUrl, context);
-  route('GET', workUrl, {
-    enabled: true, target: { kind: 'bot', target: 'agent' }, identity: 'Fixture project',
-    available: [{ id: 'request', title: 'Review incoming requests' }], entries: [],
-  });
-  render(<Work />);
-  expect(screen.getByText(t('biz.loading'))).toBeTruthy();
-  await flush();
-  expect(screen.getByRole('option', { name: department.name }).selected).toBe(true);
-  expect(screen.getByText('Review incoming requests')).toBeTruthy();
-
-  cleanup();
-  route('GET', workUrl, { error: 'unavailable' }, 503);
-  render(<Work />);
-  await flush();
-  alert(t('biz.workError'));
-});
-
 test('Teams disables download, update and review for a read-only member', async () => {
   const { Teams } = await import('../screens/Teams');
   route('GET', accessUrl, { capabilities: ['workflow:ext-biz-team:read'] });
@@ -423,14 +403,15 @@ test('Business renders the progress the extension computed with Biz\'s formula',
 
 const leverContext = { ...context, objectives: [{ id: 'o1', name: 'Objective', status: 'activo', progress: 0, keyResults: [] }] };
 const lever = (id, status, trigger) => ({ id, name: `Lever ${id}`, status, trigger, krId: 'kr', description: '', hypothesis: '', assignment: 'cualquier_agente', requests: [] });
-const workStatus = { enabled: true, target: { kind: 'bot', target: 'agent' }, identity: 'Fixture project', available: [], entries: [] };
+const workStatus = { enabled: true, default: { kind: 'bot', target: 'agent' }, departments: {}, identity: 'Fixture project', skipped: [], entries: [] };
 
 async function openLevers(levers) {
   const { Work } = await import('../screens/Work');
   route('GET', contextUrl, leverContext);
   route('GET', workUrl, workStatus);
+  route('GET', `/api/ext/biz/requests?department=${department.id}`, { requests: [], truncated: false });
   route('GET', '/api/ext/biz/objective?id=o1', { objectiveId: 'o1', name: 'Objective', paused: false, pending: false, checkin: null, levers, decisions: [], truncated: false });
-  render(<Work />);
+  render(<Work access={null} />);
   await flush();
   fireEvent.change(screen.getByLabelText(t('biz.workObjective')), { target: { value: 'o1' } });
   await flush();
@@ -442,7 +423,7 @@ test('Work anchors only on approved or reinforced levers with a recurring trigge
     lever('single', 'aprobada', 'single'), lever('proposed', 'propuesta', 'recurring'), lever('cut', 'cortada', 'recurring'),
   ]);
   const offered = screen.getAllByRole('option').map(o => o.textContent).filter(n => n.startsWith('Lever '));
-  expect(offered).toEqual(['Lever recurring', 'Lever reinforced', 'Lever unknown']);
+  expect(offered).toEqual(['Lever recurring · aprobada', 'Lever reinforced · reforzada', 'Lever unknown · aprobada']);
 });
 
 test('Work shows Biz\'s specific refusal for a lever and never treats it as uncertain', async () => {
@@ -451,7 +432,7 @@ test('Work shows Biz\'s specific refusal for a lever and never treats it as unce
   fireEvent.change(screen.getByLabelText(t('biz.workAnchor')), { target: { value: 'lever:once' } });
   fireEvent.change(screen.getByLabelText(t('biz.workTitle')), { target: { value: 'Title' } });
   fireEvent.change(screen.getByLabelText(t('biz.workInstructions')), { target: { value: 'Do it' } });
-  fireEvent.click(screen.getAllByRole('button', { name: t('biz.workCreate') }).at(-1));
+  fireEvent.click(screen.getByRole('button', { name: t('biz.workCreate') }));
   await flush();
   alert(t('biz.workRefusals.palanca_disparo_unico'));
   expect(screen.queryByText(t('biz.workCreateUncertain'))).toBeNull();

@@ -137,7 +137,7 @@ export function Biz() {
         {activeTab === "setup" && showSetup ? <Setup access={managed?.connected ? access : null} /> : connection?.connected && <>
           {activeTab === "access" && showAccess && access ? <Access access={access} /> : activeTab === "teams"
             ? <Teams admin={access?.admin} bizUrl={connection.url} teams={overview?.teams} error={overview?.error} loading={loading} reload={load} />
-            : activeTab === "business" ? <Business onContext={setContext} /> : <Work />}
+            : activeTab === "business" ? <Business onContext={setContext} /> : <Work access={access} />}
           {activeTab === "teams" && connection.method === "oauth" && <Mail />}
         </>}
       </div>
