@@ -3,7 +3,10 @@ name: fyso-biz
 description: Work with the connected Fyso Biz organization's objectives, KPIs and requests, and take requests addressed to this project's agent.
 ---
 Use the native `fyso-biz` MCP. Read `contexto` before proposing work. When more
-than one department is available, ask which department to use. Discover available
+than one department is available, ask which department to use. A bot that
+belongs to a Biz team finds the team's departments in its team brief (the
+"Fyso Biz departments" section): anchor every read and write to one of them
+explicitly with `departamento_id`, and with several use the request's department. Discover available
 tools rather than inventing palanca APIs. Read objectives and their Key Results;
 read `vision_objetivo` before working on an objective: preserve the returned
 version, plan state, assigned palancas and pending check-in. Work on your assigned

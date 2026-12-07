@@ -17,6 +17,8 @@ function relay() {
 
 test('the allow-list holds reads and the work cycle, never person-side decisions', () => {
   for (const name of ['solicitudes_disponibles', 'tomar_solicitud', 'soltar_solicitud', 'registrar_avance', 'subir_evidencia', 'cerrar_solicitud', 'crear_nota', 'crear_solicitud', 'guardar_plan_objetivo', 'ver_solicitud', 'contexto']) assert.ok(proxy.ALLOWED.has(name), name);
+  // Department discovery and check-in completion are not for bots: Biz assigns the first, a person does the second.
+  for (const name of ['departamentos_framework', 'completar_checkin', 'crear_checkin']) assert.ok(!proxy.ALLOWED.has(name), name);
   for (const name of ['aprobar_palanca', 'aceptar_entrega', 'autorizar_ejecucion', 'responder_decision', 'pedir_cambios', 'cancelar_solicitud', 'ejecutar_accion', 'eliminar_kpi']) assert.ok(!proxy.ALLOWED.has(name), name);
 });
 

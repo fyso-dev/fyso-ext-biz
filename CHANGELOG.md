@@ -4,6 +4,8 @@ Versions are the Git tags of this repository. Earlier releases are described in 
 
 ## Unreleased
 
+- Feature (C1): a managed or downloaded team's brief ends with a generated, delimited "Fyso Biz departments" section (id and name of each department of the team, from `departamentos_framework`) telling its bots to anchor every Biz read and write to one of them. The section never counts as a local change and is never published or proposed. A change in a team's departments applies it again at the same version.
+- Feature (F1): the `ext-biz-checkin` workflow (weekdays 09:00 by default, `biz_checkin_schedule`) and `mise run biz:checkin` ask each department's bot to prepare its due check-ins (proposal through `guardar_plan_objetivo`, link for the person), once per check-in. Bots still cannot complete a check-in.
 - Teams publication checks exported souls, briefs and skills with the project's pinned Gitleaks and blocks machine-specific paths before upload.
 - Department sync withdraws delivered bots when an active person loses access to the department. It preserves local departments on name conflicts, reports each failed team, and retries failed delivery on the next sync.
 - The local teams sweep covers secret refusal, a local name conflict, withdrawal through the scheduled workflow, and delivery of an accepted proposal when the Biz lead seed is available.
