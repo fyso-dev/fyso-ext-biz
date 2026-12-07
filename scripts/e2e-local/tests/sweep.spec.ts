@@ -31,15 +31,15 @@ async function connect(page: Page, p: typeof admin, who: { email: string; passwo
   await page.waitForURL((u) => u.hostname.startsWith("panel.") && u.hash.includes("extensions/biz"), { timeout: 60_000 });
   return setupTab(page);
 }
-/** Publish through the two-step UI: the preview ("What will be published"), then "Confirm publication". */
+/** Publish through the two-step UI: "Review publication" opens the preview ("Fyso Biz publication preview"), then "Publish to Fyso Biz" confirms. */
 async function publish(page: Page, version: string, evidence?: string) {
   const frame = bizFrame(page);
-  await frame.getByRole("button", { name: /publish this project's setup|publicar el setup/i }).click();
-  const group = frame.getByRole("group", { name: /what will be published|qué se va a publicar/i });
+  await frame.getByRole("button", { name: /review publication|revisar publicación/i }).click();
+  const group = frame.getByRole("group", { name: /fyso biz publication preview|vista previa de la publicación/i });
   await expect(group).toBeVisible({ timeout: 120_000 });
   if (evidence) await shot(page, `${evidence}-preview`);
-  await group.getByRole("button", { name: /confirm publication|confirmar la publicación/i }).click();
-  await expect(frame.getByText(/^(setup (v\d+ )?published\.?|setup (v\d+ )?publicado\.?)$/i)).toBeVisible({ timeout: 120_000 });
+  await group.getByRole("button", { name: /publish to fyso biz|publicar en fyso biz/i }).click();
+  await expect(frame.getByText(/^(configuration (v\d+ )?published to fyso biz\.?|configuración (v\d+ )?publicada en fyso biz\.?)$/i)).toBeVisible({ timeout: 120_000 });
   await expectSetupVersion(page, version);
 }
 /**
