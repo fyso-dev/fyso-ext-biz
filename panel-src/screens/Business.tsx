@@ -58,7 +58,8 @@ export function Business({onContext}:{onContext:(data:BizSnapshot|undefined)=>vo
 
   const format = (v:number|null) => v === null ? "—" : new Intl.NumberFormat(i18n.language).format(v);
   const status = (value:string) => t(`biz.states.${value}`, {defaultValue:value || t("biz.unknown")});
-  const progress = (value:number|null, target:number|null) => value === null || !target ? null : Math.max(0, Math.min(100, Math.round(value / target * 100)));
+  // Progress is computed by the extension with Biz's own formula; the panel only renders it.
+  const percent = (fraction:number|undefined) => Math.round(Math.max(0, Math.min(1, fraction ?? 0)) * 100);
   const department = data?.department ?? "";
 
   return <div className="biz-stack">
@@ -92,10 +93,10 @@ export function Business({onContext}:{onContext:(data:BizSnapshot|undefined)=>vo
         <h2 id="biz-objectives" className="biz-h2">{t("biz.objectives")}</h2>
         {!data.objectives.length && <p className="mute">{t("biz.objectivesEmpty")}</p>}
         {data.objectives.map(o=><article className="card connector-card" key={o.id}>
-          <div className="connector-heading"><h3>{o.name}</h3>{o.status && <span className={`pill ${TONE[o.status] ?? "pill-unk"}`}>{status(o.status)}</span>}</div>
-          {o.keyResults.map(kr=>{ const pct = progress(kr.value, kr.target); return <div className="biz-kr" key={kr.id}>
+          <div className="connector-heading"><h3>{o.name} <span className="hint">{percent(o.progress)}%</span></h3>{o.status && <span className={`pill ${TONE[o.status] ?? "pill-unk"}`}>{status(o.status)}</span>}</div>
+          {o.keyResults.map(kr=>{ const pct = percent(kr.progress); return <div className="biz-kr" key={kr.id}>
             <div className="connector-heading"><span>{kr.name}</span><span className="hint">{format(kr.value)} / {format(kr.target)}</span></div>
-            <div className="biz-bar" role="progressbar" aria-valuemin={0} aria-valuemax={100} aria-valuenow={pct ?? undefined} aria-label={kr.name}><span style={{width:`${pct ?? 0}%`}} /></div>
+            <div className="biz-bar" role="progressbar" aria-valuemin={0} aria-valuemax={100} aria-valuenow={pct} aria-label={kr.name}><span style={{width:`${pct}%`}} /></div>
             {data.requests.filter(r=>r.krId === kr.id).map(r=><span className="hint" key={r.id}>↳ {r.name} · {status(r.status)}</span>)}
           </div>; })}
           {data.capabilities.levers === "available" && <div className="connector-actions"><button type="button" className="btn btn-sm btn-soft" aria-expanded={open === o.id} disabled={planLoading && open !== o.id} onClick={()=>void readPlan(o.id)}>{t(open === o.id ? "biz.hidePlan" : "biz.readPlan")}</button></div>}

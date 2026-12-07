@@ -109,6 +109,15 @@ function client(origin, token, transport = fetch, {oauth = false} = {}) {
 const list = value => Array.isArray(value) ? value : [];
 const string = value => typeof value === 'string' ? value.slice(0,500) : '';
 const number = value => typeof value === 'number' && Number.isFinite(value) ? value : null;
+// Mirrors Biz's progresKr/calcularAvanceObjetivo (src/modules/objetivos/calcular-avance.ts): a fraction in [0,1].
+// No baseline yet (initial or current null) means no measurable progress, exactly as in Biz.
+function krProgress(initial, current, target) {
+  if (initial === null || current === null || target === null) return 0;
+  if (initial === 0 && target === 1) return current >= 1 ? 1 : 0;
+  const range = target - initial;
+  if (range === 0) return current >= target ? 1 : 0;
+  return Math.max(0, Math.min(1, (current - initial) / range));
+}
 const named = item => ({id:string(item.id), name:string(item.nombre || item.titulo)});
 const state = item => ({...named(item), status:string(item.estado)});
 async function collect(mcp, department = '') {
@@ -133,15 +142,17 @@ async function collect(mcp, department = '') {
   capabilities.alignment = names.has('vision_objetivo') ? 'available' : 'unavailable';
   const rawRequests = [...list(requests?.local),...list(requests?.cloud)].filter(r=> !selected || (r.departamentoId || r.departamento_id) === selected);
   const kpis = list(context.kpis), objectives = list(context.objetivos);
-  const rawLevers = [];
   return {
     collectedAt:new Date().toISOString(), organization:string(context.organizacion), url:mcp.origin, departments, department:selected,
     capabilities, warnings, toolCount:tools.length,
-    truncated:[kpis,objectives,rawRequests,rawLevers].some(items=>items.length>LIMIT) || objectives.some(o=>list(o.keyResults).length>LIMIT),
+    truncated:[kpis,objectives,rawRequests].some(items=>items.length>LIMIT) || objectives.some(o=>list(o.keyResults).length>LIMIT),
     kpis:kpis.slice(0,LIMIT).map(k=>({...state(k),value:number(k.valor_actual), unit:string(k.unidad), target:number(k.umbral), targetMax:number(k.umbral_max), operator:string(k.operador), window:number(k.ventana_dias), measuredAt:string(k.medido_en)})),
-    objectives:objectives.slice(0,LIMIT).map(o=>({...state(o), keyResults:list(o.keyResults).slice(0,LIMIT).map(kr=>({...state(kr),kpiId:string(kr.kpi_id),value:number(kr.valor_actual),target:number(kr.meta)}))})),
+    objectives:objectives.slice(0,LIMIT).map(o=>{
+      const all = list(o.keyResults).map(kr=>({...state(kr),kpiId:string(kr.kpi_id),initial:number(kr.valor_inicial),value:number(kr.valor_actual),target:number(kr.meta)}))
+        .map(kr=>({...kr,progress:krProgress(kr.initial,kr.value,kr.target)}));
+      return {...state(o), progress:all.length ? all.reduce((sum,kr)=>sum+kr.progress,0)/all.length : 0, keyResults:all.slice(0,LIMIT)};
+    }),
     requests:rawRequests.slice(0,LIMIT).map(r=>({...state(r),status:string(r.estado || r.status),krId:string(r.keyResultId || r.key_result_id),executor:string(r.executor)})),
-    levers:rawLevers.slice(0,LIMIT).map(state),
   };
 }
 async function vision(mcp, objectiveId) {
@@ -159,13 +170,15 @@ function normalizeVision(data) {
     checkin:data.checkin ? {status:string(data.checkin.estado), expectedAt:string(data.checkin.esperadoEn)} : null,
     levers:list(data.palancas).slice(0,LIMIT).map(p=>({...state(p), name:string(p.nombre || p.titulo || p.descripcion),
       krId:string(p.keyResultId || p.key_result_id),
+      // Biz's `disparo`: `unico` (one request, made by the approval) or `recurrente`. '' when this Biz does not say.
+      trigger:p.disparo?.tipo === 'unico' ? 'single' : p.disparo?.tipo === 'recurrente' ? 'recurring' : '',
       description:string(p.queHace), hypothesis:string(p.hipotesis), assignment:string(p.asignacion?.a),
       requests:list(p.ultimasSolicitudes).slice(0,10).map(state)})),
     decisions:list(data.decisionesAbiertas).slice(0,LIMIT).map(d=>({...state(d),name:string(d.pregunta || d.titulo || d.descripcion)})),
     truncated:list(data.palancas).length>LIMIT || list(data.decisionesAbiertas).length>LIMIT || list(data.palancas).some(p=>list(p.ultimasSolicitudes).length>10),
   };
 }
-module.exports = {client, collect, endpoint, vision, normalizeVision};
+module.exports = {client, collect, endpoint, vision, normalizeVision, krProgress};
 const ERRORS = ['invalid_origin','missing_token','access_denied','remote_unavailable','connection_failed','response_too_large','invalid_response','remote_error','tool_denied','incomplete_catalog','context_not_supported','department_mismatch',
   'not_connected','oauth_not_supported','refresh_busy','teams_not_supported','unsupported_format','invalid_export','invalid_team_file','name_conflict','no_model','team_conflict','uncommitted_changes','secret_detected','secret_scan_failed','unsafe_path','name_taken',
   'templates_not_supported','publish_not_supported','unknown_department','version_conflict','conflict','no_package','departamento_requerido','acceso_denegado','unexpected_response',

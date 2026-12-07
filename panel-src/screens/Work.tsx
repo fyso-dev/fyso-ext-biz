@@ -4,6 +4,8 @@ import type {BizSnapshot, BizPlan} from '../api/biz';
 import {Loading, Notice, Section} from '../components/ui';
 
 type WorkStatus = {error?:string; identity?:string; enabled:boolean; target?:{kind:string;target:string}; available?:{id:string;title:string}[]; entries?:{id:string;state:string;at:string;target:{target:string}}[]};
+// Biz anchors a request only on an approved (or reinforced) lever with a recurring trigger; an unknown trigger (older Biz) is still offered.
+const canAnchor = (l:BizPlan['levers'][number]) => (l.status === 'aprobada' || l.status === 'reforzada') && l.trigger !== 'single';
 export function Work() {
   const {t} = useTranslation(), store = useStore();
   const config = useDaguAction<{ok:boolean}>(store.backend, 'ext-biz-dispatch-config', 'result');
@@ -19,7 +21,7 @@ export function Work() {
   const create = async (event:React.FormEvent) => {
     event.preventDefault(); if (!contextReady) return; setBusy(true); setError(''); setCreated('');
     const payload = {department, title, instructions, ...(anchor.startsWith('kr:') ? {kr:anchor.slice(3)} : anchor.startsWith('lever:') ? {lever:anchor.slice(6)} : {})};
-    try {const response = await fetch('/api/ext/biz/work', {method:'POST',credentials:'same-origin',headers:{'Content-Type':'application/json','Accept':'application/json'},body:JSON.stringify(payload)}); const result = await response.json(); if (!response.ok || result.error) setError(result.error === 'tool_denied' || result.error === 'invalid_input' ? 'workCreateDenied' : 'workCreateUncertain'); else {setCreated(result.id); setTitle(''); setInstructions(''); await load();}} catch {setError('workCreateUncertain');} finally {setBusy(false);}
+    try {const response = await fetch('/api/ext/biz/work', {method:'POST',credentials:'same-origin',headers:{'Content-Type':'application/json','Accept':'application/json'},body:JSON.stringify(payload)}); const result = await response.json(); if (!response.ok || result.error) setError(result.error === 'refused' && typeof result.code === 'string' ? `workRefusals.${result.code}` : result.error === 'tool_denied' || result.error === 'invalid_input' ? 'workCreateDenied' : 'workCreateUncertain'); else {setCreated(result.id); setTitle(''); setInstructions(''); await load();}} catch {setError('workCreateUncertain');} finally {setBusy(false);}
   };
   if (!data || !context) return error ? <Notice tone="down">{t(`biz.${error}`)}</Notice> : <Loading text={t('biz.loading')} />;
   const selected = context.objectives.find(o=>o.id===objective);
@@ -33,7 +35,7 @@ export function Work() {
       <p className="hint">{t('biz.workDestination',{identity:data.identity})}</p>
       <label className="field">{t('biz.department')}<select required className="input select" value={department} onChange={e=>{objectiveEpoch.current++; setDepartment(e.target.value); setContextReady(false); setObjective(''); setPlan(undefined); setAnchor(''); void loadContext(e.target.value);}}><option value="">{t('biz.selectDepartment')}</option>{context.departments.map(d=><option key={d.id} value={d.id}>{d.name}</option>)}</select></label>
       <label className="field">{t('biz.workObjective')}<select disabled={!contextReady} className="input select" value={objective} onChange={e=>void chooseObjective(e.target.value)}><option value="">{t('biz.workOptional')}</option>{context.objectives.map(o=><option key={o.id} value={o.id}>{o.name}</option>)}</select></label>
-      {objective && <label className="field">{t('biz.workAnchor')}<select required disabled={!contextReady} className="input select" value={anchor} onChange={e=>setAnchor(e.target.value)}><option value="">{t('biz.workOptional')}</option>{selected?.keyResults.map(k=><option key={k.id} value={`kr:${k.id}`}>{k.name}</option>)}{plan?.levers.filter(l=>l.status==='aprobada').map(l=><option key={l.id} value={`lever:${l.id}`}>{l.name}</option>)}</select></label>}
+      {objective && <label className="field">{t('biz.workAnchor')}<select required disabled={!contextReady} className="input select" value={anchor} onChange={e=>setAnchor(e.target.value)}><option value="">{t('biz.workOptional')}</option>{selected?.keyResults.map(k=><option key={k.id} value={`kr:${k.id}`}>{k.name}</option>)}{plan?.levers.filter(canAnchor).map(l=><option key={l.id} value={`lever:${l.id}`}>{l.name}</option>)}</select></label>}
       <label className="field">{t('biz.workTitle')}<input required className="input" value={title} onChange={e=>setTitle(e.target.value)} /></label>
       <label className="field">{t('biz.workInstructions')}<textarea required className="input textarea" rows={4} value={instructions} onChange={e=>setInstructions(e.target.value)} /></label>
       <div className="connector-actions"><button type="submit" className="btn btn-pri" disabled={busy || !contextReady || !data.identity}>{t('biz.workCreate')}</button></div>{created && <Notice tone="ok">{t('biz.workCreated',{id:created})}</Notice>}
