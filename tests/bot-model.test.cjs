@@ -11,6 +11,12 @@ const state = {departments: {Soporte: {equipoId: 'team-1', bots: ['Mesa']}}};
 
 test('requires the agent and team to belong to the current department access', () => {
   assert.equal(canSelectModel(report, state, bot), true);
+  assert.equal(canSelectModel(report, {departments: {}}, bot), true);
+  assert.equal(canSelectModel(null, state, bot), false);
+  assert.equal(canSelectModel({...report, capabilities: []}, state, bot), false);
+  assert.equal(canSelectModel({...report, reauthorizeRequired: true}, state, bot), false);
+  assert.equal(canSelectModel(report, state, {...bot, section: ''}), false);
+  assert.equal(canSelectModel(report, {departments: {Soporte: {...state.departments.Soporte, pending: true}}}, bot), false);
   assert.equal(canSelectModel(report, state, {...bot, name: 'Otro'}), false);
   assert.equal(canSelectModel(report, state, {...bot, section: 'Ventas'}), false);
   assert.equal(canSelectModel({...report, frozen: true}, state, bot), false);
@@ -32,14 +38,18 @@ test('the scoped endpoint sends only a native model patch and rejects extra fiel
     }
     return Response.json({bots: [bot]});
   });
-  const send = async data => {
-    const req = {method: 'POST', async *[Symbol.asyncIterator]() { yield JSON.stringify(data); }};
+  const send = async (data, {method = 'POST', id = 'agent-1', port = '48442'} = {}) => {
+    const req = {method, async *[Symbol.asyncIterator]() { yield JSON.stringify(data); }};
     const res = {writeHead(status) { this.status = status; return this; }, end() {}};
-    await botModel(req, res, new URL('http://localhost/profile/bot-model?bot=agent-1'), {
-      env: {FYSO_ROOT: root, FYSO_DATA: root, FYSO_OMB_PORT: '48442'}, report,
+    await botModel(req, res, new URL('/profile/bot-model?' + new URLSearchParams({bot: id}), 'http://localhost'), {
+      env: {FYSO_ROOT: root, FYSO_DATA: root, FYSO_OMB_PORT: port}, report,
     });
     return res.status;
   };
+  assert.equal(await send(null, {method: 'GET'}), 200);
+  assert.equal(await send(null, {id: 'agent-2'}), 403);
+  assert.equal(await send(null, {id: '../agent-1'}), 400);
+  assert.equal(await send(null, {port: '0'}), 503);
   assert.equal(await send({instanceId: 'codex', model: 'example', name: 'changed'}), 400);
   assert.deepEqual(patches, []);
   assert.equal(await send({instanceId: 'codex', model: 'example'}), 200);
