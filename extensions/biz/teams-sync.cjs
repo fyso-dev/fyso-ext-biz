@@ -13,17 +13,30 @@ const fs = require('node:fs'), path = require('node:path'), {execFileSync} = req
 
 const {createHash} = require('node:crypto');
 const os = require('node:os');
+const departmentsSection = require('./team-departments.cjs');
 
 const STATE = 'project/biz-teams.json';
 const ERRORS = ['templates_not_supported', 'publish_not_supported', 'unknown_department', 'not_published',
   'version_conflict', 'conflict', 'no_package', 'pending_apply', 'uncommitted_changes', 'unexpected_response',
   'proposals_not_supported', 'linked_to_biz', 'not_renamed'];
 
-/** The framework's department-template module (D82), or a clear error on an older framework. */
+/**
+ * The framework's department-template module (D82), or a clear error on an older framework. A
+ * department's export is read without the generated departments section of its brief
+ * (team-departments.cjs): that section is delivered locally, never part of the Biz team, so it
+ * changes neither the digest nor what is published or proposed.
+ */
 function templates(root) {
   const file = path.join(root, 'framework/scripts/team-template.cjs');
   if (!fs.existsSync(file)) throw Error('templates_not_supported');
-  return require(file);
+  const module_ = require(file);
+  return {...module_, async exportDepartment(...args) {
+    const exported = await module_.exportDepartment(...args);
+    const yaml = () => require('./team.cjs').yamlModule(), pkg = departmentsSection.strip(exported.package, yaml);
+    if (pkg === exported.package) return exported;
+    return {...exported, package: pkg, digest: module_.digest(pkg),
+      ...(exported.legacyDigest && {legacyDigest: module_.digest(departmentsSection.withoutAppearance(pkg, yaml))})};
+  }};
 }
 
 function readState(root) {
@@ -440,13 +453,16 @@ function declarationDigest(root, department, yaml = require('./team.cjs').yamlMo
  * file for the panel's review (the person applies it). Pulling over local changes needs
  * the person's explicit choice (`overwrite`).
  */
-async function pull({mcp, root, tpl = templates(root), equipoId, overwrite = false, unattended = false, git, yaml}) {
+async function pull({mcp, root, tpl = templates(root), equipoId, overwrite = false, unattended = false, git, yaml, departments}) {
   ensureClean(root, git);
   await mcp.initialize();
   const exported = await mcp.call('exportar_equipo', {equipo_id: equipoId});
   const pkg = exported?.paquete;
   if (!pkg) throw Error('no_package');
   tpl.validate(pkg);
+  // The departments the team belongs to travel in its brief (team-departments.cjs). The caller that
+  // already read them passes them; otherwise Biz is asked, and a Biz that does not say leaves the brief as it is.
+  const teamDepartments = departmentsSection.normalize(departments ?? await departmentsOfTeam(mcp, equipoId));
   const state = readState(root), entry = recordOf(state, pkg.departamento), record = entry?.[1];
   if (unattended) {
     const conflict = () => Object.assign(Error('name_taken'), {department: pkg.departamento});
@@ -464,16 +480,31 @@ async function pull({mcp, root, tpl = templates(root), equipoId, overwrite = fal
     const accepted = record.proposal?.state === 'accepted' && local === record.proposal.digest;
     if (local !== null && local !== record.digest && !accepted) throw Error('conflict');
   }
-  const imported = await tpl.importPackage(pkg, {root, source: {kind: 'biz', equipoId, version: Number(exported.equipo?.version)}});
+  const lazyYaml = () => yaml ?? require('./team.cjs').yamlModule();
+  const written = departmentsSection.apply(pkg, teamDepartments, lazyYaml);
+  const imported = await tpl.importPackage(written, {root, source: {kind: 'biz', equipoId, version: Number(exported.equipo?.version)}});
   const name = entry?.[0] ?? pkg.departamento;
-  state.departments[name] = {equipoId: String(equipoId), version: Number(exported.equipo?.version), digest: tpl.digest(asApplied(pkg, yaml)), pending: true, bots: botsOf(pkg, yaml),
-    ...(record?.managed && {managed: true})};
+  // The digest is of the package as it reads back from the department: the brief without the generated section.
+  const readBack = departmentsSection.strip(written, lazyYaml);
+  state.departments[name] = {equipoId: String(equipoId), version: Number(exported.equipo?.version), digest: tpl.digest(asApplied(readBack, yaml)), pending: true, bots: botsOf(pkg, yaml),
+    ...(teamDepartments.length && {departments: teamDepartments}), ...(record?.managed && {managed: true})};
   const recordPull = () => saveState(root, state, `biz: pull department ${name} v${exported.equipo?.version}`, git);
   const commit = unattended ? null : recordPull();
   return {department: name, version: Number(exported.equipo?.version), commit, ...(unattended && {recordPull}), files: imported.commit,
     // The panel's download preview: the Biz team, the agents and the skills that arrive.
     team: exported.equipo, ...preview(pkg, yaml),
     teamB64: Buffer.from(imported.proposedTeamYaml).toString('base64'), teamBaseB64: Buffer.from(imported.currentTeamYaml).toString('base64')};
+}
+
+/** The departments of a Biz team (`departamentos_framework`), or none when this Biz or this person cannot say. */
+async function departmentsOfTeam(mcp, equipoId) {
+  try {
+    if (!(await mcp.tools()).some(tool => tool.name === 'departamentos_framework')) return [];
+    const result = await mcp.call('departamentos_framework', {});
+    return (Array.isArray(result?.departamentos) ? result.departamentos : [])
+      .filter(d => Array.isArray(d?.equipos) && d.equipos.some(team => String(team?.equipo_id) === String(equipoId)))
+      .map(d => ({id: d.departamento_id, name: d.nombre}));
+  } catch { return []; }
 }
 
 /**

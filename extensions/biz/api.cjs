@@ -1,7 +1,7 @@
 // Same-origin panel API (framework D79): the gateway forwards /api/ext/biz/<path> to this
 // handler on a private socket, behind the project's web login. Reads only, plus logout;
 // downloading a team stays a Dagu workflow because it commits to the repository.
-const biz = require('./biz.cjs'), auth = require('./auth.cjs');
+const biz = require('./biz.cjs'), auth = require('./auth.cjs'), shared = require('./context-share.cjs');
 
 const SESSION_TTL = 10 * 60 * 1000;
 // Errors after which a fresh MCP session (and a refreshed token) may succeed.
@@ -46,7 +46,21 @@ async function botInfo(bot, port) {
   return found ? {thread:found.activeTaskId, name:found.name} : null;
 }
 
-function api({env = process.env, transport = fetch, now = Date.now} = {}) {
+// Viewer scope (viewer.cjs): `null` serves everything (managed access off, administrators, local callers); otherwise only the
+// departments of the signed-in person, and writes only where they are Leader or Member.
+const allowed = (scope, id) => !scope || scope.departments.has(id);
+const writable = (scope, id) => !scope || scope.departments.get(id)?.write === true;
+const refuse = () => Error('department_not_allowed');
+// A person with no department at all (an empty scope) reaches none of the department routes, and Biz is not contacted.
+const SCOPED_ROUTES = new Set(['GET /context', 'GET /department', 'GET /objective', 'GET /work', 'GET /requests', 'GET /request', 'GET /notes', 'GET /wiki', 'GET /wiki/page']);
+// The departments the person may see, with their role, instead of every department the connection reaches.
+function scopedContext(data, scope) {
+  if (data.department && !allowed(scope, data.department)) throw refuse();
+  const rows = data.departments.filter(d => allowed(scope, d.id)).map(d => ({...d, role:scope.departments.get(d.id).role, write:scope.departments.get(d.id).write}));
+  return {...data, departments:rows};
+}
+
+function api({env = process.env, transport = fetch, now = Date.now, viewer = async () => null, root = process.cwd(), scan = shared.scanText} = {}) {
   // One MCP session and tool catalog reused across reads: initialize + tools/list cost
   // two round trips that each panel read paid before.
   let cached;
@@ -85,15 +99,86 @@ function api({env = process.env, transport = fetch, now = Date.now} = {}) {
       if (RETRY.has(error.message)) { reset(); return biz.overview(env, () => open()); }
       throw error;
     }),
-    'GET /context': query => withMcp(mcp => biz.context(mcp, query.get('department') || '')),
-    'GET /objective': query => withMcp(mcp => biz.vision(mcp, query.get('id') || '')),
-    'GET /work': () => withMcp(async mcp => {
+    'GET /context': async (query, scope) => {
+      let department = query.get('department') || '';
+      if (scope) {
+        if (department && !allowed(scope, department)) throw refuse();
+        // One department of the person: open it, as Biz does for a single department.
+        if (!department && scope.departments.size === 1) department = [...scope.departments.keys()][0];
+      }
+      const data = await withMcp(mcp => biz.context(mcp, department));
+      return scope ? scopedContext(data, scope) : data;
+    },
+    // A department's levers, people (when Biz offers them) and the local bots of its teams.
+    'GET /department': async (query, scope) => {
+      const id = query.get('department') || '';
+      if (!allowed(scope, id)) throw refuse();
+      return withMcp(mcp => biz.department(mcp, id, {root, teamIds:scope?.departments.get(id)?.teams}));
+    },
+    'GET /objective': async (query, scope) => {
+      const id = query.get('id') || '';
+      return withMcp(async mcp => {
+        // The plan has no department of its own: the panel names it and Biz's context says whether the objective is its.
+        if (scope) {
+          const department = query.get('department') || '';
+          if (!allowed(scope, department) || !await biz.objectiveIn(mcp, department, id)) throw refuse();
+        }
+        return biz.vision(mcp, id);
+      });
+    },
+    'GET /work': (query, scope) => withMcp(async mcp => {
       const result = await mcp.call('solicitudes_disponibles');
       if (!Array.isArray(result.solicitudes) || typeof result.agente !== 'string') throw Error('invalid_response');
-      const available = result.solicitudes.filter(r => r.agenteDestino === result.agente).slice(0,100).map(r => ({id:r.id, title:r.titulo}));
+      const available = result.solicitudes.filter(r => r.agenteDestino === result.agente && allowed(scope, r.departamentoId || r.departamento_id)).slice(0,100).map(r => ({id:r.id, title:r.titulo}));
       return {...require('./dispatch.cjs').status(env), available, identity:result.agente};
     }),
+    // Requests of one department (or every one the viewer reads), each with its state; detail comes from GET /request.
+    'GET /requests': async (query, scope) => {
+      const department = query.get('department') || '';
+      if (department && !allowed(scope, department)) return {requests:[], truncated:false};
+      return withMcp(mcp => biz.requests(mcp, {department, departments:scope ? new Set(scope.departments.keys()) : null}));
+    },
+    'GET /request': async (query, scope) => {
+      const result = await withMcp(mcp => biz.request(mcp, query.get('id') || '', {origin:require('./auth.cjs').origin(env.FYSO_BIZ_URL || '')}));
+      // A request of a department the viewer does not read is as absent as one Biz does not show.
+      if (!allowed(scope, result.department)) throw Object.assign(Error('tool_denied'), {bizCode:'not_found'});
+      return result;
+    },
+    // Shared context: the notes of a department and of the organization, with who wrote them (Biz: buscar_contexto, ver_nota).
+    'GET /notes': async (query, scope) => {
+      const department = query.get('department') || '';
+      if (department && !allowed(scope, department)) throw refuse();
+      return withMcp(async mcp => shared.listNotes(mcp, {department, query:query.get('q') || '', type:query.get('type') || ''}, await mcp.tools()))
+        .catch(error => { if (error.message === 'invalid_input') return {error:'invalid_input'}; throw error; });
+    },
+    // The project wiki (project/wiki/), the pages a person may share from.
+    'GET /wiki': () => ({pages:shared.listPages(env)}),
+    'GET /wiki/page': query => { const page = shared.readPage(query.get('path'), env); return page ? shared.proposal(page) : {error:'page_not_found'}; },
     'POST /logout': () => { auth.store({env}).logout(); reset(); return biz.statusOf(env); },
+  };
+  // A viewer that cannot be resolved sees nothing rather than everything.
+  const scopeOf = async request => { try { return await viewer(request); } catch { return {departments:new Map()}; } };
+  // One wiki fact becomes a Biz note, written with this project's own Biz session as the viewer's action.
+  // Never retried: after an ambiguous answer the note may exist.
+  const shareNote = async (req, send) => {
+    let writing = false;
+    try {
+      let body = ''; for await (const chunk of req) { body += chunk; if (body.length > 20000) throw Error('invalid_input'); }
+      const data = shared.parseShare(JSON.parse(body));
+      if (!writable(await scopeOf(req), data.department)) return send(200, {error:'department_not_allowed'});
+      if (!shared.readPage(data.path, env)) return send(200, {error:'page_not_found'});
+      scan([data.title, data.text, data.why], env.FYSO_ROOT || process.cwd());
+      const mcp = await open();
+      if (!(await mcp.tools()).some(tool => tool.name === 'crear_nota')) throw Error('context_not_supported');
+      writing = true;
+      const result = await mcp.call('crear_nota', {tipo:data.type, titulo:data.title, cuerpo:data.text, ...(data.why && {porque:data.why}), alcance:'departamento', departamento_id:data.department});
+      if (!result || typeof result.id !== 'string') throw Error('uncertain');
+      send(200, {id:result.id, type:result.tipo || data.type});
+    } catch (error) {
+      if (writing && error.message === 'tool_denied' && shared.SHARE_REFUSALS.includes(error.bizCode)) send(200, {error:'refused', code:error.bizCode});
+      else if (writing) send(200, {error:'uncertain'});
+      else send(200, {error:['invalid_input','secret_detected','secret_scan_failed','context_not_supported'].includes(error.message) ? error.message : 'operation_failed'});
+    }
   };
   return async (req, res) => {
     const url = new URL(req.url, 'http://local');
@@ -113,10 +198,22 @@ function api({env = process.env, transport = fetch, now = Date.now} = {}) {
         const data = JSON.parse(body);
         const valid = v => typeof v === 'string' && v.trim().length > 0 && v.length <= 10000;
         if (!valid(data.title) || !valid(data.instructions) || !valid(data.department) || (data.kr && !valid(data.kr)) || (data.lever && !valid(data.lever)) || (data.kr && data.lever)) throw Error('invalid_input');
+        if (data.destination !== undefined && !DESTINATIONS.includes(data.destination)) throw Error('invalid_input');
+        // The gateway checked the capability; which departments the person writes in is checked here (viewer.cjs).
+        const scope = await scopeOf(req);
+        if (!writable(scope, data.department)) throw refuse();
         const mcp = await open();
-        const identity = await mcp.call('solicitudes_disponibles');
-        if (!valid(identity.agente) || identity.agente.length > 120) throw Error('invalid_input');
-        const args = {ejecutor:'agente', agente_destino:identity.agente, titulo:data.title.trim(), instrucciones:data.instructions.trim(), ...(data.lever ? {palanca_id:data.lever} : data.kr ? {key_result_id:data.kr} : {departamento_id:data.department})};
+        // The department, objective, KR and lever must agree: Biz resolves a lever or KR by itself, not by the department sent.
+        if (scope && (data.kr || data.lever) && !(typeof data.objective === 'string' && await biz.anchorBelongs(mcp, {department:data.department, objective:data.objective, kr:data.kr, lever:data.lever}))) throw refuse();
+        // `mine`: this environment's own agent. `department`: no destination, so an agent of a person who is Member or
+        // Leader of the department takes it (Biz decides who; fyso-business #663).
+        let destination = {};
+        if (data.destination !== 'department') {
+          const identity = await mcp.call('solicitudes_disponibles');
+          if (!valid(identity.agente) || identity.agente.length > 120) throw Error('invalid_input');
+          destination = {agente_destino:identity.agente};
+        }
+        const args = {ejecutor:'agente', ...destination, titulo:data.title.trim(), instrucciones:data.instructions.trim(), ...(data.lever ? {palanca_id:data.lever} : data.kr ? {key_result_id:data.kr} : {departamento_id:data.department})};
         // Never retry a business mutation after an ambiguous response.
         creating = true;
         const result = await mcp.call('crear_solicitud', args);
@@ -125,12 +222,17 @@ function api({env = process.env, transport = fetch, now = Date.now} = {}) {
       } catch (error) {
         // A refusal Biz coded is a definite answer (nothing was created), never an uncertain write.
         if (creating && error.message === 'tool_denied' && WORK_REFUSALS.includes(error.bizCode)) send(200, {error:'refused', code:error.bizCode});
-        else send(200, {error:error.message === 'invalid_input' || error.message === 'tool_denied' ? error.message : 'uncertain'});
+        else send(200, {error:['invalid_input', 'tool_denied', 'department_not_allowed'].includes(error.message) ? error.message : 'uncertain'});
       }
       return;
     }
+    if (req.method === 'POST' && url.pathname === '/context/share') return shareNote(req, send);
     if (!route) { send(404, {error:'not_found'}); return; }
-    try { send(200, await route(url.searchParams)); }
+    try {
+      const scope = await scopeOf(req);
+      if (scope && !scope.departments.size && SCOPED_ROUTES.has(`${req.method} ${url.pathname}`)) throw refuse();
+      send(200, await route(url.searchParams, scope));
+    }
     catch (error) {
       // Same structured failure the Dagu workflows print; never internal details.
       const code = error.bizCode === 'acceso_denegado' ? error.bizCode : biz.ERRORS.includes(error.message) ? error.message : 'operation_failed';
@@ -139,6 +241,7 @@ function api({env = process.env, transport = fetch, now = Date.now} = {}) {
   };
 }
 
+const DESTINATIONS = ['mine', 'department'];
 // Refusals `crear_solicitud` answers with a code (fyso-business src/mcp/build-server.ts and mensajes-agente-destino.ts).
 const WORK_REFUSALS = ['palanca_disparo_unico','palanca_no_aprobada','palanca_cortada','not_found','objetivo_pausado','acceso_denegado','key_result_inexistente','departamento_inexistente','departamento_requerido',
   'destino_invalido','destino_retirado','ejecutor_requerido','parametro_invalido','parametro_requerido','agente_desconocido','agente_ambiguo','agente_sin_alcance','agentes_oauth_no_disponibles'];
