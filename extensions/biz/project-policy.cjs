@@ -34,15 +34,16 @@ const read = new Set(['GET', 'HEAD']);
 // redirect from `/` cross-site and the gateway refuses cross-site /api/*, so a framework with access API 2
 // serves it outside /api/: its sign-in path, where `auto=1` makes the page start the login by itself (and a
 // route that drops the query shows the page, which works as before).
-function signInOf(root, returnTo) {
+function signInOf(root, returnTo, error) {
   let navigation = false;
   try {
     navigation = JSON.parse(fs.readFileSync(path.join(root, 'framework/panel/access-api.json'), 'utf8')).version >= 2;
   } catch { /* an older framework */ }
-  const query = new URLSearchParams(navigation ? {auto: '1'} : {});
+  const query = new URLSearchParams(error ? {error} : navigation ? {auto: '1'} : {});
   if (returnTo) query.set('return_to', returnTo);
   const text = query.toString();
-  return `${navigation ? navigationSignIn : apiLogin}${text ? `?${text}` : ''}`;
+  const route = navigation ? navigationSignIn : error ? apiSignIn : apiLogin;
+  return `${route}${text ? `?${text}` : ''}`;
 }
 
 const exact = new Map([
@@ -281,6 +282,11 @@ function projectPolicy({env = process.env, profiles, access = projectAccess({env
       // (`frozen`) or the last sync recorded it, so it holds while Biz cannot be reached.
       // Biz sends `capabilities: []` when frozen, so reads are allowed here without them.
       if (report.frozen === true || isFrozen(env)) return reply(read.has(method) ? 204 : 403);
+      if (report.reauthorizeRequired) {
+        if (method !== 'GET' || path !== '/') return reply(403);
+        // Automatic sign-in would see the old cookie and return here again. Show the reconnect form.
+        return res.writeHead(303, {'Cache-Control': 'no-store', Location: signInOf(root, undefined, 'reauthorize_required')}).end();
+      }
       const granted = new Set(report.capabilities);
       const required = report.policy && !entryOnly ? frameworkRequirement(method, path) : null;
       return reply(granted.has('app:panel') && (entryOnly || allows(granted, permission)) && (!required || allows(granted, required)) ? 204 : 403);

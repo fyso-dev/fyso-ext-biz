@@ -82,6 +82,35 @@ test('signs in at the navigation path the framework serves outside /api/, and th
   assert.equal(await check(handler, '/extensions/biz/sign-in', {method: 'POST'}), 403);
 });
 
+test('an authenticated panel with an expired Biz grant offers manual reauthorization without opening protected routes', async t => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'policy-reauthorization-'));
+  t.after(() => fs.rmSync(root, {recursive: true, force: true}));
+  const report = {capabilities: ['app:panel', 'action:bots:list'], reauthorizeRequired: true};
+  const handler = projectPolicy({
+    env, root, profiles: {current: () => ({accessToken: 'person'})},
+    access: {report: async () => report},
+  });
+  const redirect = async () => {
+    const response = [];
+    await handler({headers: {
+      'remote-user': 'ana', 'x-fyso-policy-host': 'panel.project.test',
+      'x-fyso-policy-path': '/', 'x-forwarded-method': 'GET',
+    }}, {writeHead: (status, headers) => ({end: () => response.push(status, headers)})});
+    return response;
+  };
+  assert.deepEqual(await redirect(), [303, {
+    'Cache-Control': 'no-store', Location: '/api/ext/biz/profile/sign-in?error=reauthorize_required',
+  }]);
+  fs.mkdirSync(path.join(root, 'framework/panel'), {recursive: true});
+  fs.writeFileSync(path.join(root, 'framework/panel/access-api.json'), '{"version":2}\n');
+  assert.deepEqual(await redirect(), [303, {
+    'Cache-Control': 'no-store', Location: '/extensions/biz/sign-in?error=reauthorize_required',
+  }]);
+  assert.equal(await check(handler, '/api/omb/bots'), 403, 'reauthorization does not grant reads');
+  assert.equal(await check(handler, '/', {method: 'POST'}), 403, 'reauthorization does not allow writes');
+  assert.equal(await check(handler, '/extensions/biz/sign-in'), 204, 'the explicit reconnect screen remains reachable');
+});
+
 test('the publish preview is a profile-session route: POST only, nothing else is opened', async () => {
   const handler = projectPolicy({env, profiles: {current: () => null}});
   assert.equal(await check(handler, '/api/ext/biz/profile/setup/publish-preview', {method: 'POST'}), 204);
@@ -99,6 +128,7 @@ test('returns an unavailable decision without granting access', async () => {
     access: {capabilities: async () => { throw Error('unavailable'); }},
   });
   assert.equal(await check(handler, '/api/omb/bots'), 503);
+  assert.equal(await check(handler, '/'), 503, 'an outage must not ask users to sign in again');
 });
 
 test('separates workflow metadata, execution, outputs, and extension actions', async () => {
@@ -375,7 +405,7 @@ test('host and path authorization by principal', async t => {
 
   // Status columns follow the principal order above.
   const routes = [
-    ['panel', 'GET', '/',                               [204, 204, 204, 204, 204, 403]],
+    ['panel', 'GET', '/',                               [204, 204, 204, 204, 204, 303]],
     ['panel', 'GET', '/api/omb/bots',                    [204, 204, 403, 204, 204, 403]],
     ['panel', 'POST', '/api/dagu/dags/invoice/start',     [204, 403, 403, 403, 403, 403]],
     ['omb', 'GET', '/',                                 [204, 403, 403, 204, 204, 403]],
@@ -393,7 +423,7 @@ test('host and path authorization by principal', async t => {
     for (const [index, [user]] of principals.entries()) {
       const expected = statuses[index];
       const host = `${sub}.${env.FYSO_WEB_DOMAIN}`;
-      await t.test(`${user} · ${method} ${host}${route} → ${expected === 204 ? 'allow' : 'deny'} ${expected}`, async () => {
+      await t.test(`${user} · ${method} ${host}${route} → ${expected === 204 ? 'allow' : expected === 303 ? 'redirect' : 'deny'} ${expected}`, async () => {
         assert.equal(await check(handler, route, {host, method, user}), expected);
       });
     }
