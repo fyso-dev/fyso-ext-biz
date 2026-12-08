@@ -360,3 +360,19 @@ test('shows progress on the active button until the preview responds', async () 
   await act(async () => resolve(Response.json(preview())));
   expect(button(t('setup.pub.confirm')).disabled).toBe(false);
 });
+
+test('shows a team move separately from agent removals', async () => {
+  serveStatus(status());
+  const plan = preview();
+  plan.bots.removed = ['Speaker', 'Retired'];
+  plan.bots.moved = [{name: 'Speaker', team: 'Marketing'}];
+  const parsed = managedSetup.publishPreviewOf(plan);
+  expect(parsed.bots.moved).toEqual(plan.bots.moved);
+  post('publish-preview', {...parsed, digest: plan.digest});
+  await mount();
+  await click(t('setup.publish'));
+  expect(screen.getByText('Agentes movidos a un equipo (1)')).toBeTruthy();
+  expect(screen.getByText('Speaker → Marketing')).toBeTruthy();
+  expect(screen.getByText('Retired')).toBeTruthy();
+  expect(screen.queryByText('Speaker')).toBeNull();
+});
