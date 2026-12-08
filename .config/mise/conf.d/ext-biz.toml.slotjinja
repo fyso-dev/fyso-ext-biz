@@ -1,7 +1,8 @@
 [env]
 FYSO_BIZ_URL = "{{ biz_url }}"
 FYSO_EXT_BIZ_PORT = "{{ extension_port }}"
-FYSO_BIZ_ACCESS_ORGANIZATION = "{{ biz_access_organization }}"
+{# The organization slug is public, but gitleaks' generic-api-key rule reads ACCESS in the name as a credential: only this line is allowed. -#}
+FYSO_BIZ_ACCESS_ORGANIZATION = "{{ biz_access_organization }}"{% if biz_access_organization %} # gitleaks:allow{% endif %}
 FYSO_BIZ_ACCESS_PROJECT = "{{ biz_access_project }}"
 FYSO_BIZ_PEOPLE_PROJECT = "{{ biz_people_project }}"
 {% if biz_access_organization %}

@@ -4,6 +4,7 @@ Versions are the Git tags of this repository. Earlier releases are described in 
 
 ## Unreleased
 
+- Fix: Gitleaks no longer flags the Biz organization slug as a `generic-api-key` in the generated `.copier-answers.ext-biz.yml` and `.config/mise/conf.d/ext-biz.toml`. The slug is public, but the publish scan read `access` in the field name as a credential name. When an organization is set, the line with `biz_access_organization` and the line with `FYSO_BIZ_ACCESS_ORGANIZATION` now each end with `# gitleaks:allow`. Values are unchanged, the default rules still scan the rest of both files, and `copier update` adds the comment to existing installs.
 - Teams publication checks exported souls, briefs and skills with the project's pinned Gitleaks and blocks machine-specific paths before upload.
 - Department sync withdraws delivered bots when an active person loses access to the department. It preserves local departments on name conflicts, reports each failed team, and retries failed delivery on the next sync.
 - The local teams sweep covers secret refusal, a local name conflict, withdrawal through the scheduled workflow, and delivery of an accepted proposal when the Biz lead seed is available.
