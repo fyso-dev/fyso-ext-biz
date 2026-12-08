@@ -201,6 +201,23 @@ function subdomainOf(host, domain) {
   return hostLabel.test(sub) ? sub : null;
 }
 
+function isPanelEntry(method, path) {
+  // The Marketplace starts a read-only lookup and polls its result through Dagu.
+  if (method === 'POST') return path === catalogStart;
+  if (!read.has(method)) return false;
+  if (method === 'GET' && (path === catalogRuns || catalogRun.test(path))) return true;
+  return shell.test(path) || panelMetadata.has(path) || path === '/api/session';
+}
+
+function hasPanelPermission(report, {entryOnly, method, path, permission}) {
+  const granted = new Set(report.capabilities);
+  if (!granted.has('app:panel')) return false;
+  if (entryOnly) return true;
+  if (!allows(granted, permission)) return false;
+  const required = report.policy ? frameworkRequirement(method, path) : null;
+  return !required || allows(granted, required);
+}
+
 function projectPolicy({env = process.env, profiles, access = projectAccess({env}), root = process.cwd(), now = Date.now} = {}) {
   let appHosts = null, appHostsAt = 0;
   const hostCapability = sub => {
@@ -245,23 +262,6 @@ function projectPolicy({env = process.env, profiles, access = projectAccess({env
     } catch {
       return reply(503);
     }
-  }
-
-  function isPanelEntry(method, path) {
-    // The Marketplace starts a read-only lookup and polls its result through Dagu.
-    if (method === 'POST') return path === catalogStart;
-    if (!read.has(method)) return false;
-    if (method === 'GET' && (path === catalogRuns || catalogRun.test(path))) return true;
-    return shell.test(path) || panelMetadata.has(path) || path === '/api/session';
-  }
-
-  function hasPanelPermission(report, {entryOnly, method, path, permission}) {
-    const granted = new Set(report.capabilities);
-    if (!granted.has('app:panel')) return false;
-    if (entryOnly) return true;
-    if (!allows(granted, permission)) return false;
-    const required = report.policy ? frameworkRequirement(method, path) : null;
-    return !required || allows(granted, required);
   }
 
   async function authorizePanel(res, {session, method, path, reply}) {
