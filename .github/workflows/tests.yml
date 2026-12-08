@@ -1,13 +1,21 @@
 name: Test extension
 on:
   push:
-    branches: [main]
+    # canary: the rolling integration branch; its merges by hand are tested too.
+    branches: [main, canary]
   pull_request:
   workflow_dispatch:
     inputs:
       biz_url:
         description: 'Base URL of a reachable local-stack Biz (contract job)'
         required: false
+  # canary-sync.yml tests the canary commit it pushed (a push by GITHUB_TOKEN starts no workflow).
+  workflow_call:
+    inputs:
+      ref:
+        description: The commit to test
+        type: string
+        required: true
 permissions:
   contents: read
 jobs:
@@ -16,6 +24,8 @@ jobs:
     timeout-minutes: 5
     steps:
       - uses: actions/checkout@v4.2.2
+        with:
+          ref: ${{ inputs.ref }}
       - uses: jdx/mise-action@b44d12e7d0d8ee7461bb893e1b1993500433185b
         with:
           version: 2026.11.2
@@ -26,6 +36,8 @@ jobs:
     timeout-minutes: 5
     steps:
       - uses: actions/checkout@v4.2.2
+        with:
+          ref: ${{ inputs.ref }}
       - uses: jdx/mise-action@b44d12e7d0d8ee7461bb893e1b1993500433185b
         with:
           version: 2026.11.2
@@ -35,7 +47,8 @@ jobs:
   # reachable from the runner. A developer's localhost stack is only reachable locally. On push and pull_request
   # it is skipped. The repository secret BIZ_CONTRACT_CREDENTIALS holds the contents of credentials.env.
   contract:
-    if: github.event_name == 'workflow_dispatch'
+    # Not when canary-sync.yml calls this (its event is its own, but it passes `ref`).
+    if: github.event_name == 'workflow_dispatch' && !inputs.ref
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     env:

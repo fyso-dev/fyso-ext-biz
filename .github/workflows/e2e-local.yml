@@ -6,6 +6,10 @@ on:
         description: Fyso Business ref with the local team publication fixtures
         default: main
         type: string
+      extension_ref:
+        description: This extension's ref (canary also takes agentic-framework's canary)
+        default: main
+        type: string
   schedule:
     - cron: '23 4 * * *'
 
@@ -14,6 +18,13 @@ permissions:
 
 jobs:
   teams:
+    # Nightly against main and against the rolling integration branch canary, which pairs with
+    # agentic-framework's canary; a dispatch runs the one ref it names.
+    strategy:
+      fail-fast: false
+      matrix:
+        ref: ${{ github.event_name == 'schedule' && fromJSON('["main","canary"]') || fromJSON(format('["{0}"]', inputs.extension_ref || 'main')) }}
+    name: teams (${{ matrix.ref }})
     runs-on: ubuntu-24.04
     timeout-minutes: 90
     env:
@@ -23,6 +34,7 @@ jobs:
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
         with:
+          ref: ${{ matrix.ref }}
           path: extension
           persist-credentials: false
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
@@ -35,6 +47,7 @@ jobs:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
         with:
           repository: fyso-dev/agentic-framework
+          ref: ${{ matrix.ref == 'canary' && 'canary' || '' }}
           path: framework
           token: ${{ secrets.FYSO_BUSINESS_READ_TOKEN }}
           persist-credentials: false
@@ -66,7 +79,7 @@ jobs:
         if: always()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
-          name: local-teams-${{ github.run_attempt }}
+          name: local-teams-${{ matrix.ref }}-${{ github.run_attempt }}
           retention-days: 7
           path: |
             logs/stack-status.log
