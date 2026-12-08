@@ -67,6 +67,8 @@ const exact = new Map([
   ['GET /api/ext/biz/teams', 'action:biz:read-teams'],
   ['GET /api/ext/biz/context', 'action:biz:read-context'],
   ['GET /api/ext/biz/objective', 'action:biz:read-objective'],
+  // A department's levers, people and bots: the same reading as the objectives they serve.
+  ['GET /api/ext/biz/department', 'action:biz:read-objective'],
   ['GET /api/ext/biz/work', 'action:biz:read-work'],
   ['GET /api/ext/biz/requests', 'action:biz:read-work'],
   ['GET /api/ext/biz/request', 'action:biz:read-work'],

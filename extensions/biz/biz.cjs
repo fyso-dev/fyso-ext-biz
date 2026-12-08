@@ -125,9 +125,15 @@ async function collect(mcp, department = '') {
   const tools = await mcp.tools(), names = new Set(tools.map(t=>t.name));
   if (!names.has('contexto')) throw Error('context_not_supported');
   const context = await mcp.call('contexto', department ? {departamento_id:department} : {});
-  const departments = list(context.departamentos_disponibles).map(named);
-  if (context.departamento) departments.push(named(context.departamento));
   const selected = context.departamento?.id || '';
+  // Biz lists the available departments only while none is chosen. With one chosen, ask for the list again so the person can
+  // move to another department instead of finding the picker replaced by the one they are in.
+  let available = list(context.departamentos_disponibles);
+  if (selected && !available.length) {
+    try { available = list((await mcp.call('contexto', {})).departamentos_disponibles); } catch { /* the chosen department stays */ }
+  }
+  const departments = available.map(named);
+  if (context.departamento && !departments.some(d => d.id === selected)) departments.push(named(context.departamento));
   if (department && selected !== department) throw Error('department_mismatch');
   const warnings = [], capabilities = {};
   // Optional reads stay separate from core context. A denied tool never empties
@@ -141,7 +147,14 @@ async function collect(mcp, department = '') {
   capabilities.levers = tools.some(t=>t.name === 'vision_objetivo' && t.annotations?.readOnlyHint === true) ? 'available' : 'unavailable';
   capabilities.alignment = names.has('vision_objetivo') ? 'available' : 'unavailable';
   const rawRequests = [...list(requests?.local),...list(requests?.cloud)].filter(r=> !selected || (r.departamentoId || r.departamento_id) === selected);
-  const kpis = list(context.kpis), objectives = list(context.objetivos);
+  const kpis = list(context.kpis);
+  // Biz's `contexto` summarizes an objective with the number of its key results; `listar_objetivos` carries the key results
+  // themselves (initial, current and target values), which the progress is computed from.
+  let objectives = list(context.objetivos);
+  if (selected && objectives.some(o => !Array.isArray(o.keyResults)) && names.has('listar_objetivos')) {
+    const full = new Map(list(await optional('objectives', 'listar_objetivos', {departamento_id:selected, estado:'activo'})).map(o => [o?.id, o]));
+    objectives = objectives.map(o => Array.isArray(o.keyResults) ? o : {...o, keyResults:list(full.get(o.id)?.keyResults)});
+  }
   return {
     collectedAt:new Date().toISOString(), organization:string(context.organizacion), url:mcp.origin, departments, department:selected,
     capabilities, warnings, toolCount:tools.length,
@@ -262,7 +275,12 @@ async function anchorBelongs(mcp, {department:id, objective, kr, lever}) {
   await mcp.initialize();
   const found = list((await mcp.call('contexto', {departamento_id:id})).objetivos).find(o=>o.id === objective);
   if (!found) return false;
-  if (kr) return list(found.keyResults).some(k=>k.id === kr);
+  if (kr) {
+    // `contexto` only counts the key results of an objective; `listar_objetivos` lists them.
+    const keyResults = Array.isArray(found.keyResults) ? found.keyResults
+      : list(list(await mcp.call('listar_objetivos', {departamento_id:id, estado:'activo'})).find(o=>o?.id === objective)?.keyResults);
+    return keyResults.some(k=>k.id === kr);
+  }
   if (lever) return list((await mcp.call('vision_objetivo', {objetivo_id:objective})).palancas).some(p=>p.id === lever);
   return true;
 }

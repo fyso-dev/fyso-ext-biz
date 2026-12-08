@@ -193,6 +193,14 @@ test('with no per-person access (viewer unknown) the connection scope is the onl
   assert.equal(result.body.id, 'new1');
 });
 
+test('a Member or Lead can create work whatever level the role gives objectives; read-only people cannot', () => {
+  const base = {capabilities:['app:panel'], admin:false, frozen:false};
+  const can = role => expandCapabilities({...base, departments:[{id:'d1', name:'V', role:{id:role, levels:{objetivos:1}}}]}).capabilities.includes('action:biz:create-work');
+  assert.equal(can('miembro'), true);
+  assert.equal(can('lider'), true);
+  assert.equal(can('lectura'), false);
+});
+
 test('Members, Leads and administrators get the share capability and read-only people do not', () => {
   const base = {capabilities:['app:panel'], admin:false, frozen:false};
   const has = report => expandCapabilities({...base, ...report}).capabilities.includes('action:biz:share-context');
@@ -211,6 +219,9 @@ test('the gateway policy gates the new routes by capability', async () => {
   };
   assert.equal(await check(['app:panel', 'action:biz:read-context'], '/api/ext/biz/notes'), 204);
   assert.equal(await check(['app:panel'], '/api/ext/biz/notes'), 403);
+  // The department dashboard's levers, people and bots are read with the objectives' capability, for a member as for an admin.
+  assert.equal(await check(['app:panel', 'action:biz:read-objective'], '/api/ext/biz/department'), 204);
+  assert.equal(await check(['app:panel'], '/api/ext/biz/department'), 403);
   for (const [route, method] of [['/api/ext/biz/wiki', 'GET'], ['/api/ext/biz/wiki/page', 'GET'], ['/api/ext/biz/context/share', 'POST']]) {
     assert.equal(await check(['app:panel', 'action:biz:share-context'], route, method), 204, route);
     assert.equal(await check(['app:panel', 'action:biz:read-context', 'action:wiki:read'], route, method), 403, route);
