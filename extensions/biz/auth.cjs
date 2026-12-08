@@ -112,10 +112,15 @@ function store({env = process.env, transport = fetch, now = Date.now} = {}) {
       response = await transport(meta.token_endpoint, {method: 'POST', redirect: 'error', signal: AbortSignal.timeout(15000),
         headers: {'Content-Type': 'application/x-www-form-urlencoded'}, body: new URLSearchParams(params).toString()});
     } catch { throw Error('connection_failed'); }
-    const body = response.ok ? await json(response) : null;
-    // A refused grant (invalid_grant, an unknown client) is final; 429 and 5xx are worth retrying.
-    const refused = response.status >= 400 && response.status < 500 && response.status !== 429;
-    if (!body?.access_token || String(body.token_type).toLowerCase() !== 'bearer') throw Error(refused ? 'access_denied' : 'remote_unavailable');
+    const body = await json(response);
+    if (!response.ok) {
+      // Only a definite OAuth rejection ends the session. Gateways can send generic 4xx responses.
+      const refused = response.status >= 400 && response.status < 500 && response.status !== 429 &&
+        (body?.error === 'invalid_grant' || body?.error === 'invalid_client');
+      if (refused) throw new Error('access_denied');
+      throw new Error('remote_unavailable');
+    }
+    if (!body?.access_token || String(body.token_type).toLowerCase() !== 'bearer') throw new Error('remote_unavailable');
     return body;
   }
   const save = (body, clientId, previous = {}, file = tokensFile) => writePrivate(file, {
