@@ -117,9 +117,10 @@ function store({env = process.env, transport = fetch, now = Date.now} = {}) {
       // Only a definite OAuth rejection ends the session. Gateways can send generic 4xx responses.
       const refused = response.status >= 400 && response.status < 500 && response.status !== 429 &&
         (body?.error === 'invalid_grant' || body?.error === 'invalid_client');
-      throw Error(refused ? 'access_denied' : 'remote_unavailable');
+      if (refused) throw new Error('access_denied');
+      throw new Error('remote_unavailable');
     }
-    if (!body?.access_token || String(body.token_type).toLowerCase() !== 'bearer') throw Error('remote_unavailable');
+    if (!body?.access_token || String(body.token_type).toLowerCase() !== 'bearer') throw new Error('remote_unavailable');
     return body;
   }
   const save = (body, clientId, previous = {}, file = tokensFile) => writePrivate(file, {
