@@ -1,0 +1,14 @@
+# Bearer authorization (D113, access API 3): a request with `Authorization: Bearer <opaque>` is
+# checked here instead of by the web login. The token is the one this extension issued at
+# POST /extensions/biz/native/token; the check answers the identity headers the web login would
+# give for the same person, or 401 (unknown, expired, revoked or issued by another environment).
+{% if framework_api >= 6 %}
+import fyso_ext_forward_auth biz /native/check {
+	copy_headers Remote-User Remote-Name Remote-Email Remote-Groups
+}
+{% else %}
+forward_auth unix//tmp/fyso-ext-biz-{$FYSO_HTTP_PORT}.sock {
+	uri /native/check
+	copy_headers Remote-User Remote-Name Remote-Email Remote-Groups
+}
+{% endif %}

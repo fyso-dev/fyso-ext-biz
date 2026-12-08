@@ -1,0 +1,256 @@
+// Native sign-in (D113): a desktop helper signs in to this environment with Fyso Biz and then
+// carries an opaque, environment-bound bearer token instead of a browser cookie.
+//
+// The helper never holds a Fyso Biz token. It runs the authorization-code flow (PKCE, loopback
+// redirect) with this environment's own public client and hands the code to POST /native/token;
+// the extension exchanges it, checks the person (same checks as the panel sign-in) and keeps the
+// Biz access and refresh tokens server-side, in the same encrypted store the panel sessions use
+// (profile-store.cjs), under `.data/ext/biz/native/`. The helper receives random opaque tokens;
+// only their hashes are stored. A token exists only in the store that issued it, so one from
+// another environment is simply unknown here.
+//
+// Routes (private API; the gateway reaches the first three through native-sign-in.caddy and
+// /native/check through bearer.caddy):
+//   GET  /native/discovery   what the helper needs to start the sign-in
+//   POST /native/token       code exchange, or {"grant_type":"refresh_token"}
+//   POST /native/logout      Authorization: Bearer <opaque>; revokes it
+//   GET  /native/check       forward_auth for bearer requests: identity headers or 401
+const path = require('node:path');
+const fs = require('node:fs');
+const {createHash, randomBytes} = require('node:crypto');
+const {dataDir, origin, loopbackRedirect, store: authStore} = require('./auth.cjs');
+const {profileStore} = require('./profile-store.cjs');
+const {projectAccess} = require('./project-access.cjs');
+
+const ACCESS_TTL = 60 * 60 * 1000;                 // opaque access token
+const SESSION_MAX = 30 * 24 * 60 * 60 * 1000;      // opaque refresh token, renewed on every refresh
+const BODY_LIMIT = 4096;
+const RENEW_AHEAD = 60 * 1000;
+const TOKEN_PATH = '/extensions/biz/native/token';
+const LOGOUT_PATH = '/extensions/biz/native/logout';
+const SCOPE = 'framework_access';
+const OPAQUE = /^[A-Za-z0-9_-]{43}$/;
+const BEARER = /^Bearer ([A-Za-z0-9_-]{43})$/;
+const VERIFIER = /^[A-Za-z0-9._~-]{43,128}$/;
+const sha256 = value => createHash('sha256').update(value).digest('hex');
+
+const fail = (status, error) => Object.assign(Error(error), {status, expose: error});
+
+// A fixed window: at most `max` calls per `ms` (the route is public, so one bucket for everybody).
+function limiter(max, ms, now) {
+  let start = 0, count = 0;
+  return () => {
+    if (now() - start >= ms) { start = now(); count = 0; }
+    return ++count <= max;
+  };
+}
+
+/** The bearer token of a request, or null when it carries none of this form. */
+function bearerOf(req) {
+  const given = req?.headers?.authorization;
+  return typeof given === 'string' ? BEARER.exec(given)?.[1] ?? null : null;
+}
+
+/** Header values are bytes: the person's name travels as UTF-8, without control characters. */
+const headerText = value => Buffer.from(String(value).replace(/[\u0000-\u001f\u007f]/g, ' ').trim(), 'utf8').toString('latin1');
+
+function nativeSessions({env = process.env, auth, access, now = Date.now, transport = fetch} = {}) {
+  const enabled = Boolean(env.FYSO_BIZ_ACCESS_ORGANIZATION && env.FYSO_BIZ_URL);
+  const dir = enabled && env.FYSO_DATA ? path.join(dataDir(env), 'native') : null;
+  auth ||= authStore({env, transport, now});
+  access ||= projectAccess({env, transport, now});
+  const sessions = profileStore({dir, now});
+  const cache = new Map();      // index -> session (the file is the truth; this saves a decrypt per request)
+  const renewing = new Map();   // index -> Promise: one Biz refresh at a time, Biz rotates refresh tokens
+  const refreshing = new Map(); // refresh digest -> Promise
+  const tokenLimit = limiter(30, 60_000, now), logoutLimit = limiter(60, 60_000, now);
+
+  function drop(session) {
+    cache.delete(session.index);
+    sessions.remove(session.index);
+    access.invalidate?.(session.accessToken);
+  }
+
+  /** Ended sessions leave their files behind only when nobody presents them again: clear them now and then. */
+  function sweep() {
+    let names = [];
+    try { names = dir ? fs.readdirSync(dir) : []; } catch { return; }
+    for (const name of names) {
+      const match = /^([0-9a-f]{64})\.json$/.exec(name);
+      if (!match) continue;
+      try {
+        if (JSON.parse(fs.readFileSync(path.join(dir, name), 'utf8')).endsAt > now()) continue;
+      } catch { /* unreadable: nobody can open it */ }
+      cache.delete(match[1]);
+      sessions.remove(match[1]);
+    }
+  }
+
+  /** The session of an opaque access token, or null: unknown, ended or (unless `expired`) past its access lifetime. */
+  function lookup(token, {expired = false} = {}) {
+    if (!enabled || typeof token !== 'string' || !OPAQUE.test(token)) return null;
+    const index = sessions.cookieIndex(token);
+    const session = cache.get(index) ?? sessions.fromCookie(token);
+    if (!session) return null;
+    if (session.endsAt <= now()) { drop(session); return null; }
+    if (!expired && !(session.bearerExpiresAt > now())) return null;
+    cache.set(index, session);
+    return session;
+  }
+
+  /** Issue a new opaque pair for the person and keep the session durable before returning it. */
+  function issue(fields) {
+    const accessToken = randomBytes(32).toString('base64url'), refreshToken = randomBytes(32).toString('base64url');
+    const session = sessions.create(accessToken, {...fields, endsAt: now() + SESSION_MAX, bearerExpiresAt: now() + ACCESS_TTL, lastSeenAt: now()});
+    sessions.attachRemote(session, sha256(refreshToken));
+    sessions.write(session);
+    cache.set(session.index, session);
+    return {access_token: accessToken, refresh_token: refreshToken, token_type: 'Bearer', expires_in: ACCESS_TTL / 1000};
+  }
+
+  /** The session with a Biz access token valid for at least a minute; null when Biz ended the grant. */
+  function fresh(session) {
+    if (session.accessExpiresAt - now() > RENEW_AHEAD) return Promise.resolve(session);
+    let pending = renewing.get(session.index);
+    if (!pending) {
+      pending = renew(session).finally(() => renewing.delete(session.index));
+      renewing.set(session.index, pending);
+    }
+    return pending;
+  }
+  async function renew(session) {
+    if (!session.refreshToken) { drop(session); return null; }
+    let grant;
+    try { grant = await auth.refreshProfile({clientId: session.clientId, refreshToken: session.refreshToken}); } catch (error) {
+      // A refusal is final: the person no longer has this grant. Anything else may pass.
+      if (error.message === 'access_denied') { drop(session); return null; }
+      throw error;
+    }
+    const previous = session.accessToken;
+    Object.assign(session, {accessToken: grant.accessToken, accessExpiresAt: grant.expiresAt, accessLifetime: grant.lifetime,
+      refreshToken: grant.refreshToken || session.refreshToken});
+    sessions.write(session);   // durable before the new token is used: Biz rotated the old one
+    access.invalidate?.(previous);
+    return session;
+  }
+
+  /** The live session a request's bearer opens, with a usable Biz token, or null. May throw when Biz cannot be reached. */
+  async function current(req) {
+    const token = bearerOf(req);
+    const session = token && lookup(token);
+    return session ? fresh(session) : null;
+  }
+
+  async function exchange(body) {
+    if (!tokenLimit()) throw fail(429, 'rate_limited');
+    if (body.grant_type === 'refresh_token') return refresh(body.refresh_token);
+    if (body.grant_type !== undefined && body.grant_type !== 'authorization_code') throw fail(400, 'unsupported_grant_type');
+    const {code, code_verifier: verifier, redirect_uri: redirectUri} = body;
+    if (typeof code !== 'string' || !code || code.length > 2000 || typeof verifier !== 'string' || !VERIFIER.test(verifier) ||
+        typeof redirectUri !== 'string' || !loopbackRedirect(redirectUri)) throw fail(400, 'invalid_request');
+    let grant;
+    try { grant = await auth.finishNative({code, verifier, redirectUri}); } catch (error) {
+      if (error.message === 'invalid_callback') throw fail(400, 'invalid_request');
+      throw error.message === 'access_denied' ? fail(400, 'invalid_grant') : fail(502, 'server_error');
+    }
+    let identity;
+    try { identity = await access.identity(grant.accessToken); } catch (error) {
+      // Not this organization (or not framework_access): the grant is no use here, end it at Biz.
+      auth.revokeProfile?.({clientId: grant.clientId, refreshToken: grant.refreshToken}).catch(() => {});
+      throw error.message === 'invalid_biz_profile' || error.status === 401 || error.status === 403 ? fail(403, 'access_denied') : fail(502, 'server_error');
+    }
+    sweep();
+    return issue({user: identity.subject, subject: identity.subject, organization: identity.organization,
+      ...(identity.name && {name: identity.name}), ...(identity.email && {email: identity.email}),
+      clientId: grant.clientId, accessToken: grant.accessToken, refreshToken: grant.refreshToken || '',
+      accessExpiresAt: grant.expiresAt, accessLifetime: grant.lifetime});
+  }
+
+  /** Spend an opaque refresh token: a new pair, the old one gone. The Biz grant must still be alive. */
+  function refresh(token) {
+    if (typeof token !== 'string' || !OPAQUE.test(token)) return Promise.reject(fail(400, 'invalid_request'));
+    const digest = sha256(token);
+    let pending = refreshing.get(digest);
+    if (!pending) {
+      pending = (async () => {
+        const session = enabled ? sessions.fromRemote(digest) : null;
+        if (!session || session.endsAt <= now()) { if (session) drop(session); throw fail(400, 'invalid_grant'); }
+        let live;
+        try { live = await fresh(cache.get(session.index) ?? session); } catch { throw fail(502, 'server_error'); }
+        if (!live) throw fail(400, 'invalid_grant');
+        // The opaque refresh token is single-use: the first spend replaces the session, a replay finds nothing.
+        const {index, accessToken, refreshToken} = live;
+        const {access_token, refresh_token, token_type, expires_in} = issue({user: live.user, subject: live.subject, organization: live.organization,
+          ...(live.name && {name: live.name}), ...(live.email && {email: live.email}), clientId: live.clientId, accessToken, refreshToken,
+          accessExpiresAt: live.accessExpiresAt, accessLifetime: live.accessLifetime});
+        cache.delete(index);
+        sessions.remove(index);
+        return {access_token, refresh_token, token_type, expires_in};
+      })().finally(() => refreshing.delete(digest));
+      refreshing.set(digest, pending);
+    }
+    return pending;
+  }
+
+  async function logout(req) {
+    if (!logoutLimit()) throw fail(429, 'rate_limited');
+    const token = bearerOf(req);
+    const session = token && lookup(token, {expired: true});
+    if (!session) throw fail(401, 'invalid_token');
+    drop(session);
+    // Best effort: the person's Biz grant ends with the sign-in it served.
+    if (session.refreshToken) auth.revokeProfile?.({clientId: session.clientId, refreshToken: session.refreshToken}).catch(() => {});
+  }
+
+  async function discovery() {
+    const bizOrigin = origin(env.FYSO_BIZ_URL);
+    let clientId;
+    try { clientId = await auth.nativeClientId(); } catch { throw fail(503, 'sign_in_unavailable'); }
+    return {version: 1, issuer: bizOrigin, authorization_endpoint: `${bizOrigin}/oauth/authorize`, client_id: clientId, scope: SCOPE,
+      organization: env.FYSO_BIZ_ACCESS_ORGANIZATION, token_path: TOKEN_PATH, logout_path: LOGOUT_PATH};
+  }
+
+  async function readJson(req) {
+    if (!String(req.headers['content-type'] || '').toLowerCase().startsWith('application/json')) throw fail(415, 'invalid_request');
+    let raw = '';
+    for await (const chunk of req) {
+      raw += chunk;
+      if (raw.length > BODY_LIMIT) throw fail(413, 'invalid_request');
+    }
+    let body;
+    try { body = JSON.parse(raw); } catch { throw fail(400, 'invalid_request'); }
+    if (!body || typeof body !== 'object' || Array.isArray(body)) throw fail(400, 'invalid_request');
+    return body;
+  }
+
+  async function handle(req, res) {
+    const pathname = new URL(req.url, 'http://local').pathname;
+    if (!pathname.startsWith('/native/')) return false;
+    const send = (status, body, headers = {}) => {
+      res.writeHead(status, {'Cache-Control': 'no-store', ...(body === undefined ? {} : {'Content-Type': 'application/json'}), ...headers});
+      res.end(body === undefined ? undefined : JSON.stringify(body));
+    };
+    try {
+      if (!enabled) return send(404), true;
+      if (pathname === '/native/check') {
+        // forward_auth sends the request's own Authorization; no token, no session: 401.
+        const session = lookup(bearerOf(req));
+        if (!session) return send(401), true;
+        return send(204, undefined, {'Remote-User': headerText(session.subject), 'Remote-Name': headerText(session.name || session.subject),
+          'Remote-Email': headerText(session.subject), 'Remote-Groups': headerText(session.organization || '')}), true;
+      }
+      if (pathname === '/native/discovery' && req.method === 'GET') return send(200, await discovery()), true;
+      if (pathname === '/native/token' && req.method === 'POST') return send(200, await exchange(await readJson(req))), true;
+      if (pathname === '/native/logout' && req.method === 'POST') return await logout(req), send(204), true;
+      send(404);
+    } catch (error) {
+      // Only the codes above reach the helper; nothing from Biz, and never a token.
+      send(error.expose ? error.status : 500, {error: error.expose ?? 'server_error'});
+    }
+    return true;
+  }
+
+  return {handle, current, lookup, bearerOf, enabled};
+}
+
+module.exports = {nativeSessions, bearerOf, TOKEN_PATH, LOGOUT_PATH};

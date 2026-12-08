@@ -35,7 +35,7 @@ class Packaging(unittest.TestCase):
             self.assertTrue((project / 'extensions/biz/pages/overview.yaml').is_file())
             self.assertTrue((project / 'extensions/biz/bot.cjs').is_file())
             self.assertTrue((project / 'extensions/biz/process.yaml').is_file())
-            for name in ('authorize.caddy', 'panel-access.caddy', 'mcp-authorize', 'pages/workflows.yaml', 'pages/feedback.yaml'):
+            for name in ('authorize.caddy', 'bearer.caddy', 'native-sign-in.caddy', 'panel-access.caddy', 'mcp-authorize', 'pages/workflows.yaml', 'pages/feedback.yaml'):
                 self.assertFalse((project / 'extensions/biz' / name).exists(), name)
             self.assertFalse((project / 'project/workflows/ext-biz-people-sync.yaml').exists())
             self.assertTrue((project / 'project/workflows/ext-biz-dispatch.yaml').is_file())
@@ -85,7 +85,7 @@ class Packaging(unittest.TestCase):
             (api.parent / 'access-api.json').write_text('{"version":1}\n')
             result = self.copy(project, *data)
             self.assertEqual(result.returncode, 0, result.stderr)
-            for name in ('authorize.caddy', 'panel-access.caddy', 'mcp-authorize', 'pages/workflows.yaml', 'pages/feedback.yaml'):
+            for name in ('authorize.caddy', 'bearer.caddy', 'native-sign-in.caddy', 'panel-access.caddy', 'mcp-authorize', 'pages/workflows.yaml', 'pages/feedback.yaml'):
                 self.assertTrue((project / 'extensions/biz' / name).is_file(), name)
             # The people of the Biz project are synced hourly, and on demand with a mise task.
             self.assertTrue((project / 'project/workflows/ext-biz-people-sync.yaml').is_file())
@@ -101,7 +101,7 @@ class Packaging(unittest.TestCase):
             (project / 'framework/panel/access-api.json').write_text('{"version":1}\n')
             result = self.copy(project, '--data', 'biz_access_organization=fixture')
             self.assertEqual(result.returncode, 0, result.stderr)
-            for name in ('authorize.caddy', 'panel-access.caddy', 'mcp-authorize', 'pages/workflows.yaml', 'pages/feedback.yaml'):
+            for name in ('authorize.caddy', 'bearer.caddy', 'native-sign-in.caddy', 'panel-access.caddy', 'mcp-authorize', 'pages/workflows.yaml', 'pages/feedback.yaml'):
                 self.assertTrue((project / 'extensions/biz' / name).is_file(), name)
             config = tomllib.loads((project / '.config/mise/conf.d/ext-biz.toml').read_text())
             self.assertEqual(config['env']['FYSO_BIZ_ACCESS_ORGANIZATION'], 'fixture')
@@ -138,6 +138,15 @@ class Packaging(unittest.TestCase):
                 self.assertIn('header_up X-Fyso-Policy-Path {path}', authorize)
                 self.assertIn('@bizStripProfileCookie', authorize)
                 self.assertIn(upstream, (project / 'extensions/biz/panel-access.caddy').read_text())
+                # D113: the bearer check and the native sign-in routes use the same two ways in.
+                bearer = (project / 'extensions/biz/bearer.caddy').read_text()
+                self.assertIn(forward.replace('/project-access/check', '/native/check') if version == 6 else forward, bearer)
+                self.assertIn('/native/check', bearer)
+                self.assertIn('copy_headers Remote-User Remote-Name Remote-Email Remote-Groups', bearer)
+                native = (project / 'extensions/biz/native-sign-in.caddy').read_text()
+                self.assertIn(upstream, native)
+                for path in ('/.well-known/fyso-native-sign-in', '/extensions/biz/native/token', '/extensions/biz/native/logout'):
+                    self.assertIn(path, native)
                 # One readiness check for every system: Node, not curl in a shell.
                 self.assertIn('framework/scripts/run-ext.sh biz -- node extensions/biz/ready.cjs',
                               (project / 'extensions/biz/process.yaml').read_text())
@@ -149,7 +158,7 @@ class Packaging(unittest.TestCase):
         (project / '.copier-answers.yml').write_text('port_base: 6100\n')
 
     def assert_people_only(self, project):
-        for name in ('authorize.caddy', 'panel-access.caddy', 'mcp-authorize', 'pages/workflows.yaml', 'pages/feedback.yaml'):
+        for name in ('authorize.caddy', 'bearer.caddy', 'native-sign-in.caddy', 'panel-access.caddy', 'mcp-authorize', 'pages/workflows.yaml', 'pages/feedback.yaml'):
             self.assertFalse((project / 'extensions/biz' / name).exists(), name)
         self.assertTrue((project / 'project/workflows/ext-biz-people-sync.yaml').is_file())
         config = tomllib.loads((project / '.config/mise/conf.d/ext-biz.toml').read_text())

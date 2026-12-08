@@ -140,6 +140,28 @@ With Biz-managed access (`biz_access_organization`, without `panel_publication`)
 
 **Removal.** `ext:remove` drops the provider fragment and restarts the login; Tinyauth then refuses every session of that provider. The app rules and the stored client stay in the project (inert without the provider).
 
+## Native sign-in for remote environments (D113)
+
+Managed access only, on a framework with access API 3 (`framework/panel/access-api.json`). The Fyso shell reaches a remote environment over SSH and cannot use the browser cookie, so it signs in once and then sends `Authorization: Bearer <opaque>`. Older frameworks never import the two slots below and work as before; the person signs in on the panel.
+
+**The helper never holds a Fyso Biz token.** The extension does the code exchange with its own client and gives the helper opaque tokens that exist only in this environment.
+
+- `native-sign-in.caddy` (panel host, outside the web login) routes `GET /.well-known/fyso-native-sign-in`, `POST /extensions/biz/native/token` and `POST /extensions/biz/native/logout` to the extension.
+- `bearer.caddy` asks the extension's `/native/check` (`forward_auth`) about a bearer request and copies `Remote-User`, `Remote-Name`, `Remote-Email` and `Remote-Groups`, with the same values the Biz login provider maps (`sub`, `nombre`, `sub`, `organization`). Unknown, expired, revoked or foreign tokens are 401.
+- One public OAuth client per environment (`token_endpoint_auth_method: none`, redirect `http://127.0.0.1/callback`, `authorization_code` and `refresh_token`), registered at Biz on first use (`/oauth/register`) and kept in `.data/ext/biz/native-client.json` (0600).
+
+`GET /.well-known/fyso-native-sign-in` answers `{version: 1, issuer, authorization_endpoint, client_id, scope: "framework_access", organization, token_path, logout_path}`. The helper opens `authorization_endpoint` with PKCE S256, `client_id`, `scope`, `organization`, `state` and `redirect_uri=http://127.0.0.1:<port>/callback`, then posts `{code, code_verifier, redirect_uri}` as JSON (at most 4 KB, `Content-Type: application/json`) to `token_path`.
+
+| Request | Answer |
+| --- | --- |
+| `POST token_path {code, code_verifier, redirect_uri}` | 200 `{access_token, refresh_token, token_type: "Bearer", expires_in: 3600}`; 400 `invalid_request` or `invalid_grant`; 403 `access_denied` (another organization, or not `framework_access`; the Biz grant is revoked); 429; 502 |
+| `POST token_path {grant_type: "refresh_token", refresh_token}` | a new pair, the old one spent; 400 `invalid_grant` when it is unknown, ended or Biz refused the grant |
+| `POST logout_path` with the bearer | 204; the token and the Biz grant are revoked; 401 when it is not a live token |
+
+`redirect_uri` must be exactly `http://127.0.0.1:<port>/callback`, port 1024-65535. Opaque tokens are 32 random bytes (base64url). Sessions live in `.data/ext/biz/native/`, in the same encrypted store as the panel sessions (`profile-store.cjs`): the file is named by the hash of the access token, the Biz tokens are sealed under keys derived from the opaque access and refresh tokens, and nothing on disk can open a session. The access token lasts an hour, the refresh token 30 days from its last use. Biz tokens are renewed by the extension when a request needs them, and a renewal Biz refuses ends the session. Tokens never reach logs; errors answer a code only.
+
+**Authorization.** `/project-access/check` reads the `Authorization` header the gateway forwards, opens the native session and checks the person against `Remote-User` (a mismatch is 401). It then asks Biz for the capabilities with the person's own Biz token, so the result matches the cookie path. `/profile/access` (`/api/panel-access`) answers the same way for a bearer. The gateway must keep the `Authorization` header through `authorize.caddy` and `panel-access.caddy` and remove it only before proxying to the app.
+
 ## Feedback receipt recovery
 
 The extension uses the signed-in person's Biz access token server-side for
