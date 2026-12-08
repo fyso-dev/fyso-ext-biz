@@ -35,15 +35,19 @@ const read = new Set(['GET', 'HEAD']);
 // redirect from `/` cross-site and the gateway refuses cross-site /api/*, so a framework with access API 2
 // serves it outside /api/: its sign-in path, where `auto=1` makes the page start the login by itself (and a
 // route that drops the query shows the page, which works as before).
-function signInOf(root, returnTo) {
+function signInOf(root, returnTo, error) {
   let navigation = false;
   try {
     navigation = JSON.parse(fs.readFileSync(path.join(root, 'framework/panel/access-api.json'), 'utf8')).version >= 2;
   } catch { /* an older framework */ }
-  const query = new URLSearchParams(navigation ? {auto: '1'} : {});
+  const query = new URLSearchParams();
+  if (error) query.set('error', error);
+  else if (navigation) query.set('auto', '1');
   if (returnTo) query.set('return_to', returnTo);
-  const text = query.toString();
-  return `${navigation ? navigationSignIn : apiLogin}${text ? `?${text}` : ''}`;
+  let route = apiLogin;
+  if (navigation) route = navigationSignIn;
+  else if (error) route = apiSignIn;
+  return query.size ? `${route}?${query}` : route;
 }
 
 const exact = new Map([
@@ -205,6 +209,23 @@ function subdomainOf(host, domain) {
   return hostLabel.test(sub) ? sub : null;
 }
 
+function isPanelEntry(method, path) {
+  // The Marketplace starts a read-only lookup and polls its result through Dagu.
+  if (method === 'POST') return path === catalogStart;
+  if (!read.has(method)) return false;
+  if (method === 'GET' && (path === catalogRuns || catalogRun.test(path))) return true;
+  return shell.test(path) || panelMetadata.has(path) || path === '/api/session';
+}
+
+function hasPanelPermission(report, {entryOnly, method, path, permission}) {
+  const granted = new Set(report.capabilities);
+  if (!granted.has('app:panel')) return false;
+  if (entryOnly) return true;
+  if (!allows(granted, permission)) return false;
+  const required = report.policy ? frameworkRequirement(method, path) : null;
+  return !required || allows(granted, required);
+}
+
 function projectPolicy({env = process.env, profiles, native, access = projectAccess({env}), root = process.cwd(), now = Date.now} = {}) {
   let appHosts = null, appHostsAt = 0;
   const hostCapability = sub => {
@@ -251,6 +272,44 @@ function projectPolicy({env = process.env, profiles, native, access = projectAcc
     }
   }
 
+  async function authorizePanel(res, {session, method, path, reply}) {
+    const entryOnly = isPanelEntry(method, path);
+    const permission = entryOnly ? null : capability(method, path);
+    if (!permission && !entryOnly) return reply(403);
+    try {
+      const report = await reportOf(access, session.accessToken);
+      // A frozen project (the person lost access) is read-only, as the `cuidado` preset: Biz says so
+      // (`frozen`) or the last sync recorded it, so it holds while Biz cannot be reached.
+      // Biz sends `capabilities: []` when frozen, so reads are allowed here without them.
+      if (report.frozen === true || isFrozen(env)) return reply(read.has(method) ? 204 : 403);
+      if (report.reauthorizeRequired) {
+        if (method !== 'GET' || path !== '/') return reply(403);
+        // Automatic sign-in would see the old cookie and return here again. Show the reconnect form.
+        return res.writeHead(303, {'Cache-Control': 'no-store', Location: signInOf(root, undefined, 'reauthorize_required')}).end();
+      }
+      return reply(hasPanelPermission(report, {entryOnly, method, path, permission}) ? 204 : 403);
+    } catch {
+      return reply(503);
+    }
+  }
+
+  async function panelHost(req, res, {method, path, reply, bearer}) {
+    // Opening the session renews its token; a session Biz ended reads as none, so `/` signs in again.
+    // A native bearer (D113) is the session of its own.
+    const session = bearer ?? await profiles.current(req);
+    if (method === 'GET' && path === '/' && !session) {
+      return res.writeHead(303, {'Cache-Control': 'no-store', Location: signInOf(root)}).end();
+    }
+    if (method === 'POST' && path === '/api/session/logout') {
+      profiles.revoke(req);
+      return reply(204);
+    }
+    if (profileRoutes.get(path)?.includes(method)) return reply(204);
+
+    if (!session) return reply(403);
+    return authorizePanel(res, {session, method, path, reply});
+  }
+
   return async function check(req, res) {
     const configured = env.FYSO_BIZ_ACCESS_ORGANIZATION;
     const reply = status => res.writeHead(status, {'Cache-Control': 'no-store'}).end();
@@ -272,36 +331,7 @@ function projectPolicy({env = process.env, profiles, native, access = projectAcc
       if (!bearer || bearer.subject !== req.headers['remote-user']) return reply(401);
     }
     if (!panel) return appHost(req, res, {sub, method, path, reply, bearer});
-    // Opening the session renews its token; a session Biz ended reads as none, so `/` signs in again.
-    const session = bearer ?? await profiles.current(req);
-    if (method === 'GET' && path === '/' && !session) {
-      return res.writeHead(303, {'Cache-Control': 'no-store', Location: signInOf(root)}).end();
-    }
-    if (method === 'POST' && path === '/api/session/logout') {
-      profiles.revoke(req);
-      return reply(204);
-    }
-    if (profileRoutes.get(path)?.includes(method)) return reply(204);
-
-    if (!session) return reply(403);
-    // The Marketplace starts a read-only lookup and polls its result through Dagu.
-    const catalogLookup = (method === 'POST' && path === catalogStart) ||
-      (method === 'GET' && (path === catalogRuns || catalogRun.test(path)));
-    const entryOnly = catalogLookup || (read.has(method) && (shell.test(path) || panelMetadata.has(path) || path === '/api/session'));
-    const permission = entryOnly ? null : capability(method, path);
-    if (!permission && !entryOnly) return reply(403);
-    try {
-      const report = await reportOf(access, session.accessToken);
-      // A frozen project (the person lost access) is read-only, as the `cuidado` preset: Biz says so
-      // (`frozen`) or the last sync recorded it, so it holds while Biz cannot be reached.
-      // Biz sends `capabilities: []` when frozen, so reads are allowed here without them.
-      if (report.frozen === true || isFrozen(env)) return reply(read.has(method) ? 204 : 403);
-      const granted = new Set(report.capabilities);
-      const required = report.policy && !entryOnly ? frameworkRequirement(method, path) : null;
-      return reply(granted.has('app:panel') && (entryOnly || allows(granted, permission)) && (!required || allows(granted, required)) ? 204 : 403);
-    } catch {
-      return reply(503);
-    }
+    return panelHost(req, res, {method, path, reply, bearer});
   };
 }
 

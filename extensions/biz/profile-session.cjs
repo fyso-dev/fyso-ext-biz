@@ -19,6 +19,10 @@ const TOUCH_EVERY = 10 * 60 * 1000;
 // Renew the access token this long before it expires, or at half its life if that is shorter.
 const REFRESH_AHEAD = 5 * 60 * 1000;
 const AUTHORIZATION_PATH = '/oauth/authorize';
+const LOGIN_FAILURES = new Set([
+  'access_denied', 'biz_access_unavailable', 'connection_failed', 'invalid_biz_profile',
+  'invalid_callback', 'invalid_profile_token', 'oauth_not_supported', 'remote_unavailable',
+]);
 const random = () => randomBytes(32).toString('base64url');
 
 const messages = {
@@ -29,6 +33,7 @@ const messages = {
 const errors = {
   en: {
     access_denied: 'Fyso Biz did not authorize the sign-in.',
+    reauthorize_required: 'Your Fyso Biz authorization expired. Sign in again to restore access.',
     identity_mismatch: 'This Fyso Biz account is not the person signed in to this project. Sign in with the same account.',
     sign_in_refused: 'This Fyso Biz account cannot open a session here.',
     invalid_state: 'The sign-in expired or was started in another browser. Start it again.',
@@ -36,6 +41,7 @@ const errors = {
   },
   es: {
     access_denied: 'Fyso Biz no autorizó el ingreso.',
+    reauthorize_required: 'Tu autorización de Fyso Biz venció. Ingresá de nuevo para recuperar el acceso.',
     identity_mismatch: 'Esta cuenta de Fyso Biz no es la persona que ingresó a este proyecto. Ingresá con la misma cuenta.',
     sign_in_refused: 'Esta cuenta de Fyso Biz no puede abrir una sesión acá.',
     invalid_state: 'El ingreso venció o se inició en otro navegador. Empezalo de nuevo.',
@@ -322,11 +328,25 @@ function profileSessions({env = process.env, auth = store({env}), access = proje
     }
     pending.delete(state);
     if (url.searchParams.has('error')) { refuse(403, 'access_denied'); return; }
+    const fail = (stage, error) => {
+      const reason = LOGIN_FAILURES.has(error?.message) ? error.message : 'unexpected_error';
+      const status = Number.isInteger(error?.status) && error.status >= 400 && error.status <= 599 ? `, HTTP ${error.status}` : '';
+      log(`Fyso Biz: panel sign-in failed (${stage}: ${reason}${status})`);
+      refuse(502, 'sign_in_failed');
+    };
+
+    let token;
+    try {
+      token = await auth.finishProfile(entry.request, url.searchParams.get('code'));
+    } catch (error) {
+      return fail('token_exchange', error);
+    }
     let opened;
     try {
-      const token = await auth.finishProfile(entry.request, url.searchParams.get('code'));
       opened = await openSession(req, user, token);
-    } catch { refuse(502, 'sign_in_failed'); return; }
+    } catch (error) {
+      return fail('profile_validation', error);
+    }
     if (opened.error) { refuse(403, opened.error); return; }
     respond(res, 303, {Location: entry.returnTo || DEFAULT_RETURN, 'Set-Cookie': [cookie(bindingCookie, '', 0), opened.cookie]});
     opened.after();

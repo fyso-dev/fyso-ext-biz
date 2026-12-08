@@ -445,8 +445,8 @@ test('the Setup panel offers a sign-in when paused for reauthorization, keeps on
   for (const text of [en.errors.reauthorize_required, es.errors.reauthorize_required, ...Object.values(en.codes), ...Object.values(es.codes)]) assert.doesNotMatch(text, /reauthorize_required/);
 });
 
-function browserLogin(h, user = 'ana', managedSetup = h.managed) {
-  const profiles = profileSessions({env: h.env, auth: h.store, access: h.access, now: h.clock.now, managedSetup});
+function browserLogin(h, user = 'ana', managedSetup = h.managed, log) {
+  const profiles = profileSessions({env: h.env, auth: h.store, access: h.access, now: h.clock.now, managedSetup, log});
   const begin = async () => {
     const login = await invoke(profiles, request('/profile/login', user, {method: 'POST'}));
     assert.equal(login.status, 303);
@@ -617,10 +617,39 @@ test('an outage keeps the panel session; Biz refusing the renewal ends it and it
   assert.equal((await profiles.current(request('/', 'ana', {cookie}))).accessToken, 'access-1');
   h.biz.queue('oauth.token', fakeBiz.http(429));
   assert.equal((await profiles.current(request('/', 'ana', {cookie}))).accessToken, 'access-1');
+  for (const status of [408, 404]) {
+    h.biz.queue('oauth.token', fakeBiz.http(status));
+    assert.equal((await profiles.current(request('/', 'ana', {cookie})))?.accessToken, 'access-1');
+    assert.equal(sessionFiles(h).length, 1, 'the disk session survives an unexpected 4xx');
+  }
+  assert.equal((await restart(h).current(request('/', 'ana', {cookie}))).accessToken, 'access-2');
+  h.clock.advance(3_600_000 - 60_000);
   h.biz.refreshRefused = true;
-  assert.equal(await profiles.current(request('/', 'ana', {cookie})), null);
+  assert.equal(await restart(h).current(request('/', 'ana', {cookie})), null);
   assert.deepEqual(sessionFiles(h), []);
   assert.equal(await restart(h).current(request('/', 'ana', {cookie})), null);
+});
+
+test('a temporary profile store read error keeps the persisted session available for retry', async t => {
+  const fs = require('node:fs');
+  const h = harness(t, {grant: false});
+  const {cookie} = await signedIn(h);
+  const dir = h.project.path('.data/ext/biz/profile');
+  const [name] = fs.readdirSync(dir);
+  const file = h.project.path(`.data/ext/biz/profile/${name}`);
+  const read = fs.readFileSync;
+  const mock = t.mock.method(fs, 'readFileSync', (target, ...args) => {
+    if (target === file) throw Object.assign(Error('temporary read failure'), {code: 'EIO'});
+    return read(target, ...args);
+  });
+  const profiles = restart(h);
+  try {
+    assert.equal(await profiles.current(request('/', 'ana', {cookie})), null);
+    assert.equal(fs.existsSync(file), true, 'a transient read error must not delete the record');
+  } finally {
+    mock.mock.restore();
+  }
+  assert.equal((await profiles.current(request('/', 'ana', {cookie})))?.accessToken, 'access-1');
 });
 
 test('Biz asking to authorize again with a 401 reads like its 200 flag: the session stays and the panel offers the sign-in', async t => {
@@ -835,6 +864,38 @@ test('a sign-in that ends without a session shows the page with the reason and n
   const unknown = await invoke(profiles, request('/profile/sign-in?error=%3Cscript%3E', 'ana'));
   assert.equal(unknown.status, 200);
   assert.doesNotMatch(unknown.body, /role="alert"|<script/);
+});
+
+test('the reauthorization page shows a localized reason without starting a redirect', async () => {
+  const profiles = loginSessions();
+  for (const [language, message] of [['en', /Your Fyso Biz authorization expired/], ['es', /Tu autorización de Fyso Biz venció/]]) {
+    const req = request('/profile/sign-in?error=reauthorize_required', 'ana');
+    req.headers['accept-language'] = language;
+    const page = await invoke(profiles, req);
+    assert.equal(page.status, 200);
+    assert.equal(page.headers.Location, undefined);
+    assert.match(page.body, message);
+  }
+});
+
+test('callback diagnostics distinguish exchange and profile failures, and a new login succeeds', async t => {
+  const h = harness(t, {grant: false});
+  const events = [];
+  const {begin, profiles} = browserLogin(h, 'ana', h.managed, event => events.push(event));
+
+  h.biz.queue('oauth.token', fakeBiz.http(502));
+  assert.equal((await (await begin())()).status, 502);
+  h.biz.queue('identity', fakeBiz.http(503, {error: 'untrusted-userinfo-error'}));
+  assert.equal((await (await begin())()).status, 502);
+  assert.equal(await profiles.forUser('ana'), null);
+  assert.deepEqual(events, [
+    'Fyso Biz: panel sign-in failed (token_exchange: remote_unavailable)',
+    'Fyso Biz: panel sign-in failed (profile_validation: biz_access_unavailable, HTTP 503)',
+  ]);
+
+  const success = await (await begin())();
+  assert.equal(success.status, 303);
+  assert.ok(await profiles.current(request('/', 'ana', {cookie: success.headers['Set-Cookie'][1].split(';')[0]})));
 });
 
 test('the sign-in page keeps working, and the navigation path continues by itself only when asked', async () => {
