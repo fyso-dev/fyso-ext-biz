@@ -1,13 +1,18 @@
 name: Canary sync
-# Keeps the rolling integration branch `canary` (main plus the work in progress merged into it by
-# hand, never merged back into main) up to date with main, then tests the result. Fyso Canary
-# environments install and update this extension from it (agentic-framework D114). The merge is
-# scripts/canary-sync.sh with --no-ff. When only the built panel bundle (extensions/biz/panel)
-# conflicts, it is rebuilt from the merged sources with scripts/build.cjs against agentic-framework's
-# canary, and committed. Any other conflict pushes nothing and opens (or updates) the issue
-# "canary: conflict merging main". Failing tests open "canary: tests failing". Each issue closes on
-# the next run without that problem. A push by GITHUB_TOKEN starts no other workflow, so the tests
-# are called from here; e2e-local.yml also runs canary every night.
+# Keeps the rolling integration branch `canary` up to date with main. `canary` is main plus the
+# work in progress merged into it by hand; it is never merged back into main, and its code reaches
+# main only through each change's own pull request. Fyso Canary environments install and update
+# this extension from it (agentic-framework D114). This file is the same on main and on canary:
+# GitHub runs schedules, and lists dispatchable workflows, only from the default branch.
+#
+# Everything else lives on canary: the merge (scripts/canary-sync.sh, --no-ff; a conflict only in
+# the built panel extensions/biz/panel is rebuilt with scripts/build.cjs against
+# agentic-framework's canary), the issue helper (scripts/canary-issue.sh) and the versions of the
+# workflows it dispatches. A conflict pushes nothing and opens or updates the issue "canary:
+# conflict merging main"; it closes on the next clean run. After a push, or on a scheduled or
+# manual run, the sync dispatches tests.yml on canary; a scheduled or manual run also dispatches
+# e2e-local.yml on canary (nightly). Those runs use canary's workflow files and report their own
+# failures in issues. A push by GITHUB_TOKEN starts no workflow, but a workflow_dispatch does.
 on:
   schedule:
     - cron: "0 6 * * *"
@@ -22,18 +27,14 @@ concurrency:
   cancel-in-progress: false
 env:
   CONFLICT_TITLE: "canary: conflict merging main"
-  TESTS_TITLE: "canary: tests failing"
 jobs:
-  merge:
+  sync:
     if: github.repository == 'fyso-dev/fyso-ext-biz'
     runs-on: ubuntu-24.04
     permissions:
+      actions: write
       contents: write
       issues: write
-    outputs:
-      status: ${{ steps.sync.outputs.status }}
-      revision: ${{ steps.sync.outputs.revision }}
-      main: ${{ steps.sync.outputs.main }}
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
         with:
@@ -53,6 +54,7 @@ jobs:
         with:
           node-version: 24.15.0
       - id: sync
+        name: Merge main into canary
         working-directory: extension
         env:
           CANARY_REGENERATE_PATHS: extensions/biz/panel/
@@ -84,50 +86,23 @@ jobs:
           GH_REPO: ${{ github.repository }}
           MAIN: ${{ steps.sync.outputs.main }}
         run: bash scripts/canary-issue.sh close "$CONFLICT_TITLE" "main at $MAIN merges into canary again."
+      # A push to main that canary already has changes nothing to test; a scheduled or manual run
+      # tests canary even then, so merges into canary by hand are tested daily.
+      - name: Test canary
+        if: steps.sync.outputs.status == 'merged' || (steps.sync.outputs.status == 'up-to-date' && github.event_name != 'push')
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: gh workflow run tests.yml --ref canary
+      - name: Run the nightly end-to-end suite on canary
+        if: (steps.sync.outputs.status == 'merged' || steps.sync.outputs.status == 'up-to-date') && github.event_name != 'push'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: gh workflow run e2e-local.yml --ref canary
       - name: Summary
         env:
           STATUS: ${{ steps.sync.outputs.status }}
           REVISION: ${{ steps.sync.outputs.revision }}
           MAIN: ${{ steps.sync.outputs.main }}
         run: echo "canary $STATUS at $REVISION (main $MAIN)" >> "$GITHUB_STEP_SUMMARY"
-  # A push to main that canary already has changes nothing to test; a scheduled or dispatched run
-  # tests canary even then, so merges into canary by hand are tested daily.
-  tests:
-    needs: merge
-    if: needs.merge.outputs.status == 'merged' || (needs.merge.outputs.status == 'up-to-date' && github.event_name != 'push')
-    uses: ./.github/workflows/tests.yml
-    with:
-      ref: ${{ needs.merge.outputs.revision }}
-  report:
-    needs: [merge, tests]
-    if: always() && needs.merge.result == 'success' && needs.tests.result != 'skipped'
-    runs-on: ubuntu-24.04
-    permissions:
-      contents: read
-      issues: write
-    steps:
-      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
-        with:
-          sparse-checkout: scripts
-          persist-credentials: false
-      - name: Open, update or close the tests issue
-        env:
-          GH_TOKEN: ${{ github.token }}
-          GH_REPO: ${{ github.repository }}
-          TESTS: ${{ needs.tests.result }}
-          REVISION: ${{ needs.merge.outputs.revision }}
-          RUN: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
-        run: |
-          if [ "$TESTS" = success ]; then
-            bash scripts/canary-issue.sh close "$TESTS_TITLE" "canary at $REVISION passes its tests: $RUN"
-            exit 0
-          fi
-          body="$RUNNER_TEMP/tests.md"
-          {
-            echo "\`canary\` at $REVISION does not pass its tests ($TESTS)."
-            echo
-            echo "Run: $RUN"
-            echo
-            echo "Fix it on the branch that brought the change, merge it into \`canary\` again, or run **Canary sync** once fixed; the next green run closes this issue."
-          } > "$body"
-          bash scripts/canary-issue.sh open "$TESTS_TITLE" "$body"
