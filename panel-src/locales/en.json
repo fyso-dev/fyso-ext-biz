@@ -329,7 +329,6 @@
     "workAnchorHint": "Single-shot levers do not appear: Fyso Business creates their request when they are approved.",
     "leverApproved": "approved",
     "leverReinforced": "reinforced",
-    "workNotAllowed": "Your role does not let you create requests in that department.",
     "workObjective": "Objective (optional)",
     "workAnchor": "Key result or recurring lever (optional)",
     "workOptional": "None selected",
