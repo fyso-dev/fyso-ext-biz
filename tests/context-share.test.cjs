@@ -211,6 +211,9 @@ test('the gateway policy gates the new routes by capability', async () => {
   };
   assert.equal(await check(['app:panel', 'action:biz:read-context'], '/api/ext/biz/notes'), 204);
   assert.equal(await check(['app:panel'], '/api/ext/biz/notes'), 403);
+  // The department dashboard's levers, people and bots are read with the objectives' capability, for a member as for an admin.
+  assert.equal(await check(['app:panel', 'action:biz:read-objective'], '/api/ext/biz/department'), 204);
+  assert.equal(await check(['app:panel'], '/api/ext/biz/department'), 403);
   for (const [route, method] of [['/api/ext/biz/wiki', 'GET'], ['/api/ext/biz/wiki/page', 'GET'], ['/api/ext/biz/context/share', 'POST']]) {
     assert.equal(await check(['app:panel', 'action:biz:share-context'], route, method), 204, route);
     assert.equal(await check(['app:panel', 'action:biz:read-context', 'action:wiki:read'], route, method), 403, route);
