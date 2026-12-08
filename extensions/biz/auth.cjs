@@ -75,8 +75,8 @@ function store({env = process.env, transport = fetch, now = Date.now} = {}) {
    * A public client registered once per Biz origin and callback address. The desktop app's loopback
    * client has its own file, so it never replaces the panel's web callback client.
    */
-  async function client(meta, redirectUri, scope) {
-    const name = redirectUri === LOOPBACK_CALLBACK ? 'profile-loopback-client.json' : scope === PROFILE_SCOPE ? 'profile-client.json' : 'client.json';
+  async function client(meta, redirectUri, scope, file) {
+    const name = file || (redirectUri === LOOPBACK_CALLBACK ? 'profile-loopback-client.json' : scope === PROFILE_SCOPE ? 'profile-client.json' : 'client.json');
     const clientFile = path.join(dir, name);
     const saved = readJson(clientFile);
     if (saved?.origin === bizOrigin() && saved.redirectUri === redirectUri && saved.clientId) return saved.clientId;
@@ -145,6 +145,27 @@ function store({env = process.env, transport = fetch, now = Date.now} = {}) {
     Object.defineProperties(grant, {refreshToken: {value: body.refresh_token || previousRefreshToken}, clientId: {value: clientId},
       lifetime: {value: seconds * 1000}});
     return grant;
+  }
+
+  /**
+   * The public native client of this environment (D113): registered once at Biz with the loopback
+   * redirect, kept in `native-client.json` and reused. Concurrent first calls register once.
+   */
+  let registering = null;
+  function nativeClientId() {
+    const saved = readJson(path.join(dir, 'native-client.json'));
+    if (saved?.origin === bizOrigin() && saved.redirectUri === LOOPBACK_CALLBACK && saved.clientId) return Promise.resolve(saved.clientId);
+    registering ||= metadata().then(meta => client(meta, LOOPBACK_CALLBACK, PROFILE_SCOPE, 'native-client.json')).finally(() => { registering = null; });
+    return registering;
+  }
+
+  /** Exchange the code a native app got at its loopback redirect, with that app's PKCE verifier. */
+  async function finishNative({code, verifier, redirectUri}) {
+    if (!loopbackRedirect(redirectUri) || typeof code !== 'string' || !code || code.length > 2000 ||
+        typeof verifier !== 'string' || !/^[A-Za-z0-9._~-]{43,128}$/.test(verifier)) throw Error('invalid_callback');
+    const clientId = await nativeClientId();
+    const body = await grant(await metadata(), {grant_type: 'authorization_code', code, redirect_uri: redirectUri, client_id: clientId, code_verifier: verifier});
+    return profileGrant(body, clientId);
   }
 
   async function finishProfile(pending, code) {
@@ -271,7 +292,7 @@ function store({env = process.env, transport = fetch, now = Date.now} = {}) {
       if (!loopbackRedirect(redirectUri)) throw Error('invalid_redirect');
       return begin(redirectUri, PROFILE_SCOPE, LOOPBACK_CALLBACK);
     },
-    finishProfile, claimPanelGrant, refreshProfile, revokeProfile,
+    finishProfile, nativeClientId, finishNative, claimPanelGrant, refreshProfile, revokeProfile,
     saveProfile, profileAccessToken, profileStatus, profileLogout, profileRef, sharedProfile};
 }
 

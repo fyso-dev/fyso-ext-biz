@@ -1,0 +1,40 @@
+# Native sign-in (D113, access API 3), on the panel host and outside the web login: the discovery
+# document a desktop helper reads first, the code exchange and the logout. The extension answers
+# each itself (native-sign-in.cjs): the exchange is the sign-in, and the logout carries the very
+# bearer it revokes. `route` keeps them ahead of the panel's `handle` blocks.
+@bizNativeDiscovery {
+	method GET
+	path /.well-known/fyso-native-sign-in
+}
+route @bizNativeDiscovery {
+	rewrite * /native/discovery
+{% if framework_api >= 6 %}
+	import fyso_ext_upstream biz
+{% else %}
+	reverse_proxy unix//tmp/fyso-ext-biz-{$FYSO_HTTP_PORT}.sock
+{% endif %}
+}
+@bizNativeToken {
+	method POST
+	path /extensions/biz/native/token
+}
+route @bizNativeToken {
+	rewrite * /native/token
+{% if framework_api >= 6 %}
+	import fyso_ext_upstream biz
+{% else %}
+	reverse_proxy unix//tmp/fyso-ext-biz-{$FYSO_HTTP_PORT}.sock
+{% endif %}
+}
+@bizNativeLogout {
+	method POST
+	path /extensions/biz/native/logout
+}
+route @bizNativeLogout {
+	rewrite * /native/logout
+{% if framework_api >= 6 %}
+	import fyso_ext_upstream biz
+{% else %}
+	reverse_proxy unix//tmp/fyso-ext-biz-{$FYSO_HTTP_PORT}.sock
+{% endif %}
+}

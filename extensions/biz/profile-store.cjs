@@ -31,7 +31,9 @@ function open(key, box, aad) {
 const cookieKey = secret => COOKIE.test(secret || '') ? {index: sha256(secret), key: derive(Buffer.from(secret), 'cookie')} : null;
 const remoteKey = digest => DIGEST.test(digest || '') ? {index: sha256(digest), key: derive(Buffer.from(digest, 'hex'), 'remote')} : null;
 
-const FIELDS = ['user', 'subject', 'clientId', 'accessToken', 'refreshToken', 'accessExpiresAt', 'accessLifetime', 'lastSeenAt'];
+const FIELDS = ['user', 'subject', 'clientId', 'accessToken', 'refreshToken', 'accessExpiresAt', 'accessLifetime', 'lastSeenAt',
+  // Native sign-in sessions (native-sign-in.cjs): the opaque access token's expiry and the person.
+  'bearerExpiresAt', 'name', 'email', 'organization'];
 
 function profileStore({dir, now = Date.now}) {
   const file = index => path.join(dir, `${index}.json`);

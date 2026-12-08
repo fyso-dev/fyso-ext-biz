@@ -1,0 +1,272 @@
+const {test} = require('node:test');
+const assert = require('node:assert/strict');
+const {Readable} = require('node:stream');
+const fs = require('node:fs');
+const os = require('node:os');
+const path = require('node:path');
+const {nativeSessions} = require('../extensions/biz/native-sign-in.cjs');
+const {projectPolicy} = require('../extensions/biz/project-policy.cjs');
+const {projectAccess} = require('../extensions/biz/project-access.cjs');
+
+const VERIFIER = 'v'.repeat(43);
+const REDIRECT = 'http://127.0.0.1:53682/callback';
+const PEOPLE = {
+  'code-ana': {sub: 'ana@acme.test', organization: 'acme', scope: 'framework_access', nombre: 'Ana Pérez'},
+  'code-bob': {sub: 'bob@other.test', organization: 'other', scope: 'framework_access', nombre: 'Bob'},
+};
+
+/** A local fyso.biz: OAuth metadata, dynamic registration, token, userinfo, access report and revocation. */
+function fakeBiz({accessTtl = 3600} = {}) {
+  const biz = {registrations: [], exchanges: [], refreshes: [], revoked: [], tokens: new Map(), refreshTokens: new Map(), codes: new Set(Object.keys(PEOPLE)), n: 0, refuseRefresh: false};
+  const mint = person => {
+    const access = `biz-at-${++biz.n}`, refresh = `biz-rt-${biz.n}`;
+    biz.tokens.set(access, person); biz.refreshTokens.set(refresh, person);
+    return {access_token: access, refresh_token: refresh, token_type: 'Bearer', expires_in: accessTtl};
+  };
+  biz.fetch = async (input, options = {}) => {
+    const url = new URL(input);
+    const key = `${options.method || 'GET'} ${url.pathname}`;
+    const body = typeof options.body === 'string' && options.headers?.['Content-Type']?.includes('json') ? JSON.parse(options.body) : new URLSearchParams(options.body || '');
+    switch (key) {
+    case 'GET /.well-known/oauth-authorization-server':
+      return Response.json({authorization_endpoint: `${url.origin}/oauth/authorize`, token_endpoint: `${url.origin}/oauth/token`,
+        registration_endpoint: `${url.origin}/oauth/register`, revocation_endpoint: `${url.origin}/oauth/revoke`, code_challenge_methods_supported: ['S256']});
+    case 'POST /oauth/register':
+      biz.registrations.push(body);
+      return Response.json({client_id: `native-client-${biz.registrations.length}`});
+    case 'POST /oauth/token': {
+      if (body.get('grant_type') === 'authorization_code') {
+        biz.exchanges.push(Object.fromEntries(body));
+        const code = body.get('code');
+        if (!biz.codes.delete(code) || !body.get('client_id') || body.get('code_verifier') !== VERIFIER) return Response.json({error: 'invalid_grant'}, {status: 400});
+        return Response.json(mint(PEOPLE[code]));
+      }
+      biz.refreshes.push(Object.fromEntries(body));
+      const person = biz.refreshTokens.get(body.get('refresh_token'));
+      if (!person || biz.refuseRefresh) return Response.json({error: 'invalid_grant'}, {status: 400});
+      biz.refreshTokens.delete(body.get('refresh_token'));
+      return Response.json(mint(person));
+    }
+    case 'POST /oauth/revoke':
+      biz.revoked.push(body.get('token'));
+      return new Response(null, {status: 200});
+    case 'GET /oauth/userinfo': {
+      const person = biz.tokens.get(String(options.headers.Authorization).slice(7));
+      return person ? Response.json(person) : Response.json({error: 'invalid_token'}, {status: 401});
+    }
+    case 'GET /oauth/framework-access': {
+      const person = biz.tokens.get(String(options.headers.Authorization).slice(7));
+      return person ? Response.json({capabilities: ['app:panel', 'action:bots:list'], who: person.sub}) : Response.json({error: 'invalid_token'}, {status: 401});
+    }
+    default: throw Error(`unexpected ${key}`);
+    }
+  };
+  return biz;
+}
+
+function environment(t, extra = {}) {
+  const data = fs.mkdtempSync(path.join(os.tmpdir(), 'native-'));
+  t.after(() => fs.rmSync(data, {recursive: true, force: true}));
+  return {FYSO_DATA: data, FYSO_BIZ_URL: 'https://biz.example', FYSO_BIZ_ACCESS_ORGANIZATION: 'acme', FYSO_WEB_DOMAIN: 'project.test', ...extra};
+}
+
+function fixture(t, {env = environment(t), biz = fakeBiz(), clock = {at: 1_000_000}} = {}) {
+  const native = nativeSessions({env, transport: biz.fetch, now: () => clock.at});
+  return {env, biz, clock, native};
+}
+
+async function call(native, method, url, {body, headers = {}} = {}) {
+  const raw = body === undefined ? '' : typeof body === 'string' ? body : JSON.stringify(body);
+  const req = Object.assign(Readable.from(raw ? [raw] : []), {method, url, headers: {...(raw ? {'content-type': 'application/json'} : {}), ...headers}});
+  const result = {status: 0, headers: {}, body: undefined};
+  const res = {writeHead(status, h) { result.status = status; result.headers = h; return this; }, end(data) { result.text = data; result.body = data ? JSON.parse(data) : undefined; }};
+  assert.equal(await native.handle(req, res), true);
+  return result;
+}
+const signIn = (native, code = 'code-ana') => call(native, 'POST', '/native/token', {body: {code, code_verifier: VERIFIER, redirect_uri: REDIRECT}});
+const bearer = token => ({authorization: `Bearer ${token}`});
+const check = (native, token) => call(native, 'GET', '/native/check', {headers: token ? bearer(token) : {}});
+
+test('registers one public native client, persists it privately and reuses it', async t => {
+  const {native, biz, env} = fixture(t);
+  const first = await call(native, 'GET', '/native/discovery');
+  assert.equal(first.status, 200);
+  assert.deepEqual(first.body, {version: 1, issuer: 'https://biz.example', authorization_endpoint: 'https://biz.example/oauth/authorize',
+    client_id: 'native-client-1', scope: 'framework_access', organization: 'acme',
+    token_path: '/extensions/biz/native/token', logout_path: '/extensions/biz/native/logout'});
+  assert.equal(biz.registrations.length, 1);
+  assert.equal(biz.registrations[0].token_endpoint_auth_method, 'none');
+  assert.deepEqual(biz.registrations[0].redirect_uris, ['http://127.0.0.1/callback']);
+  assert.deepEqual(biz.registrations[0].grant_types, ['authorization_code', 'refresh_token']);
+  const file = path.join(env.FYSO_DATA, 'ext', 'biz', 'native-client.json');
+  if (process.platform !== 'win32') assert.equal(fs.statSync(file).mode & 0o777, 0o600);
+  // A restart (a new object over the same data) and concurrent first calls register nothing more.
+  const restarted = nativeSessions({env, transport: biz.fetch});
+  assert.equal((await call(restarted, 'GET', '/native/discovery')).body.client_id, 'native-client-1');
+  assert.equal(biz.registrations.length, 1);
+  const racing = fixture(t);
+  const both = await Promise.all([call(racing.native, 'GET', '/native/discovery'), call(racing.native, 'GET', '/native/discovery')]);
+  assert.equal(both[0].body.client_id, both[1].body.client_id);
+  assert.equal(racing.biz.registrations.length, 1);
+});
+
+test('exchanges a code for opaque tokens and stores only hashes and sealed Biz tokens', async t => {
+  const {native, biz, env} = fixture(t);
+  const result = await signIn(native);
+  assert.equal(result.status, 200);
+  assert.equal(result.headers['Cache-Control'], 'no-store');
+  const {access_token: access, refresh_token: refresh, token_type: type, expires_in: ttl} = result.body;
+  assert.equal(type, 'Bearer');
+  assert.equal(ttl, 3600);
+  for (const token of [access, refresh]) assert.match(token, /^[A-Za-z0-9_-]{43,}$/);
+  assert.notEqual(access, refresh);
+  assert.deepEqual(biz.exchanges[0], {grant_type: 'authorization_code', code: 'code-ana', redirect_uri: REDIRECT, client_id: 'native-client-1', code_verifier: VERIFIER});
+  // Nothing on disk spells a token: the opaque pair, or the Biz one.
+  const dir = path.join(env.FYSO_DATA, 'ext', 'biz', 'native');
+  const disk = fs.readdirSync(dir).map(name => fs.readFileSync(path.join(dir, name), 'utf8')).join('\n');
+  for (const secret of [access, refresh, 'biz-at-1', 'biz-rt-1', 'ana@acme.test']) assert.equal(disk.includes(secret), false, secret);
+  for (const name of fs.readdirSync(dir)) if (process.platform !== 'win32') assert.equal(fs.statSync(path.join(dir, name)).mode & 0o777, 0o600);
+  const ok = await check(native, access);
+  assert.equal(ok.status, 204);
+  assert.deepEqual(ok.headers, {'Cache-Control': 'no-store', 'Remote-User': 'ana@acme.test', 'Remote-Name': Buffer.from('Ana Pérez', 'utf8').toString('latin1'),
+    'Remote-Email': 'ana@acme.test', 'Remote-Groups': 'acme'});
+  // A restart keeps the session: the store is the truth.
+  assert.equal((await check(nativeSessions({env, transport: biz.fetch, now: () => 1_000_000}), access)).status, 204);
+});
+
+test('refuses a person of another organization and ends that grant at Biz', async t => {
+  const {native, biz} = fixture(t);
+  const result = await signIn(native, 'code-bob');
+  assert.equal(result.status, 403);
+  assert.deepEqual(result.body, {error: 'access_denied'});
+  await new Promise(resolve => setImmediate(resolve));
+  assert.deepEqual(biz.revoked, ['biz-rt-1']);
+});
+
+test('refuses bad exchange requests and replayed or unknown codes', async t => {
+  const {native} = fixture(t);
+  const bad = body => call(native, 'POST', '/native/token', {body});
+  assert.equal((await bad({code: 'code-ana', code_verifier: VERIFIER, redirect_uri: 'http://127.0.0.1/callback'})).status, 400);
+  assert.equal((await bad({code: 'code-ana', code_verifier: VERIFIER, redirect_uri: 'http://evil.test:53682/callback'})).status, 400);
+  assert.equal((await bad({code: 'code-ana', code_verifier: VERIFIER, redirect_uri: 'http://127.0.0.1:53682/other'})).status, 400);
+  assert.equal((await bad({code: 'code-ana', code_verifier: 'short', redirect_uri: REDIRECT})).status, 400);
+  assert.equal((await bad({code_verifier: VERIFIER, redirect_uri: REDIRECT})).status, 400);
+  assert.equal((await call(native, 'POST', '/native/token', {body: 'not json'})).status, 400);
+  assert.equal((await call(native, 'POST', '/native/token', {body: {code: 'x'.repeat(5000)}})).status, 413);
+  assert.equal((await call(native, 'POST', '/native/token', {body: '{}', headers: {'content-type': 'text/plain'}})).status, 415);
+  assert.equal((await bad({code: 'unknown', code_verifier: VERIFIER, redirect_uri: REDIRECT})).body.error, 'invalid_grant');
+  assert.equal((await signIn(native)).status, 200);
+  assert.equal((await signIn(native)).status, 400); // the code is single-use at Biz
+});
+
+test('checks unknown, malformed, expired and revoked tokens as 401', async t => {
+  const {native, clock} = fixture(t);
+  const {access_token: access} = (await signIn(native)).body;
+  assert.equal((await check(native)).status, 401);
+  assert.equal((await check(native, 'a'.repeat(43))).status, 401);
+  assert.equal((await check(native, 'short')).status, 401);
+  assert.equal((await call(native, 'GET', '/native/check', {headers: {authorization: `Basic ${access}`}})).status, 401);
+  assert.equal((await check(native, access)).status, 204);
+  clock.at += 3600 * 1000 + 1;
+  assert.equal((await check(native, access)).status, 401);
+  // Revocation: a second sign-in, then logout.
+  const second = fixture(t, {env: environment(t)});
+  const {access_token: other} = (await signIn(second.native)).body;
+  assert.equal((await check(second.native, other)).status, 204);
+  assert.equal((await call(second.native, 'POST', '/native/logout', {headers: bearer(other)})).status, 204);
+  assert.equal((await check(second.native, other)).status, 401);
+});
+
+test('refresh issues a new pair, spends the old tokens and keeps the person', async t => {
+  const {native, clock, biz} = fixture(t);
+  const first = (await signIn(native)).body;
+  const refreshed = await call(native, 'POST', '/native/token', {body: {grant_type: 'refresh_token', refresh_token: first.refresh_token}});
+  assert.equal(refreshed.status, 200);
+  const next = refreshed.body;
+  assert.notEqual(next.access_token, first.access_token);
+  assert.notEqual(next.refresh_token, first.refresh_token);
+  assert.equal((await check(native, next.access_token)).status, 204);
+  assert.equal((await check(native, first.access_token)).status, 401);
+  // The old refresh token is single-use.
+  assert.equal((await call(native, 'POST', '/native/token', {body: {grant_type: 'refresh_token', refresh_token: first.refresh_token}})).status, 400);
+  // An access token that expired is renewed through the refresh token.
+  clock.at += 2 * 3600 * 1000;
+  assert.equal((await check(native, next.access_token)).status, 401);
+  const again = await call(native, 'POST', '/native/token', {body: {grant_type: 'refresh_token', refresh_token: next.refresh_token}});
+  assert.equal(again.status, 200);
+  assert.equal((await check(native, again.body.access_token)).headers['Remote-User'], 'ana@acme.test');
+  assert.ok(biz.refreshes.length >= 1, 'the Biz token was renewed too');
+  // The refresh needs a well-formed token, and Biz refusing the grant ends the session.
+  assert.equal((await call(native, 'POST', '/native/token', {body: {grant_type: 'refresh_token', refresh_token: 'nope'}})).status, 400);
+  clock.at += 2 * 3600 * 1000;
+  biz.refuseRefresh = true;
+  assert.equal((await call(native, 'POST', '/native/token', {body: {grant_type: 'refresh_token', refresh_token: again.body.refresh_token}})).status, 400);
+  assert.equal((await check(native, again.body.access_token)).status, 401);
+});
+
+test('logout revokes the token and the Biz grant, and needs a valid bearer', async t => {
+  const {native, biz} = fixture(t);
+  const {access_token: access, refresh_token: refresh} = (await signIn(native)).body;
+  assert.equal((await call(native, 'POST', '/native/logout')).status, 401);
+  assert.equal((await call(native, 'POST', '/native/logout', {headers: bearer('b'.repeat(43))})).status, 401);
+  assert.equal((await call(native, 'POST', '/native/logout', {headers: bearer(access)})).status, 204);
+  await new Promise(resolve => setImmediate(resolve));
+  assert.deepEqual(biz.revoked, ['biz-rt-1']);
+  assert.equal((await check(native, access)).status, 401);
+  assert.equal((await call(native, 'POST', '/native/token', {body: {grant_type: 'refresh_token', refresh_token: refresh}})).status, 400);
+});
+
+test('a token of another environment is unknown here', async t => {
+  const a = fixture(t), b = fixture(t);
+  const {access_token: access, refresh_token: refresh} = (await signIn(a.native)).body;
+  assert.equal((await check(a.native, access)).status, 204);
+  assert.equal((await check(b.native, access)).status, 401);
+  assert.equal((await call(b.native, 'POST', '/native/logout', {headers: bearer(access)})).status, 401);
+  assert.equal((await call(b.native, 'POST', '/native/token', {body: {grant_type: 'refresh_token', refresh_token: refresh}})).status, 400);
+  assert.equal((await check(a.native, access)).status, 204);
+});
+
+test('is inert without managed access and leaves other routes alone', async t => {
+  const env = environment(t, {FYSO_BIZ_ACCESS_ORGANIZATION: ''});
+  const {native} = fixture(t, {env});
+  assert.equal((await call(native, 'GET', '/native/discovery')).status, 404);
+  assert.equal((await check(native, 'a'.repeat(43))).status, 404);
+  const req = {method: 'GET', url: '/profile/access', headers: {}};
+  assert.equal(await native.handle(req, {}), false);
+});
+
+test('rate limits the public routes', async t => {
+  const {native} = fixture(t);
+  let limited = 0;
+  for (let i = 0; i < 40; i++) if ((await call(native, 'POST', '/native/token', {body: {}})).status === 429) limited++;
+  assert.equal(limited, 10);
+});
+
+test('the project access check authorizes a bearer with the person own Biz token', async t => {
+  const {native, env, biz} = fixture(t);
+  const {access_token: access} = (await signIn(native)).body;
+  const access_ = projectAccess({env, transport: biz.fetch});
+  const profiles = {current: async () => null, forUser: async () => null, revoke() {}};
+  const policy = projectPolicy({env, profiles, native, access: access_, root: env.FYSO_DATA});
+  const run = headers => new Promise(resolve => {
+    const res = {writeHead(status, h) { this.status = status; this.headers = h; return this; }, end() { resolve(this); }};
+    policy({headers: {'remote-user': 'ana@acme.test', 'x-fyso-policy-host': 'panel.project.test', 'x-forwarded-method': 'GET',
+      'x-fyso-policy-path': '/api/omb/bots', ...headers}}, res);
+  });
+  assert.equal((await run({authorization: `Bearer ${access}`})).status, 204);
+  assert.ok(biz.tokens.has('biz-at-1'));
+  // Not allowed what the person's report does not grant, as with a cookie session.
+  assert.equal((await run({authorization: `Bearer ${access}`, 'x-fyso-policy-path': '/api/composio/setup', 'x-forwarded-method': 'POST'})).status, 403);
+  // The bearer must be the person the gateway identified, and still valid.
+  assert.equal((await run({authorization: `Bearer ${access}`, 'remote-user': 'someone@acme.test'})).status, 401);
+  assert.equal((await run({authorization: `Bearer ${'c'.repeat(43)}`})).status, 401);
+  // Without a bearer the cookie path decides: no panel session, no entry.
+  assert.equal((await run({})).status, 403);
+  // The person's report: capabilities come from Biz for the token the native session holds.
+  const reports = [];
+  const spy = projectAccess({env, transport: async (url, options) => { reports.push(options.headers.Authorization); return biz.fetch(url, options); }});
+  const spied = projectPolicy({env, profiles, native, access: spy, root: env.FYSO_DATA});
+  await new Promise(resolve => spied({headers: {'remote-user': 'ana@acme.test', authorization: `Bearer ${access}`, 'x-fyso-policy-host': 'panel.project.test',
+    'x-forwarded-method': 'GET', 'x-fyso-policy-path': '/api/omb/bots'}}, {writeHead() { return this; }, end: resolve}));
+  assert.deepEqual([...new Set(reports)], ['Bearer biz-at-1']);
+});

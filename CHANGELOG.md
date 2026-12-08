@@ -4,6 +4,8 @@ Versions are the Git tags of this repository. Earlier releases are described in 
 
 ## Unreleased
 
+- Feature: native sign-in for remote environments (framework D113, access API 3). New slots `native-sign-in.caddy` (`GET /.well-known/fyso-native-sign-in`, `POST /extensions/biz/native/token`, `POST /extensions/biz/native/logout`) and `bearer.caddy` (`/native/check`, answering `Remote-User`, `Remote-Name`, `Remote-Email` and `Remote-Groups`). The extension registers one public native client per environment (kept in `.data/ext/biz/native-client.json`), exchanges the helper's code with it and returns opaque, environment-bound tokens (access one hour, refresh 30 days, only their hashes stored; the Biz tokens stay sealed server-side). `/project-access/check` and `/profile/access` authorize a bearer with the person's own Biz token, so capabilities match the cookie path. Frameworks without access API 3 never import the slots and work as before. See [Native sign-in for remote environments](docs/integration.md#native-sign-in-for-remote-environments-d113).
+
 - Teams publication checks exported souls, briefs and skills with the project's pinned Gitleaks and blocks machine-specific paths before upload.
 - Department sync withdraws delivered bots when an active person loses access to the department. It preserves local departments on name conflicts, reports each failed team, and retries failed delivery on the next sync.
 - The local teams sweep covers secret refusal, a local name conflict, withdrawal through the scheduled workflow, and delivery of an accepted proposal when the Biz lead seed is available.

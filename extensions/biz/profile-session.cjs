@@ -102,7 +102,7 @@ const SETUP_OPS = new Map([['status', 'GET'], ['publication-pending', 'GET'], ['
 const SETUP_STATUS = {setup_not_installed: 409, stale_base: 409, merge_conflict: 409, no_access: 403, not_connected: 409, reauthorize_required: 409, frozen: 403, access_required: 403, admin_required: 403, preview_changed: 409, preview_stale: 409, preview_required: 400, framework_update_required: 409, publish_failed: 502, unexpected_response: 502,
   busy: 409, not_renewable: 409, dist_failed: 502, key_unavailable: 502};
 
-function profileSessions({env = process.env, auth = store({env}), access = projectAccess({env}), now = Date.now, managedSetup,
+function profileSessions({env = process.env, auth = store({env}), access = projectAccess({env}), now = Date.now, managedSetup, native,
   sessionStore = profileStore({dir: env.FYSO_DATA ? path.join(dataDir(env), 'profile') : null, now}),
   log = message => console.error(message)} = {}) {
   const submitFeedback = feedback({env, access});
@@ -563,7 +563,8 @@ function profileSessions({env = process.env, auth = store({env}), access = proje
         await issueRemoteToken(req, res);
         break;
       case 'GET /profile/access': {
-        const session = await current(req);
+        // A native helper's bearer (D113) has the person's own report, like their panel session.
+        const session = await current(req) ?? await native?.current(req) ?? null;
         const report = session ? await reportOf(access, session.accessToken)
           : {capabilities: [], admin: false, departments: [], policy: null, reauthorizeRequired: false};
         // Keep the framework's exact-match response and resolve Teams' known workflow IDs

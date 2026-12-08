@@ -4,6 +4,7 @@ const {allows} = require('./department-capabilities.cjs');
 const fs = require('node:fs');
 const path = require('node:path');
 const {addresses} = require('./auth.cjs');
+const {bearerOf} = require('./native-sign-in.cjs');
 
 const apiSignIn = '/api/ext/biz/profile/sign-in';
 const apiLogin = '/api/ext/biz/profile/login';
@@ -197,7 +198,7 @@ function subdomainOf(host, domain) {
   return hostLabel.test(sub) ? sub : null;
 }
 
-function projectPolicy({env = process.env, profiles, access = projectAccess({env}), root = process.cwd(), now = Date.now} = {}) {
+function projectPolicy({env = process.env, profiles, native, access = projectAccess({env}), root = process.cwd(), now = Date.now} = {}) {
   let appHosts = null, appHostsAt = 0;
   const hostCapability = sub => {
     if (!appHosts || now() - appHostsAt > APPS_TTL) { appHosts = appHostsOf(root, env.FYSO_WEB_DOMAIN); appHostsAt = now(); }
@@ -212,7 +213,7 @@ function projectPolicy({env = process.env, profiles, access = projectAccess({env
    * (which was bound to that same user when it was created). No session: 403, and a sign-in
    * redirect to the panel for a navigation to `/`. A frozen project allows reads only.
    */
-  async function appHost(req, res, {sub, method, path, reply}) {
+  async function appHost(req, res, {sub, method, path, reply, bearer}) {
     // The login for the agent's own Biz connection (`/login`, then Biz returns to `/callback`): it
     // changes state, so it needs the Biz page and is refused while frozen.
     const login = sub === 'biz';
@@ -220,7 +221,7 @@ function projectPolicy({env = process.env, profiles, access = projectAccess({env
     // The agent's connection is the project's single grant (bots, Biz page reads): only a Biz administrator sets it.
     const permission = login ? 'action:biz:connect-agent' : hostCapability(sub);
     if (!permission) return reply(403);
-    const session = await profiles.forUser?.(req.headers['remote-user']) ?? null;
+    const session = bearer ?? await profiles.forUser?.(req.headers['remote-user']) ?? null;
     if (!session) {
       if (method === 'GET' && path === '/') {
         // The person comes back to this host once signed in.
@@ -256,9 +257,16 @@ function projectPolicy({env = process.env, profiles, access = projectAccess({env
     const path = req.headers['x-fyso-policy-path'] || '';
     if (path.includes('%') || path.includes('\\') || path.includes('//') ||
         path.split('/').some(segment => segment === '.' || segment === '..')) return reply(403);
-    if (!panel) return appHost(req, res, {sub, method, path, reply});
+    // A native helper's request (D113) carries the opaque bearer the gateway accepted: the session it opens
+    // holds the person's own Biz token, and must be the person the gateway identified.
+    let bearer = null;
+    if (native && bearerOf(req)) {
+      try { bearer = await native.current(req); } catch { return reply(503); }
+      if (!bearer || bearer.subject !== req.headers['remote-user']) return reply(401);
+    }
+    if (!panel) return appHost(req, res, {sub, method, path, reply, bearer});
     // Opening the session renews its token; a session Biz ended reads as none, so `/` signs in again.
-    const session = await profiles.current(req);
+    const session = bearer ?? await profiles.current(req);
     if (method === 'GET' && path === '/' && !session) {
       return res.writeHead(303, {'Cache-Control': 'no-store', Location: signInOf(root)}).end();
     }
