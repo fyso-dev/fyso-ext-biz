@@ -140,6 +140,19 @@ test('a key result is anchored only on an objective that has it, whichever shape
   const inline={initialize:async()=>{},call:async()=>({objetivos:[{id:'o1',keyResults:[{id:'a'}]}]})};
   assert.equal(await anchorBelongs(inline,{department:'d1',objective:'o1',kr:'a'}),true);
 });
+test('a chosen department keeps the others pickable: Biz lists them only while none is chosen',async()=>{
+  const calls=[];
+  const mcp={initialize:async()=>{},tools:async()=>[{name:'contexto'}],call:async(name,args)=>{
+    calls.push(args);
+    return args.departamento_id ? {departamento:{id:'d2',nombre:'Operaciones'},kpis:[],objetivos:[]}
+      : {departamentos_disponibles:[{id:'d1',nombre:'Ventas'},{id:'d2',nombre:'Operaciones'}]};
+  }};
+  const data=await collect(mcp,'d2');
+  assert.deepEqual(data.departments.map(d=>d.id),['d1','d2']);assert.equal(data.department,'d2');
+  // When that second read fails the chosen department is still shown.
+  const broken={...mcp,call:async(name,args)=>{ if(!args.departamento_id) throw Error('tool_denied'); return mcp.call(name,args); }};
+  assert.deepEqual((await collect(broken,'d2')).departments.map(d=>d.id),['d2']);
+});
 test('vision exposes the lever trigger: single, recurring or unknown',()=>{
   const plan=normalizeVision({objetivo:{id:'o1',nombre:'G'},palancas:[{id:'a',disparo:{tipo:'unico'}},{id:'b',disparo:{tipo:'recurrente',repeticion:{tipo:'diaria'}}},{id:'c'}]});
   assert.deepEqual(plan.levers.map(l=>l.trigger),['single','recurring','']);
