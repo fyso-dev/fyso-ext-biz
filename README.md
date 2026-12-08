@@ -130,6 +130,10 @@ python3 -m unittest discover -s tests -p 'test_packaging.py'
 
 The contract tests against a local Biz, the end-to-end sweep and the checklist for production are in [docs/testing.md](docs/testing.md).
 
+### Canary branch
+
+`canary` is the rolling integration branch: `main` plus work in progress merged into it by hand, never merged back into `main`. Environments created by the Fyso Canary desktop app install and update this extension from it (agentic-framework D114, `mise run ext:follow canary`). `.github/workflows/canary-sync.yml` merges `main` into it daily at 06:00 UTC, on every push to `main` and on dispatch (`scripts/canary-sync.sh`, `--no-ff`), then runs `tests.yml` on the result. When only the built panel (`extensions/biz/panel`) conflicts, the sync rebuilds it with `scripts/build.cjs` against agentic-framework's `canary` and commits it. Any other conflict pushes nothing and opens or updates the issue "canary: conflict merging main" (label `canary`). Resolve it by hand on `canary`. Failing tests open "canary: tests failing". Each issue closes on the next run without the problem. `e2e-local.yml` runs `canary` every night too, next to `main`.
+
 The build reuses that framework's pinned TypeScript/Vite tools and SDK types. It emits only extension-owned assets; the browser imports the host SDK as a native ES module. Development files are excluded by Copier.
 
 [Detailed integration behavior](docs/integration.md) · [Initial validation evidence](artifacts/delivery-evidence/initial-integration/README.md).
