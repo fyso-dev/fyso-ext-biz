@@ -142,13 +142,16 @@ async function collect(mcp, department = '') {
   capabilities.alignment = names.has('vision_objetivo') ? 'available' : 'unavailable';
   const rawRequests = [...list(requests?.local),...list(requests?.cloud)].filter(r=> !selected || (r.departamentoId || r.departamento_id) === selected);
   const kpis = list(context.kpis), objectives = list(context.objetivos);
+  const detail = await optional('keyResults','listar_objetivos',selected ? {departamento_id:selected} : {});
+  const krById = new Map(list(detail).map(d=>[d?.id,list(d?.keyResults)]));
+  const krsOf = o => krById.has(o.id) ? krById.get(o.id) : list(o.keyResults);
   return {
     collectedAt:new Date().toISOString(), organization:string(context.organizacion), url:mcp.origin, departments, department:selected,
     capabilities, warnings, toolCount:tools.length,
-    truncated:[kpis,objectives,rawRequests].some(items=>items.length>LIMIT) || objectives.some(o=>list(o.keyResults).length>LIMIT),
+    truncated:[kpis,objectives,rawRequests].some(items=>items.length>LIMIT) || objectives.some(o=>krsOf(o).length>LIMIT),
     kpis:kpis.slice(0,LIMIT).map(k=>({...state(k),value:number(k.valor_actual), unit:string(k.unidad), target:number(k.umbral), targetMax:number(k.umbral_max), operator:string(k.operador), window:number(k.ventana_dias), measuredAt:string(k.medido_en)})),
     objectives:objectives.slice(0,LIMIT).map(o=>{
-      const all = list(o.keyResults).map(kr=>({...state(kr),kpiId:string(kr.kpi_id),initial:number(kr.valor_inicial),value:number(kr.valor_actual),target:number(kr.meta)}))
+      const all = krsOf(o).map(kr=>({...state(kr),kpiId:string(kr.kpi_id),initial:number(kr.valor_inicial),value:number(kr.valor_actual),target:number(kr.meta)}))
         .map(kr=>({...kr,progress:krProgress(kr.initial,kr.value,kr.target)}));
       return {...state(o), progress:all.length ? all.reduce((sum,kr)=>sum+kr.progress,0)/all.length : 0, keyResults:all.slice(0,LIMIT)};
     }),

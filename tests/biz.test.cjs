@@ -53,6 +53,20 @@ test('nested result limits are explicit instead of silently hiding KRs',async()=
   const data=await collect(mcp,'d1');assert.equal(data.objectives[0].keyResults.length,100);assert.equal(data.truncated,true);
 });
 
+test('key results come from listar_objetivos, matching the real contexto and listar_objetivos contracts',async()=>{
+  const calls=[];
+  const mcp={initialize:async()=>{},tools:async()=>[{name:'contexto'},{name:'listar_objetivos'}],call:async(name,args)=>{
+    calls.push({name,args});
+    if(name==='contexto')return {departamento:{id:'d1',nombre:'Demo'},kpis:[],objetivos:[{id:'o1',nombre:'Grow',key_results:1}]};
+    return [{id:'o1',nombre:'Grow',estado:'activo',keyResults:[{id:'kr1',kpi_id:'k1',nombre:'Sales',valor_inicial:80,valor_actual:90,meta:100,estado:'activo'}]}];
+  }};
+  const data=await collect(mcp,'d1');
+  assert.deepEqual(calls.find(c=>c.name==='listar_objetivos').args,{departamento_id:'d1'});
+  assert.equal(data.capabilities.keyResults,'available');
+  assert.equal(data.objectives[0].progress,0.5);
+  assert.equal(data.objectives[0].keyResults.length,1);assert.equal(data.objectives[0].keyResults[0].id,'kr1');assert.equal(data.objectives[0].keyResults[0].progress,0.5);
+});
+
 test('a panel action failure is coded: its own codes stay, an HTTP error keeps its status, anything else is not "could not reach Biz"',()=>{
   assert.deepEqual(failureOf(Error('connection_failed')),{code:'connection_failed',detail:''});
   assert.deepEqual(failureOf(Error('uncommitted_changes')),{code:'uncommitted_changes',detail:''});
