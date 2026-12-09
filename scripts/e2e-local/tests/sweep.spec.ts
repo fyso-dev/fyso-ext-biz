@@ -35,7 +35,7 @@ async function connect(page: Page, p: typeof admin, who: { email: string; passwo
 async function publish(page: Page, version: string, evidence?: string) {
   const frame = bizFrame(page);
   await frame.getByRole("button", { name: /review publication|revisar publicación/i }).click();
-  const group = frame.getByRole("group", { name: /fyso biz publication preview|vista previa de la publicación/i });
+  const group = frame.getByRole("group", { name: /fyso biz publication preview|vista previa de publicación en fyso biz/i });
   await expect(group).toBeVisible({ timeout: 120_000 });
   if (evidence) await shot(page, `${evidence}-preview`);
   await group.getByRole("button", { name: /publish to fyso biz|publicar en fyso biz/i }).click();
@@ -49,9 +49,10 @@ async function publish(page: Page, version: string, evidence?: string) {
 async function expectSetupVersion(page: Page, version: string) {
   const frame = bizFrame(page);
   const n = Number(version.slice(1));
-  await expect(frame.getByText(new RegExp(`^Connected\\. Setup ${version} (published by this project|applied)\\.?$`))).toBeVisible({ timeout: 60_000 });
+  // Both panel languages: "Connected. Setup vN published by this project." / "Conectado. Setup vN publicado por este proyecto." (or "applied" / "aplicado").
+  await expect(frame.getByText(new RegExp(`^(Connected\\. Setup ${version} (published by this project|applied)|Conectado\\. Setup ${version} (publicado por este proyecto|aplicado))\\.?$`))).toBeVisible({ timeout: 60_000 });
   for (let older = Math.max(1, setupBase); older < n; older++) {
-    await expect(frame.getByText(new RegExp(`^Connected\\. Setup v${older} `)), `the status line still says v${older}`).toHaveCount(0);
+    await expect(frame.getByText(new RegExp(`^(Connected|Conectado)\\. Setup v${older} `)), `the status line still says v${older}`).toHaveCount(0);
   }
 }
 const grantToken = (p: typeof admin) => JSON.parse(readFileSync(grantFile(p), "utf8")).accessToken as string;
