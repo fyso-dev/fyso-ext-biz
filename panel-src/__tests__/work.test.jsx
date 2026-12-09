@@ -38,22 +38,25 @@ test('routing lists one bot per department plus the default and saves department
   expect(within(routing).getByRole('combobox', { name: t('biz.workOtherDepartments') }).value).toBe('agent');
   fireEvent.change(within(routing).getByRole('combobox', { name: 'Producto' }), { target: { value: 'agent' } });
   fireEvent.change(within(routing).getByRole('combobox', { name: t('biz.workOtherDepartments') }), { target: { value: '' } });
-  route('POST', '/test/dagu/ext-biz-dispatch-config', { outputs: { result: JSON.stringify({ ok: true }) } });
+  route('POST', '/api/ext/biz/dispatch/config', { ok: true });
   fireEvent.click(within(routing).getByRole('button', { name: t('biz.workSaveRouting') }));
   await flush();
-  const call = fakeFetch.mock.calls.find(([url]) => url === '/test/dagu/ext-biz-dispatch-config');
-  expect(JSON.parse(call[1].body).FYSO_BIZ_TARGET).toBe('');
-  expect(JSON.parse(call[1].body).FYSO_BIZ_DEPARTMENTS.split(',').sort()).toEqual(['d1:agent', 'd2:agent', 'hidden:other']);
+  const call = fakeFetch.mock.calls.find(([url]) => url === '/api/ext/biz/dispatch/config');
+  expect(JSON.parse(call[1].body)).toEqual({ target: '', departments: { d1: 'agent', d2: 'agent', hidden: 'other' } });
   expect(screen.getByText(t('biz.workRoutingSaved'))).toBeTruthy();
 });
 
 test('a failed save of the routing says so and keeps the form', async () => {
   await setup();
   await flush();
-  route('POST', '/test/dagu/ext-biz-dispatch-config', { outputs: { result: JSON.stringify({ error: 'x' }) } });
+  route('POST', '/api/ext/biz/dispatch/config', { error: 'x' });
   fireEvent.click(screen.getByRole('button', { name: t('biz.workSaveRouting') }));
   await flush();
   expect(screen.getAllByRole('alert').some(node => node.textContent.includes(t('biz.workConfigError')))).toBe(true);
+  route('POST', '/api/ext/biz/dispatch/config', { error: 'department_not_allowed' });
+  fireEvent.click(screen.getByRole('button', { name: t('biz.workSaveRouting') }));
+  await flush();
+  expect(screen.getAllByRole('alert').some(node => node.textContent.includes(t('biz.workConfigNotAllowed')))).toBe(true);
 });
 
 test('requests show state, who has them and what they wait for, and a row opens to its progress and evidence', async () => {

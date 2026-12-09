@@ -98,8 +98,12 @@ function parseShare(data) {
   return {path: data.path, department: data.department, type: data.type, title, text, why};
 }
 
-/** Notes of a department plus the organization's, newest first, with who wrote them and from which request. */
-async function listNotes(mcp, {department = '', query = '', type = ''}, tools) {
+/**
+ * Notes of a department plus the organization's, newest first, with who wrote them and from which request.
+ * `departments`: with no department chosen, the names of the only departments whose notes may be listed (the
+ * organization's always are); nothing else is kept, so no other department's detail is loaded. `null`: every one.
+ */
+async function listNotes(mcp, {department = '', query = '', type = '', departments = null}, tools) {
   const names = new Set(tools.map(tool => tool.name));
   if (!names.has('buscar_contexto')) throw Error('context_not_supported');
   const search = query.trim().slice(0, 500);
@@ -115,7 +119,7 @@ async function listNotes(mcp, {department = '', query = '', type = ''}, tools) {
   for (let page = 1; page <= LIST_PAGES && notes.length < LIST_LIMIT; page++) {
     const result = await mcp.call('buscar_contexto', {...(search && {consulta: search}), ...(department && {departamento_id: department}), pagina: page});
     if (!Array.isArray(result?.notas)) throw Error('invalid_response');
-    const mine = scope => scope === null || scope === undefined || !department || scope === name;
+    const mine = scope => scope === null || scope === undefined || (department ? scope === name : !departments || departments.has(scope));
     for (const note of result.notas) if (note && typeof note.id === 'string' && mine(note.departamento) && (!type || note.tipo === type)) notes.push(note);
     if (page === 1) {
       for (const piece of Array.isArray(result.fragmentos) ? result.fragmentos : []) {

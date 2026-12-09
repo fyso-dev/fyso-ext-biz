@@ -106,7 +106,8 @@ function api({env = process.env, transport = fetch, now = Date.now, viewer = asy
         // One department of the person: open it, as Biz does for a single department.
         if (!department && scope.departments.size === 1) department = [...scope.departments.keys()][0];
       }
-      const data = await withMcp(mcp => biz.context(mcp, department));
+      // The requests of the summary are the viewer's departments' too, not every one the connection reaches.
+      const data = await withMcp(mcp => biz.context(mcp, department, {departments:scope ? new Set(scope.departments.keys()) : null}));
       return scope ? scopedContext(data, scope) : data;
     },
     // A department's levers, people (when Biz offers them) and the local bots of its teams.
@@ -130,7 +131,12 @@ function api({env = process.env, transport = fetch, now = Date.now, viewer = asy
       const result = await mcp.call('solicitudes_disponibles');
       if (!Array.isArray(result.solicitudes) || typeof result.agente !== 'string') throw Error('invalid_response');
       const available = result.solicitudes.filter(r => r.agenteDestino === result.agente && allowed(scope, r.departamentoId || r.departamento_id)).slice(0,100).map(r => ({id:r.id, title:r.titulo}));
-      return {...require('./dispatch.cjs').status(env), available, identity:result.agente};
+      const status = require('./dispatch.cjs').status(env);
+      if (!scope) return {...status, available, identity:result.agente};
+      // Handoffs and skipped requests carry a department; those of other departments, or recorded without one, are not this person's.
+      const mine = item => typeof item.department === 'string' && item.department !== '' && allowed(scope, item.department);
+      return {...status, departments:Object.fromEntries(Object.entries(status.departments).filter(([id]) => allowed(scope, id))),
+        entries:status.entries.filter(mine), skipped:status.skipped.filter(mine), available, identity:result.agente};
     }),
     // Requests of one department (or every one the viewer reads), each with its state; detail comes from GET /request.
     'GET /requests': async (query, scope) => {
@@ -148,7 +154,9 @@ function api({env = process.env, transport = fetch, now = Date.now, viewer = asy
     'GET /notes': async (query, scope) => {
       const department = query.get('department') || '';
       if (department && !allowed(scope, department)) throw refuse();
-      return withMcp(async mcp => shared.listNotes(mcp, {department, query:query.get('q') || '', type:query.get('type') || ''}, await mcp.tools()))
+      // Without a department, a viewer reads the notes of their own departments and the organization's, nothing else.
+      const names = scope && !department ? new Set([...scope.departments.values()].map(d => d.name).filter(Boolean)) : null;
+      return withMcp(async mcp => shared.listNotes(mcp, {department, departments:names, query:query.get('q') || '', type:query.get('type') || ''}, await mcp.tools()))
         .catch(error => { if (error.message === 'invalid_input') return {error:'invalid_input'}; throw error; });
     },
     // The project wiki (project/wiki/), the pages a person may share from.
@@ -178,6 +186,25 @@ function api({env = process.env, transport = fetch, now = Date.now, viewer = asy
       if (writing && error.message === 'tool_denied' && shared.SHARE_REFUSALS.includes(error.bizCode)) send(200, {error:'refused', code:error.bizCode});
       else if (writing) send(200, {error:'uncertain'});
       else send(200, {error:['invalid_input','secret_detected','secret_scan_failed','context_not_supported'].includes(error.message) ? error.message : 'operation_failed'});
+    }
+  };
+  // Who receives each department's requests (project/biz-dispatch.json). The body travels through here, not through Dagu, because only
+  // here is the viewer known: a person changes the departments they write in, and the default bot is for administrators.
+  let configuring = Promise.resolve();
+  const configureRouting = async (req, send) => {
+    try {
+      if (!req.headers['content-type']?.startsWith('application/json')) throw Error('invalid_input');
+      let body = ''; for await (const chunk of req) { body += chunk; if (body.length > 20000) throw Error('invalid_input'); }
+      const data = JSON.parse(body);
+      if (typeof data?.target !== 'string' || !data.departments || typeof data.departments !== 'object' || Array.isArray(data.departments)) throw Error('invalid_input');
+      const scope = await scopeOf(req);
+      if (scope && !scope.departments.size) throw refuse();
+      // One at a time, as the workflow's max_active_runs: each reads the file the previous one committed.
+      const run = configuring.then(() => require('./dispatch-config.cjs').configure(env, {scope, request:{target:data.target, departments:data.departments}}));
+      configuring = run.catch(() => {});
+      send(200, await run);
+    } catch (error) {
+      send(200, {error:['invalid_input', 'invalid_bot', 'uncommitted_changes', 'invalid_config_file', 'department_not_allowed'].includes(error.message) ? error.message : 'operation_failed'});
     }
   };
   return async (req, res) => {
@@ -227,6 +254,7 @@ function api({env = process.env, transport = fetch, now = Date.now, viewer = asy
       return;
     }
     if (req.method === 'POST' && url.pathname === '/context/share') return shareNote(req, send);
+    if (req.method === 'POST' && url.pathname === '/dispatch/config') return configureRouting(req, send);
     if (!route) { send(404, {error:'not_found'}); return; }
     try {
       const scope = await scopeOf(req);

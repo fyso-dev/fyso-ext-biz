@@ -16,14 +16,44 @@ function departmentsOf(raw) {
 function existing(absolute) {
   try { return JSON.parse(fs.readFileSync(absolute, 'utf8')); } catch { return null; }
 }
-async function configure(env = process.env) {
-  const root = env.FYSO_ROOT, port = env.FYSO_OMB_PORT, target = env.FYSO_BIZ_TARGET || '';
-  if (!root || !/^\d+$/.test(port || '') || +port < 1 || +port > 65535 || (target && !ID.test(target))) throw Error('invalid_input');
-  const departments = departmentsOf(env.FYSO_BIZ_DEPARTMENTS);
+const refuse = () => Error('department_not_allowed');
+const targetOf = value => typeof value === 'string' ? value : typeof value?.target === 'string' ? value.target : '';
+/**
+ * What a viewer's request may change (viewer.cjs scope; `null` is unrestricted: administrators and local callers). Departments the
+ * person cannot write keep the rule the previous file gave them, and a request that tries to change one is refused; the
+ * default bot (every other department) is the project's, so only an unrestricted caller changes it.
+ */
+function limit(request, previous, scope) {
+  if (!scope) return request;
+  const before = previous?.departments && typeof previous.departments === 'object' && !Array.isArray(previous.departments) ? previous.departments : {};
+  const defaultBefore = targetOf(previous?.default ?? (previous?.kind !== undefined || previous?.target !== undefined ? {target:previous.target} : null));
+  if (request.target !== defaultBefore) throw refuse();
+  const departments = {}, kept = {};
+  for (const id of new Set([...Object.keys(request.departments), ...Object.keys(before)])) {
+    if (scope.departments.get(id)?.write === true) { if (request.departments[id] !== undefined) departments[id] = request.departments[id]; }
+    else {
+      // One the request does not mention (the panel only lists the departments the person sees) stays as it was.
+      if (request.departments[id] !== undefined && request.departments[id] !== targetOf(before[id])) throw refuse();
+      if (before[id] !== undefined) kept[id] = before[id];
+    }
+  }
+  return {target:request.target, departments, kept};
+}
+/** `request`: `{target, departments: {<id>: <bot>}}`, or read from the Dagu parameters. `scope`: the viewer's (see `limit`). */
+async function configure(env = process.env, {scope = null, request} = {}) {
+  const root = env.FYSO_ROOT, port = env.FYSO_OMB_PORT;
+  const asked = request ?? {target:env.FYSO_BIZ_TARGET || '', departments:departmentsOf(env.FYSO_BIZ_DEPARTMENTS)};
+  const target = asked.target || '';
+  if (!root || !/^\d+$/.test(port || '') || +port < 1 || +port > 65535 || typeof target !== 'string' || (target && !ID.test(target)) ||
+      !asked.departments || Object.entries(asked.departments).some(([id, bot]) => !ID.test(id) || typeof bot !== 'string' || !ID.test(bot))) throw Error('invalid_input');
   const file = 'project/biz-dispatch.json', absolute = path.join(root, file);
   // A room set before the panel offered bots only stays as it is while the person leaves it selected.
-  const previous = existing(absolute), keepRoom = previous?.enabled === true && previous.kind === 'room' && previous.target === target;
-  const bots = [...new Set([...(target && !keepRoom ? [target] : []), ...Object.values(departments)])];
+  const previous = existing(absolute);
+  const limited = limit({target, departments:asked.departments}, previous, scope);
+  const departments = {...limited.departments}, kept = limited.kept ?? {};
+  const keepRoom = previous?.enabled === true && previous.kind === 'room' && previous.target === target;
+  // Only what this request sets is checked; a rule kept from the previous file, and the default a viewer cannot change, are not.
+  const bots = [...new Set([...(target && !keepRoom && !scope ? [target] : []), ...Object.values(departments)])];
   if (bots.length) {
     const response = await fetch(`http://127.0.0.1:${port}/api/bots`, {signal:AbortSignal.timeout(10000)});
     const known = response.ok ? (await response.json()).bots : [];
@@ -32,8 +62,8 @@ async function configure(env = process.env) {
   const git = args => execFileSync('git', args, {cwd:root, encoding:'utf8', stdio:['ignore','pipe','pipe']});
   if (git(['status','--porcelain','--',file]).trim()) throw Error('uncommitted_changes');
   if (fs.existsSync(absolute) && !fs.lstatSync(absolute).isFile()) throw Error('invalid_config_file');
-  const fallback = keepRoom ? {kind:'room', target} : target, mapped = Object.keys(departments).length > 0;
-  const value = fallback || mapped ? {enabled:true, ...(fallback && {default:fallback}), ...(mapped && {departments})} : {enabled:false};
+  const fallback = keepRoom ? {kind:'room', target} : target, all = {...departments, ...kept}, mapped = Object.keys(all).length > 0;
+  const value = fallback || mapped ? {enabled:true, ...(fallback && {default:fallback}), ...(mapped && {departments:all})} : {enabled:false};
   const contents = JSON.stringify(value, null, 2) + '\n';
   if (fs.existsSync(absolute) && fs.readFileSync(absolute,'utf8') === contents) return {ok:true};
   fs.writeFileSync(absolute, contents, {flag:'w', mode:0o600});
@@ -42,4 +72,4 @@ async function configure(env = process.env) {
   return {ok:true};
 }
 if (require.main === module) configure().then(r=>console.log(JSON.stringify(r))).catch(e=>{console.error(e.message);process.exitCode=1;});
-module.exports = {configure};
+module.exports = {configure, limit};

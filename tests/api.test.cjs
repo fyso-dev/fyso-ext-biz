@@ -353,3 +353,81 @@ test('a refusal Biz gives for a request without destination is a definite answer
   };
   assert.deepEqual(await post(api({env:withEnv(), transport}), '/work', {department:'d1', title:'T', instructions:'I', destination:'department'}), {error:'refused', code:'acceso_denegado'});
 });
+
+// A viewer of the departments d1 (Ventas) and d2 (Producto), read only; d3 (Finanzas) is not theirs.
+const named = (id, name, objetivos = 1) => ({...level(id, objetivos), name});
+const viewer12 = () => scoped({admin:false, departments:[named('d1', 'Ventas'), named('d2', 'Producto')]});
+const answer = (request, result) => new Response(JSON.stringify({jsonrpc:'2.0', id:request.id, result}), {headers:{'content-type':'application/json'}});
+
+test('notes: with no department a viewer lists only their departments\' and the organization\'s, and no other note is loaded', async () => {
+  const calls = [];
+  const note = (id, departamento) => ({id, tipo:'contexto', titulo:`Note ${id}`, extracto:'x', departamento, creadaEn:'2026-12-01T10:00:00Z'});
+  const transport = async (url, options) => {
+    const request = JSON.parse(options.body);
+    if (request.method === 'tools/list') return answer(request, {tools:[{name:'buscar_contexto'}, {name:'ver_nota'}]});
+    if (request.method === 'tools/call') {
+      const {name, arguments:args} = request.params; calls.push([name, args]);
+      if (name === 'buscar_contexto') return answer(request, text({notas:[note('n1', 'Ventas'), note('n2', 'Finanzas'), note('n3', null), note('n4', 'Producto')],
+        fragmentos:[{documentoId:'x1', titulo:'Plan', nombreArchivo:'a.pdf', departamento:'Finanzas', contenido:'secret'}, {documentoId:'x2', titulo:'Mine', nombreArchivo:'b.pdf', departamento:'Ventas', contenido:'ok'}], hayMas:false}));
+      if (name === 'ver_nota') return answer(request, text({cuerpo:`body ${args.nota_id}`}));
+    }
+    return answer(request, {protocolVersion:'2025-03-26'});
+  };
+  const listed = await call(api({env:withEnv(), transport, viewer:viewer12()}), 'GET', '/notes');
+  assert.deepEqual(listed.body.notes.map(n => n.id), ['n1', 'n3', 'n4']);
+  assert.deepEqual(listed.body.documents.map(d => d.id), ['x2']);
+  assert.deepEqual(calls.filter(([name]) => name === 'ver_nota').map(([, args]) => args.nota_id).sort(), ['n1', 'n3', 'n4']);
+  // Not scoped: every note, as before.
+  calls.length = 0;
+  const all = await call(api({env:withEnv(), transport}), 'GET', '/notes');
+  assert.deepEqual(all.body.notes.map(n => n.id), ['n1', 'n2', 'n3', 'n4']);
+});
+
+test('context: with no department selected the requests of the summary are the viewer\'s, before they are counted and cut', async () => {
+  const raw = (id, department) => ({id, titulo:`Request ${id}`, estado:'pending', departamentoId:department});
+  const local = [raw('a', 'd1'), raw('b', 'd2'), ...Array.from({length:101}, (_, index) => raw(`z${index}`, 'd3'))];
+  const transport = async (url, options) => {
+    const request = JSON.parse(options.body);
+    if (request.method === 'tools/list') return answer(request, {tools:[{name:'contexto'}, {name:'listar_solicitudes'}]});
+    if (request.method === 'tools/call') {
+      const {name, arguments:args} = request.params;
+      if (name === 'contexto') return answer(request, text(args.departamento_id ? {organizacion:'Acme', departamento:{id:args.departamento_id, nombre:args.departamento_id}}
+        : {organizacion:'Acme', departamentos_disponibles:[{id:'d1', nombre:'Ventas'}, {id:'d2', nombre:'Producto'}, {id:'d3', nombre:'Finanzas'}]}));
+      if (name === 'listar_solicitudes') return answer(request, text({local, cloud:[]}));
+    }
+    return answer(request, {protocolVersion:'2025-03-26'});
+  };
+  const mine = (await call(api({env:withEnv(), transport, viewer:viewer12()}), 'GET', '/context')).body;
+  assert.deepEqual(mine.departments.map(d => d.id), ['d1', 'd2']);
+  assert.deepEqual(mine.requests.map(r => r.id), ['a', 'b']);
+  assert.equal(mine.truncated, false);
+  const all = (await call(api({env:withEnv(), transport}), 'GET', '/context')).body;
+  assert.equal(all.requests.length, 100);
+  assert.equal(all.truncated, true);
+});
+
+test('work: a viewer sees handoffs, skipped requests and routes of their departments only, never those without a department', async () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'biz-work-')), data = fs.mkdtempSync(path.join(os.tmpdir(), 'biz-work-data-'));
+  fs.mkdirSync(path.join(root, 'project'));
+  fs.writeFileSync(path.join(root, 'project/biz-dispatch.json'), JSON.stringify({enabled:true, default:'fallback', departments:{d1:'bot-1', d3:'bot-3'}}));
+  const directory = path.join(data, 'ext', 'biz', 'dispatch');
+  fs.mkdirSync(directory, {recursive:true});
+  const entry = (digit, id, department, at) => fs.writeFileSync(path.join(directory, `${digit.repeat(64)}.json`), JSON.stringify({id, target:{kind:'bot', target:'bot'}, ...(department && {department}), state:'sent', at}));
+  entry('a', 'e-d1', 'd1', '2026-12-01T10:00:00Z'); entry('b', 'e-d3', 'd3', '2026-12-02T10:00:00Z'); entry('c', 'e-old', '', '2026-12-03T10:00:00Z');
+  fs.writeFileSync(path.join(directory, 'skipped.json'), JSON.stringify({at:'x', items:[{id:'s-d1', department:'d1', reason:'department_not_mapped'}, {id:'s-d3', department:'d3', reason:'department_not_mapped'}, {id:'s-none', department:'', reason:'no_department'}]}));
+  const transport = async (url, options) => {
+    const request = JSON.parse(options.body);
+    if (request.method === 'tools/list') return answer(request, {tools:[]});
+    if (request.method === 'tools/call' && request.params.name === 'solicitudes_disponibles') return answer(request, text({agente:'Project A', solicitudes:[]}));
+    return answer(request, {protocolVersion:'2025-03-26'});
+  };
+  const environment = {...withEnv(), FYSO_ROOT:root, FYSO_DATA:data};
+  const mine = (await call(api({env:environment, transport, viewer:viewer12()}), 'GET', '/work')).body;
+  assert.deepEqual(mine.entries.map(e => e.id), ['e-d1']);
+  assert.deepEqual(mine.skipped.map(s => s.id), ['s-d1']);
+  assert.deepEqual(Object.keys(mine.departments), ['d1']);
+  const all = (await call(api({env:environment, transport}), 'GET', '/work')).body;
+  assert.deepEqual(all.entries.map(e => e.id), ['e-old', 'e-d3', 'e-d1']);
+  assert.deepEqual(all.skipped.map(s => s.id), ['s-d1', 's-d3', 's-none']);
+  assert.deepEqual(Object.keys(all.departments).sort(), ['d1', 'd3']);
+});

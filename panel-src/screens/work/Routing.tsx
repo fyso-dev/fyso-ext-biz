@@ -1,14 +1,14 @@
-import {useEffect, useState, useTranslation, useStore, useDaguAction} from '@fyso/panel';
+import {useEffect, useState, useTranslation, useStore} from '@fyso/panel';
 import type {WorkStatus} from '../../api/biz';
 import {Notice, Section} from '../../components/ui';
 
 /**
  * Who receives the work: one bot per department and a default for every other one, saved to project/biz-dispatch.json
- * through the dispatch config workflow (the file stays in git). Departments this person does not see keep their bot.
+ * through the Biz API (which commits it to git, as the dispatch config workflow does, after checking which departments this person
+ * writes in). Departments this person does not see keep their bot; the default bot is changed by administrators only.
  */
 export function Routing({status, departments, reload}:{status:WorkStatus; departments:{id:string; name:string}[]; reload:()=>Promise<void>}) {
   const {t} = useTranslation(), store = useStore();
-  const config = useDaguAction<{ok:boolean}>(store.backend, 'ext-biz-dispatch-config', 'result');
   const botOf = (target?:{kind:string; target:string}|null) => target?.target ?? '';
   const [fallback, setFallback] = useState(botOf(status.default));
   const [bots, setBots] = useState<Record<string,string>>({});
@@ -24,10 +24,11 @@ export function Routing({status, departments, reload}:{status:WorkStatus; depart
   </>;
   const save = async () => {
     setBusy(true); setError(''); setSaved(false);
-    const pairs = Object.entries(bots).filter(([, bot]) => bot).map(([id, bot]) => `${id}:${bot}`).join(',');
-    const result = await config.start({FYSO_BIZ_TARGET: fallback, FYSO_BIZ_DEPARTMENTS: pairs});
+    const departments = Object.fromEntries(Object.entries(bots).filter(([, bot]) => bot));
+    const result = await fetch('/api/ext/biz/dispatch/config', {method: 'POST', credentials: 'same-origin', headers: {'Content-Type': 'application/json', Accept: 'application/json'}, body: JSON.stringify({target: fallback, departments})})
+      .then(response => response.json() as Promise<{ok?:boolean; error?:string}>).catch(() => null);
     setBusy(false);
-    if (!result?.ok) { setError(result ? 'workConfigError' : 'teamErrors.workflow_not_started'); return; }
+    if (!result?.ok) { setError(result?.error === 'department_not_allowed' ? 'workConfigNotAllowed' : result ? 'workConfigError' : 'teamErrors.workflow_not_started'); return; }
     setSaved(true); await reload();
   };
   return <Section id="biz-work-routing" title={t('biz.workRoutingTitle')} intro={t('biz.workRoutingIntro', {identity: status.identity ?? ''})}>

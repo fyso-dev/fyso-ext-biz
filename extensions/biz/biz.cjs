@@ -120,7 +120,9 @@ function krProgress(initial, current, target) {
 }
 const named = item => ({id:string(item.id), name:string(item.nombre || item.titulo)});
 const state = item => ({...named(item), status:string(item.estado)});
-async function collect(mcp, department = '') {
+// `departments`: a Set of department ids the viewer reads, or null for every one the connection reaches. With no
+// department selected the requests are narrowed to them before they are counted, so `truncated` and the limit are the viewer's.
+async function collect(mcp, department = '', {departments: readable = null} = {}) {
   await mcp.initialize();
   const tools = await mcp.tools(), names = new Set(tools.map(t=>t.name));
   if (!names.has('contexto')) throw Error('context_not_supported');
@@ -140,7 +142,10 @@ async function collect(mcp, department = '') {
   const requests = await optional('requests','listar_solicitudes');
   capabilities.levers = tools.some(t=>t.name === 'vision_objetivo' && t.annotations?.readOnlyHint === true) ? 'available' : 'unavailable';
   capabilities.alignment = names.has('vision_objetivo') ? 'available' : 'unavailable';
-  const rawRequests = [...list(requests?.local),...list(requests?.cloud)].filter(r=> !selected || (r.departamentoId || r.departamento_id) === selected);
+  const rawRequests = [...list(requests?.local),...list(requests?.cloud)].filter(r=> {
+    const owner = r.departamentoId || r.departamento_id;
+    return selected ? owner === selected : !readable || readable.has(owner);
+  });
   const kpis = list(context.kpis), objectives = list(context.objetivos);
   const detail = await optional('keyResults','listar_objetivos',selected ? {departamento_id:selected} : {});
   const krById = new Map(list(detail).map(d=>[d?.id,list(d?.keyResults)]));
@@ -369,9 +374,9 @@ function statusOf(env = process.env) {
   return {...state, url:auth.origin(env.FYSO_BIZ_URL || ''), login};
 }
 // With no department asked and only one available, open it in the same call.
-async function context(mcp, department = '') {
-  const first = await collect(mcp, department);
-  return !department && !first.department && first.departments.length === 1 ? collect(mcp, first.departments[0].id) : first;
+async function context(mcp, department = '', options = {}) {
+  const first = await collect(mcp, department, options);
+  return !department && !first.department && first.departments.length === 1 ? collect(mcp, first.departments[0].id, options) : first;
 }
 // Teams carry the connection, so the page needs one read to show either.
 async function overview(env = process.env, open = async () => { const c = await token(env); return client(env.FYSO_BIZ_URL || '', c.token, fetch, {oauth:c.oauth}); }) {

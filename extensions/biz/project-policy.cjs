@@ -1,6 +1,7 @@
 const {projectAccess, reportOf} = require('./project-access.cjs');
 const {isFrozen} = require('./managed-setup.cjs');
 const {allows} = require('./department-capabilities.cjs');
+const {scopeOf} = require('./viewer.cjs');
 const fs = require('node:fs');
 const path = require('node:path');
 const {addresses} = require('./auth.cjs');
@@ -61,11 +62,14 @@ const exact = new Map([
   ['GET /api/ext/biz/status', 'action:biz:read-status'],
   ['GET /api/ext/biz/teams', 'action:biz:read-teams'],
   ['GET /api/ext/biz/context', 'action:biz:read-context'],
+  ['GET /api/ext/biz/department', 'action:biz:read-context'],
   ['GET /api/ext/biz/objective', 'action:biz:read-objective'],
   ['GET /api/ext/biz/work', 'action:biz:read-work'],
   ['GET /api/ext/biz/requests', 'action:biz:read-work'],
   ['GET /api/ext/biz/request', 'action:biz:read-work'],
   ['POST /api/ext/biz/work', 'action:biz:create-work'],
+  // Saving where each department's work goes. It needs what starting the workflow needs; the API checks which departments are the person's.
+  ['POST /api/ext/biz/dispatch/config', 'workflow:ext-biz-dispatch-config:run'],
   ['GET /api/ext/biz/notes', 'action:biz:read-context'],
   // Sharing from the wiki: the pages and the note. The department check (Member or Lead there) is the API's own.
   ['GET /api/ext/biz/wiki', 'action:biz:share-context'],
@@ -87,6 +91,9 @@ const run = new RegExp(`^/api/dagu/dag-runs/${dagName}/[a-zA-Z0-9_-]{1,128}(?:/(
 const catalogStart = '/api/dagu/dags/fyso-ext-catalog/start';
 const catalogRuns = '/api/dagu/dags/fyso-ext-catalog/dag-runs';
 const catalogRun = /^\/api\/dagu\/dag-runs\/fyso-ext-catalog\/[a-zA-Z0-9_-]{1,128}(?:\/outputs)?$/;
+// The dispatch workflow takes the whole department map as parameters the policy cannot read, so it cannot tell which
+// departments a person may change. A person limited to some departments saves through the Biz API instead (api.cjs).
+const dispatchConfigRun = new RegExp('^/api/dagu/dags/ext-biz-dispatch-config/(?:start|enqueue)$');
 // Answering a waiting human task (human-requests' Pending page) acts on the run,
 // so it needs the same permission as starting the workflow.
 const humanTask = new RegExp(`^/api/dagu/dag-runs/${dagName}/[a-zA-Z0-9_-]{1,128}/human-tasks/(?:resume|[a-zA-Z0-9_.-]{1,128}/(?:complete|push-back))$`);
@@ -289,6 +296,8 @@ function projectPolicy({env = process.env, profiles, access = projectAccess({env
       // Biz sends `capabilities: []` when frozen, so reads are allowed here without them.
       if (report.frozen === true || isFrozen(env)) return reply(read.has(method) ? 204 : 403);
       const granted = new Set(report.capabilities);
+      // The viewer is limited to some departments (viewer.cjs: never in project mode): the workflow would write what it is sent.
+      if (method === 'POST' && dispatchConfigRun.test(path) && !env.FYSO_BIZ_ACCESS_PROJECT && scopeOf(report)) return reply(403);
       const required = report.policy && !entryOnly ? frameworkRequirement(method, path) : null;
       return reply(granted.has('app:panel') && (entryOnly || allows(granted, permission)) && (!required || allows(granted, required)) ? 204 : 403);
     } catch {

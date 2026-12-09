@@ -4,6 +4,12 @@ const fs = require('node:fs');
 const {execFileSync} = require('node:child_process');
 const {configure} = require('../extensions/biz/dispatch-config.cjs');
 const {tempProject} = require('./helpers/index.cjs');
+const {Readable} = require('node:stream');
+const {api} = require('../extensions/biz/api.cjs');
+const {scopeOf} = require('../extensions/biz/viewer.cjs');
+const scoped = report => async () => scopeOf(report);
+const named = (id, objetivos) => ({id, name: id, role: {id: objetivos >= 2 ? 'miembro' : 'lectura', name: 'Role', levels: {objetivos}}, teams: []});
+
 
 function fixture(t) {
   const project = tempProject(t);
@@ -109,4 +115,53 @@ test('a room set before departments existed stays the default while it is left s
   t.mock.method(globalThis, 'fetch', async () => Response.json({bots: [{id: 'b'}]}));
   await configure({...env, FYSO_BIZ_TARGET: 'room-1', FYSO_BIZ_DEPARTMENTS: 'd1:b'});
   assert.deepEqual(JSON.parse(project.readFile(config)), {enabled: true, default: {kind: 'room', target: 'room-1'}, departments: {d1: 'b'}});
+});
+
+test('a limited viewer keeps the rules and the default of departments they do not write in, also from a file written before departments existed', async t => {
+  const {project, git, env} = fixture(t);
+  t.mock.method(globalThis, 'fetch', async () => Response.json({bots: [{id: 'bot-1'}, {id: 'bot-2'}]}));
+  project.writeFile(config, JSON.stringify({enabled: true, kind: 'bot', target: 'bot-1'}));
+  git('add', config);
+  git('commit', '-qm', 'legacy');
+  const scope = {departments: new Map([['d1', {write: true}], ['d2', {write: false}]])};
+  const request = (target, departments) => ({scope, request: {target, departments}});
+  await assert.rejects(configure(env, request('bot-2', {})), {message: 'department_not_allowed'});
+  await assert.rejects(configure(env, request('bot-1', {d2: 'bot-2'})), {message: 'department_not_allowed'});
+  assert.deepEqual(await configure(env, request('bot-1', {d1: 'bot-2'})), {ok: true});
+  assert.deepEqual(JSON.parse(project.readFile(config)), {enabled: true, default: 'bot-1', departments: {d1: 'bot-2'}});
+  // The Dagu parameters keep working for an unrestricted caller.
+  assert.deepEqual(await configure({...env, FYSO_BIZ_TARGET: 'bot-2', FYSO_BIZ_DEPARTMENTS: 'd2:bot-1'}), {ok: true});
+  assert.deepEqual(JSON.parse(project.readFile(config)), {enabled: true, default: 'bot-2', departments: {d2: 'bot-1'}});
+});
+
+test('routing: a viewer saves only the departments they write in, keeps the rest as they were and cannot change the default bot', async t => {
+  const {project, git, env: base} = fixture(t);
+  project.writeFile('project/biz-dispatch.json', JSON.stringify({enabled:true, default:'fallback', departments:{d1:'bot-1', d2:'bot-2', d3:'bot-3'}}));
+  git('add', '.'); git('commit', '-qm', 'routes');
+  t.mock.method(globalThis, 'fetch', async () => Response.json({bots:['fallback', 'bot-1', 'bot-2', 'bot-3', 'bot-new'].map(id => ({id}))}));
+  const environment = {...base, BOT_FYSO_BIZ_TOKEN:'TEST_ONLY', FYSO_BIZ_URL:'https://biz.example.invalid'};
+  const file = () => JSON.parse(project.readFile('project/biz-dispatch.json'));
+  // Leader of d1, read only in d2, nothing in d3.
+  const handler = api({env:environment, viewer:scoped({admin:false, departments:[named('d1', 2), named('d2', 1)]})});
+  const saveRouting = (h, body) => new Promise(resolve => {
+    const req = Readable.from([JSON.stringify(body)]); req.method = 'POST'; req.url = '/dispatch/config'; req.headers = {'content-type':'application/json'};
+    h(req, {writeHead() {}, end(text) { resolve(JSON.parse(text)); }});
+  });
+  // Changing d1 and sending the others as they are: only d1 changes; the others keep their rule.
+  assert.deepEqual(await saveRouting(handler, {target:'fallback', departments:{d1:'bot-new', d2:'bot-2'}}), {ok:true});
+  assert.deepEqual(file(), {enabled:true, default:'fallback', departments:{d1:'bot-new', d2:'bot-2', d3:'bot-3'}});
+  // A department they only read, one they do not see, and the default bot are refused and nothing is written.
+  const head = git('rev-parse', 'HEAD');
+  for (const body of [{target:'fallback', departments:{d1:'bot-new', d2:'bot-1'}}, {target:'fallback', departments:{d1:'bot-new', d3:'bot-1'}},
+    {target:'fallback', departments:{d1:'bot-new', d9:'bot-1'}}, {target:'bot-1', departments:{d1:'bot-new', d2:'bot-2'}}, {target:'', departments:{d1:'bot-new', d2:'bot-2'}}]) {
+    assert.deepEqual(await saveRouting(handler, body), {error:'department_not_allowed'}, JSON.stringify(body));
+  }
+  assert.equal(git('rev-parse', 'HEAD'), head);
+  // Their own department can be cleared; a person with no department is refused outright.
+  assert.deepEqual(await saveRouting(handler, {target:'fallback', departments:{d2:'bot-2'}}), {ok:true});
+  assert.deepEqual(file().departments, {d2:'bot-2', d3:'bot-3'});
+  assert.deepEqual(await saveRouting(api({env:environment, viewer:scoped({admin:false, departments:[]})}), {target:'fallback', departments:{}}), {error:'department_not_allowed'});
+  // Unrestricted (an administrator, a local caller) sets everything, the default included.
+  assert.deepEqual(await saveRouting(api({env:environment, viewer:scoped({admin:true, departments:[]})}), {target:'bot-1', departments:{d3:'bot-3'}}), {ok:true});
+  assert.deepEqual(file(), {enabled:true, default:'bot-1', departments:{d3:'bot-3'}});
 });

@@ -429,3 +429,24 @@ test('request lists and details need the read-work permission, like the work pag
   for (const path of ['/api/ext/biz/requests', '/api/ext/biz/request']) assert.equal(await check(handler, path), 204);
   assert.equal(await check(handler, '/api/ext/biz/requests', {method: 'POST'}), 403);
 });
+
+test('the dispatch routing is saved through the Biz API, and a person limited to some departments cannot start its workflow with their own parameters', async () => {
+  const member = {id: 'd1', name: 'Ventas', role: {id: 'miembro', levels: {objetivos: 2, agentes: 2}}, teams: []};
+  const report = overrides => ({capabilities: ['app:panel', 'workflow:*:run'], admin: false, departments: [member], policy: null, reauthorizeRequired: false, ...overrides});
+  const check_ = async (reportOf, route, environment = {...env, FYSO_BIZ_ACCESS_PROJECT: undefined}) => {
+    const handler = projectPolicy({env: environment, profiles: {current: () => ({accessToken: 'person'})}, access: {report: async () => reportOf}});
+    return check(handler, route, {method: 'POST'});
+  };
+  const api = '/api/ext/biz/dispatch/config';
+  assert.equal(await check_(report(), api), 204);
+  assert.equal(await check_(report({capabilities: ['app:panel']}), api), 403);
+  for (const operation of ['start', 'enqueue']) {
+    const workflow = `/api/dagu/dags/ext-biz-dispatch-config/${operation}`;
+    assert.equal(await check_(report(), workflow), 403, 'a department-limited person');
+    assert.equal(await check_(report({departments: []}), workflow), 403, 'a person with no department');
+    assert.equal(await check_(report({admin: true}), workflow), 204, 'an administrator');
+    assert.equal(await check_(report({departments: undefined}), workflow), 204, 'a Biz that does not scope');
+    assert.equal(await check_(report(), workflow, env), 204, 'project mode does not scope');
+    assert.equal(await check_(report(), workflow.replace('ext-biz-dispatch-config', 'invoice')), 204, 'other workflows are unchanged');
+  }
+});
