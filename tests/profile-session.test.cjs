@@ -967,3 +967,32 @@ test('explicit reconnect requests consent without changing normal sign-in', asyn
   assert.equal(destination.searchParams.get('prompt'), 'consent');
   assert.equal(destination.searchParams.get('code_challenge'), 'challenge');
 });
+
+test('does not advertise the team workflow to a person limited to some departments', async () => {
+  const member = {id: 'd1', name: 'Ventas', role: {id: 'miembro', levels: {objetivos: 2, agentes: 2}}, teams: []};
+  const grants = async (environment, report) => {
+    const profiles = profileSessions({
+      env: environment,
+      auth: {
+        async beginProfile() { return {state: 's', url: 'https://biz.test/oauth/authorize?state=s'}; },
+        async finishProfile() { return {accessToken: 'private-token', expiresAt: 7000}; },
+      },
+      now: () => 1000,
+      access: {invalidate() {}, async capabilities() { return report.capabilities; }, async report() { return report; },
+        async can() { return false; }, async identity() { return {subject: 'person-1'}; }},
+    });
+    const login = await invoke(profiles, request('/profile/login', 'ana', {method: 'POST'}));
+    const binding = login.headers['Set-Cookie'].split(';')[0];
+    const connected = await invoke(profiles, request('/profile/callback?state=s&code=c', 'ana', {cookie: binding}));
+    const session = connected.headers['Set-Cookie'][1].split(';')[0];
+    return JSON.parse((await invoke(profiles, request('/profile/access', 'ana', {cookie: session}))).body).capabilities;
+  };
+  const report = overrides => ({capabilities: ['app:panel', 'workflow:*:run'], admin: false, departments: [member], policy: null, reauthorizeRequired: false, ...overrides});
+  const organization = {...env, FYSO_BIZ_ACCESS_PROJECT: undefined};
+  const bots = ['workflow:fyso-bots-plan:run', 'workflow:fyso-bots-apply:run'];
+  assert.deepEqual(await grants(organization, report()), ['app:panel', ...bots], 'a limited person keeps the bots workflows only');
+  assert.deepEqual(await grants(organization, report({departments: []})), ['app:panel', ...bots], 'no departments');
+  assert.deepEqual(await grants(organization, report({admin: true})), ['app:panel', 'workflow:ext-biz-team:run', ...bots], 'an administrator');
+  assert.deepEqual(await grants(organization, report({departments: undefined})), ['app:panel', 'workflow:ext-biz-team:run', ...bots], 'a Biz that does not scope');
+  assert.deepEqual(await grants(env, report()), ['app:panel', 'workflow:ext-biz-team:run', ...bots], 'project mode does not scope');
+});

@@ -1,4 +1,4 @@
-const fs = require('node:fs'), path = require('node:path'), {execFileSync} = require('node:child_process'), {randomBytes} = require('node:crypto');
+const fs = require('node:fs'), path = require('node:path'), {execFileSync} = require('node:child_process'), {DatabaseSync} = require('node:sqlite');
 const ID = /^[A-Za-z0-9_-]{1,200}$/;
 /**
  * `project/biz-dispatch.json` maps each Biz department to the project bot that receives its requests, plus a default
@@ -43,62 +43,35 @@ function limit(request, previous, scope) {
   return {target:request.target, departments, kept};
 }
 /**
- * The panel and the Dagu workflow save from different processes, so an in-process queue is not enough: a lockfile next to the
- * config serialises the check, write and commit. Node exposes no flock/fcntl without a native addon (and this repo has no runtime
- * dependencies), so the kernel cannot release it when its owner dies; liveness is the recorded pid instead. The content is
- * `<pid>:<token>`, a token unique to each acquisition, and the file is never observable empty: the owner writes it to a unique
- * temporary file in the same directory and `link(2)`s it to the lockfile, which fails with EEXIST if the lock is held and is
- * atomic otherwise (the temporary file is removed either way). A plain `open(O_EXCL)` then `write` left a live lock empty for a
- * moment, and a waiter judging an old empty one stale could delete it. The lock is released only when the owner finishes or
- * dies, never by age: a waiter takes it over only when the recorded pid is no longer alive (a slow save keeps its lock however
- * long it takes), or when it names this very process but not a token it holds now (a leftover of this process can never be
- * live). An empty or unparseable file can only be a leftover of an older version (or of an editor): it is taken over once it is
- * over a minute old. The owner removes the lockfile only if it still holds its own content, so it never deletes a lock someone
- * else took after reclaiming its own.
- * Reclaiming is serialised by a short `.reclaim` guard (O_EXCL): under it the lockfile is re-read and unlinked only if it still
- * equals what was judged stale, which is unambiguous because every lock this code creates has unique content. A lock is never
- * renamed aside nor put back: that restored a lock another process had since replaced, leaving a live pid's lock nobody would
- * release. The lockfile is a different path than the config, so it never dirties or enters its commit.
+ * The panel and the Dagu workflow save from different processes, so an in-process queue is not enough: an inter-process lock
+ * serialises the check, write and commit. It is SQLite's own file locking (fcntl byte-range locks) on a small lock database
+ * inside the repository's git directory (`git rev-parse --git-path biz-dispatch.lock.db`, shared by every process on the same
+ * root, never in the work tree): the holder runs `BEGIN EXCLUSIVE` and keeps the transaction open, and a waiter retries every 25 ms (busy
+ * timeout 0) until `wait` passes (`config_busy`). The kernel drops the lock when the holder closes the connection or dies, however
+ * it dies, so there is no pid, token, age or reclaim logic: a slow or paused holder keeps the lock and a dead one releases it.
+ * Connections in one process exclude each other too. The lock database never has anything written to it (no journal) and is never
+ * removed (deleting a lock file others may have open would split the lock); being inside `.git` it never dirties the work tree
+ * or enters the config's commit.
  */
-const alive = pid => { try { process.kill(pid, 0); return true; } catch (error) { return error.code === 'EPERM'; } };
-const ownerOf = lockfile => { try { return fs.readFileSync(lockfile, 'utf8'); } catch { return null; } };
-const held = new Set(), GUARD_AGE = 10000;
-function stale(lockfile, seen) {
-  const pid = /^([1-9]\d*)(?::|$)/.exec(seen)?.[1];
-  if (pid) return +pid === process.pid ? !held.has(seen) : !alive(+pid);
-  try { return Date.now() - fs.statSync(lockfile).mtimeMs > 60000; } catch { return false; }
+const BUSY = new Set([5, 6]); // SQLITE_BUSY, SQLITE_LOCKED
+const lockPathOf = root => path.resolve(root, execFileSync('git', ['rev-parse', '--git-path', 'biz-dispatch.lock.db'], {cwd:root, encoding:'utf8', stdio:['ignore','pipe','pipe']}).trim());
+/** `lockfile`: the lock database path (see `lockPathOf`); `wait`: milliseconds to wait for it. */
+async function lock(lockfile, wait) {
+  const deadline = Date.now() + wait;
+  const db = new DatabaseSync(lockfile, {timeout:0});
+  try {
+    for (;;) {
+      try { db.exec('BEGIN EXCLUSIVE'); return {lockfile, db}; }
+      catch (error) { if (!BUSY.has(error.errcode & 0xff)) throw error; }
+      if (Date.now() >= deadline) throw Error('config_busy');
+      await new Promise(resolve => setTimeout(resolve, 25));
+    }
+  } catch (error) { db.close(); throw error; }
 }
-function reclaim(lockfile) {
-  const seen = ownerOf(lockfile);
-  if (seen === null || !stale(lockfile, seen)) return;
-  const guard = `${lockfile}.reclaim`;
-  let fd;
-  try { fd = fs.openSync(guard, 'wx', 0o600); }
-  catch (error) {
-    // Someone else is reclaiming; only a guard left by a holder that died mid-reclaim is removed (the next round retries).
-    if (error.code === 'EEXIST') try { if (Date.now() - fs.statSync(guard).mtimeMs > GUARD_AGE) fs.unlinkSync(guard); } catch {}
-    return;
-  }
-  try { if (ownerOf(lockfile) === seen) fs.unlinkSync(lockfile); } catch {}
-  finally { fs.closeSync(fd); try { fs.unlinkSync(guard); } catch {} }
-}
-async function lock(absolute, wait) {
-  const lockfile = path.join(path.dirname(absolute), `.${path.basename(absolute)}.lock`), deadline = Date.now() + wait;
-  for (;;) {
-    const token = randomBytes(8).toString('hex'), owner = `${process.pid}:${token}`, temporary = `${lockfile}.${process.pid}.${token}.tmp`;
-    fs.writeFileSync(temporary, owner, {flag:'wx', mode:0o600});
-    try { fs.linkSync(temporary, lockfile); held.add(owner); return {lockfile, owner}; }
-    catch (error) { if (error.code !== 'EEXIST') throw error; }
-    finally { try { fs.unlinkSync(temporary); } catch {} }
-    reclaim(lockfile);
-    if (Date.now() >= deadline) throw Error('config_busy');
-    await new Promise(resolve => setTimeout(resolve, 25));
-  }
-}
-function unlock({lockfile, owner}) {
-  held.delete(owner);
-  // Only a lockfile still holding this acquisition's content is ours to remove.
-  if (ownerOf(lockfile) === owner) try { fs.unlinkSync(lockfile); } catch {}
+function unlock({db}) {
+  if (!db.isOpen) return;
+  try { db.exec('ROLLBACK'); } catch {}
+  db.close();
 }
 /** `request`: `{target, departments: {<id>: <bot>}}`, or read from the Dagu parameters. `scope`: the viewer's (see `limit`). */
 async function configure(env = process.env, {scope = null, request, lockWait = 10000} = {}) {
@@ -123,7 +96,7 @@ async function configure(env = process.env, {scope = null, request, lockWait = 1
     if (!response.ok || bots.some(bot => !known.some(item => item.id === bot))) throw Error('invalid_bot');
   }
   // Held from the last check to the commit: another writer (the workflow runs in its own process) cannot commit in between and be overwritten.
-  const mine = await lock(absolute, lockWait);
+  const mine = await lock(lockPathOf(root), lockWait);
   try {
     // It may also have committed while the bots were checked, before the lock was ours: do not overwrite it.
     if (textOf(absolute) !== before) throw Error('config_changed');
@@ -141,4 +114,4 @@ async function configure(env = process.env, {scope = null, request, lockWait = 1
   } finally { unlock(mine); }
 }
 if (require.main === module) configure().then(r=>console.log(JSON.stringify(r))).catch(e=>{console.error(e.message);process.exitCode=1;});
-module.exports = {configure, limit, lock, unlock};
+module.exports = {configure, limit, lock, unlock, lockPathOf};

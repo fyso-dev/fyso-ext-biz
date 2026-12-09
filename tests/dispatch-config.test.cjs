@@ -5,7 +5,7 @@ const os = require('node:os');
 const path = require('node:path');
 const {execFileSync} = require('node:child_process');
 const {spawn, spawnSync} = require('node:child_process');
-const {configure, lock, unlock} = require('../extensions/biz/dispatch-config.cjs');
+const {configure, lock, unlock, lockPathOf} = require('../extensions/biz/dispatch-config.cjs');
 const {tempProject} = require('./helpers/index.cjs');
 const {Readable} = require('node:stream');
 const {api} = require('../extensions/biz/api.cjs');
@@ -211,8 +211,8 @@ test('a save is rejected when the file changed while the bots were being checked
   assert.equal(git('rev-parse', 'HEAD'), head);
 });
 
-// A second writer (the Dagu workflow is its own process) holds the lockfile while it commits a new route.
-const lockfile = 'project/.biz-dispatch.json.lock';
+// A second writer (the Dagu workflow is its own process) holds the lock while it commits a new route. The lock is SQLite's
+// file locking on a lock database inside the repository's git directory; the kernel releases it when its holder closes it or dies.
 function committed(t) {
   const {project, git, env} = fixture(t);
   project.writeFile(config, JSON.stringify({enabled: true, default: 'bot-1'}, null, 2) + '\n');
@@ -226,7 +226,7 @@ const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
 test('a save waits for a lock held by another writer and then refuses instead of overwriting its commit', async t => {
   const {project, git, env} = committed(t);
   const confirmed = JSON.stringify({enabled: true, default: 'bot-1', departments: {d1: 'bot-2'}}, null, 2) + '\n';
-  fs.writeFileSync(project.path(lockfile), '');
+  const other = await lock(lockPathOf(project.root), 100);
   const saving = configure({...env, FYSO_BIZ_TARGET: 'bot-1', FYSO_BIZ_DEPARTMENTS: 'd1:bot-3'});
   // The other writer commits after this call checked the file, while it still holds the lock; only then releases it.
   await sleep(150);
@@ -234,7 +234,7 @@ test('a save waits for a lock held by another writer and then refuses instead of
   git('add', config);
   git('commit', '-qm', 'workflow');
   const head = git('rev-parse', 'HEAD');
-  fs.unlinkSync(project.path(lockfile));
+  unlock(other);
   await assert.rejects(saving, {message: 'config_changed'});
   assert.equal(project.readFile(config), confirmed);
   assert.equal(git('rev-parse', 'HEAD'), head);
@@ -252,162 +252,146 @@ test('two concurrent saves from the same file: one wins, the other never reverts
 test('a lock that stays held makes the save fail as config_busy without touching the file or the other writer\'s lock', async t => {
   const {project, git, env} = committed(t);
   const head = git('rev-parse', 'HEAD');
-  fs.writeFileSync(project.path(lockfile), '');
+  const other = await lock(lockPathOf(project.root), 100);
   await assert.rejects(configure({...env, FYSO_BIZ_TARGET: 'bot-1', FYSO_BIZ_DEPARTMENTS: 'd1:bot-2'}, {lockWait: 100}), {message: 'config_busy'});
-  assert.ok(fs.existsSync(project.path(lockfile)), 'the other writer still holds its lock');
+  await assert.rejects(lock(lockPathOf(project.root), 50), {message: 'config_busy'}, 'the other writer still holds its lock');
   assert.equal(git('rev-parse', 'HEAD'), head);
   assert.deepEqual(JSON.parse(project.readFile(config)), {enabled: true, default: 'bot-1'});
+  unlock(other);
+  assert.deepEqual(await configure({...env, FYSO_BIZ_TARGET: 'bot-1', FYSO_BIZ_DEPARTMENTS: 'd1:bot-2'}, {lockWait: 100}), {ok: true});
 });
 
-test('a lock abandoned by a dead process is taken over; the lockfile is released and never dirties or enters the commit', async t => {
+test('the lock is released after a save or a refused one; it lives in the git directory, so the work tree stays clean, and leaves no journal', async t => {
   const {project, git, env} = committed(t);
-  fs.writeFileSync(project.path(lockfile), '');
-  const old = new Date(Date.now() - 120000);
-  fs.utimesSync(project.path(lockfile), old, old);
+  // The fixture project has its own untracked files; a save must add nothing to them.
+  const baseline = git('status', '--porcelain');
   assert.deepEqual(await configure({...env, FYSO_BIZ_TARGET: 'bot-1', FYSO_BIZ_DEPARTMENTS: 'd1:bot-2'}, {lockWait: 100}), {ok: true});
-  assert.equal(fs.existsSync(project.path(lockfile)), false);
+  unlock(await lock(lockPathOf(project.root), 100));
   assert.equal(git('show', '--format=', '--name-only', 'HEAD').trim(), config);
+  assert.equal(git('status', '--porcelain'), baseline, 'the work tree is as it was: no lock file, tracked or untracked');
+  assert.doesNotMatch(baseline + git('status', '--porcelain'), /lock/);
   // A refused save releases it too.
   project.writeFile(config, 'custom');
   await assert.rejects(configure({...env, FYSO_BIZ_TARGET: 'bot-1', FYSO_BIZ_DEPARTMENTS: 'd1:bot-3'}), {message: 'uncommitted_changes'});
-  assert.equal(fs.existsSync(project.path(lockfile)), false);
+  unlock(await lock(lockPathOf(project.root), 100));
+  assert.doesNotMatch(git('status', '--porcelain'), /lock/, 'only the edit this test made is listed');
+  const where = lockPathOf(project.root);
+  assert.equal(fs.realpathSync(path.dirname(where)), path.join(fs.realpathSync(project.root), '.git'));
+  assert.deepEqual(fs.readdirSync(path.dirname(where)).filter(name => name.startsWith('biz-dispatch')), ['biz-dispatch.lock.db'], 'only the lock database: no journal, wal or temporary file');
+});
+
+test('connections of one process exclude each other, a release is idempotent and a failed attempt leaves nothing open', async t => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'biz-lock-'));
+  t.after(() => fs.rmSync(dir, {recursive: true, force: true}));
+  const file = path.join(dir, 'biz-dispatch.lock.db');
+  const mine = await lock(file, 100);
+  await assert.rejects(lock(file, 100), {message: 'config_busy'});
+  const waiting = lock(file, 2000);
+  await sleep(60);
+  unlock(mine);
+  unlock(mine);
+  const next = await waiting;
+  await assert.rejects(lock(file, 50), {message: 'config_busy'});
+  unlock(next);
+  unlock(await lock(file, 100));
+  assert.deepEqual(fs.readdirSync(dir), ['biz-dispatch.lock.db']);
 });
 
 // A local Node process running `body` (a script), with piped stdin and stdout. The leading `require('fs')` is a no-op the process allowlist matches.
 const node = body => spawn(process.execPath, ['-e', `require('fs'); ${body}`], {stdio: ['pipe', 'pipe', 'inherit']});
-// Another process owns the lock: a child that creates the lockfile with its own pid and holds it until its stdin closes.
-function holder(file) {
-  const child = node(`require('fs').writeFileSync(${JSON.stringify(file)}, String(process.pid), {flag:'wx'}); console.log('held'); process.stdin.resume();`);
-  const ready = new Promise((resolve, reject) => { child.stdout.once('data', resolve); child.once('error', reject); });
-  return {child, ready};
-}
-
-test('a save in another process that outlives the old 60 s threshold keeps its lock: no takeover, config_busy, until the owner dies', async t => {
-  const {project, git, env} = committed(t);
-  const head = git('rev-parse', 'HEAD');
-  const owner = holder(project.path(lockfile));
-  t.after(() => owner.child.kill());
-  await owner.ready;
-  const old = new Date(Date.now() - 600000);
-  fs.utimesSync(project.path(lockfile), old, old);
-  await assert.rejects(configure({...env, FYSO_BIZ_TARGET: 'bot-1', FYSO_BIZ_DEPARTMENTS: 'd1:bot-2'}, {lockWait: 200}), {message: 'config_busy'});
-  assert.equal(fs.readFileSync(project.path(lockfile), 'utf8'), String(owner.child.pid), 'the live owner still holds its lock');
-  assert.equal(git('rev-parse', 'HEAD'), head);
-  // Once the owner dies the lock is taken over and the save goes through.
-  const exited = new Promise(resolve => owner.child.once('exit', resolve));
-  owner.child.kill('SIGKILL');
-  await exited;
-  assert.deepEqual(await configure({...env, FYSO_BIZ_TARGET: 'bot-1', FYSO_BIZ_DEPARTMENTS: 'd1:bot-2'}, {lockWait: 1000}), {ok: true});
-  assert.equal(fs.existsSync(project.path(lockfile)), false);
-  assert.deepEqual(JSON.parse(project.readFile(config)).departments, {d1: 'bot-2'});
-});
 
 // A pid that belonged to a process that has exited.
 const deadPid = () => spawnSync(process.execPath, ['-e', 'process.stdout.write(String(process.pid))'], {encoding: 'utf8'}).stdout;
 
-test('a lockfile whose recorded pid is dead is taken over at once, whatever its age', async t => {
-  const {project, git, env} = committed(t);
-  const dead = deadPid();
-  fs.writeFileSync(project.path(lockfile), dead);
-  assert.deepEqual(await configure({...env, FYSO_BIZ_TARGET: 'bot-1', FYSO_BIZ_DEPARTMENTS: 'd1:bot-2'}, {lockWait: 1000}), {ok: true});
-  assert.equal(fs.existsSync(project.path(lockfile)), false);
-  assert.equal(git('show', '--format=', '--name-only', 'HEAD').trim(), config);
-});
-
-test('a lockfile with a live pid is never taken over by age', async t => {
+test('a lockfile left by the earlier pid-based lock (any content, any pid) is ignored: it neither blocks nor is read', async t => {
   const {project, env} = committed(t);
-  fs.writeFileSync(project.path(lockfile), String(process.ppid));
-  const old = new Date(Date.now() - 600000);
-  fs.utimesSync(project.path(lockfile), old, old);
-  await assert.rejects(configure({...env, FYSO_BIZ_TARGET: 'bot-1', FYSO_BIZ_DEPARTMENTS: 'd1:bot-2'}, {lockWait: 100}), {message: 'config_busy'});
-  assert.equal(fs.readFileSync(project.path(lockfile), 'utf8'), String(process.ppid));
-});
-
-test('two waiters reclaiming the same dead owner\'s lock both acquire in turn, never together, and leave no lockfile', async t => {
-  const {project} = committed(t);
-  fs.writeFileSync(project.path(lockfile), `${deadPid()}:abc123`);
-  let inside = 0, peak = 0, acquired = 0;
-  const waiter = async () => {
-    const mine = await lock(project.path(config), 2000);
-    acquired++; inside++; peak = Math.max(peak, inside);
-    await sleep(60);
-    inside--; unlock(mine);
-  };
-  await Promise.all([waiter(), waiter()]);
-  assert.deepEqual([acquired, peak], [2, 1]);
-  assert.equal(fs.existsSync(project.path(lockfile)), false);
-  assert.equal(fs.existsSync(project.path(lockfile + '.reclaim')), false, 'the reclaim guard is always removed');
-});
-
-test('a lock that names this process but a token it does not hold is a leftover and is reclaimed; one it holds is not', async t => {
-  const {project, env} = committed(t);
-  fs.writeFileSync(project.path(lockfile), `${process.pid}:notheld`);
-  assert.deepEqual(await configure({...env, FYSO_BIZ_TARGET: 'bot-1', FYSO_BIZ_DEPARTMENTS: 'd1:bot-2'}, {lockWait: 1000}), {ok: true});
-  assert.equal(fs.existsSync(project.path(lockfile)), false);
-  const mine = await lock(project.path(config), 100);
-  await assert.rejects(lock(project.path(config), 100), {message: 'config_busy'});
-  assert.equal(fs.readFileSync(project.path(lockfile), 'utf8'), mine.owner, 'a live lock of this process is left alone');
-  // A release never removes a lock that is not its own (the content changed under it).
-  fs.writeFileSync(project.path(lockfile), `${process.ppid}:other`);
-  unlock(mine);
-  assert.equal(fs.readFileSync(project.path(lockfile), 'utf8'), `${process.ppid}:other`);
-});
-
-test('a reclaim guard left by a dead reclaimer does not block forever, but a fresh one is respected', async t => {
-  const {project} = committed(t);
-  const guard = project.path(lockfile + '.reclaim');
-  fs.writeFileSync(project.path(lockfile), `${deadPid()}:abc123`);
-  fs.writeFileSync(guard, '');
-  await assert.rejects(lock(project.path(config), 100), {message: 'config_busy'});
-  assert.ok(fs.existsSync(project.path(lockfile)), 'nothing is reclaimed while another reclaim is running');
-  const old = new Date(Date.now() - 60000);
-  fs.utimesSync(guard, old, old);
-  const mine = await lock(project.path(config), 1000);
-  unlock(mine);
-  assert.equal(fs.existsSync(project.path(lockfile)), false);
-  assert.equal(fs.existsSync(guard), false);
-});
-
-test('a freshly acquired lockfile is never empty: it holds `<pid>:<token>` from the moment it exists, and no temporary file is left', async t => {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'biz-lock-'));
-  t.after(() => fs.rmSync(dir, {recursive: true, force: true}));
-  const file = path.join(dir, 'biz-dispatch.json'), lockPath = path.join(dir, '.biz-dispatch.json.lock');
-  const mine = await lock(file, 100);
-  assert.match(fs.readFileSync(lockPath, 'utf8'), new RegExp(`^${process.pid}:[0-9a-f]{16}$`));
-  assert.equal(fs.readFileSync(lockPath, 'utf8'), mine.owner);
-  assert.deepEqual(fs.readdirSync(dir), ['.biz-dispatch.json.lock'], 'the temporary file the lock was linked from is removed');
-  await assert.rejects(lock(file, 100), {message: 'config_busy'});
-  assert.deepEqual(fs.readdirSync(dir), ['.biz-dispatch.json.lock'], 'a refused attempt leaves no temporary file either');
-  unlock(mine);
-  assert.deepEqual(fs.readdirSync(dir), []);
-});
-
-test('processes taking over an old empty lockfile (creator died before writing) never hold the lock together', async t => {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'biz-lock-'));
-  t.after(() => fs.rmSync(dir, {recursive: true, force: true}));
-  const file = path.join(dir, 'biz-dispatch.json'), lockPath = path.join(dir, '.biz-dispatch.json.lock'), log = path.join(dir, 'log');
-  fs.writeFileSync(lockPath, '');
-  const old = new Date(Date.now() - 120000);
-  fs.utimesSync(lockPath, old, old);
-  const module_ = path.join(__dirname, '../extensions/biz/dispatch-config.cjs');
-  // Each process marks enter and exit while it holds the lock, with a delay so an overlap would interleave the markers.
-  const script = `const {lock, unlock} = require(${JSON.stringify(module_)}), fs = require('fs');
-    lock(${JSON.stringify(file)}, 30000).then(async mine => {
-      fs.appendFileSync(${JSON.stringify(log)}, 'enter ' + process.pid + '\\n');
-      await new Promise(resolve => setTimeout(resolve, 40));
-      fs.appendFileSync(${JSON.stringify(log)}, 'exit ' + process.pid + '\\n');
-      unlock(mine);
-    }).catch(error => { console.error(error); process.exitCode = 1; });`;
-  const children = Array.from({length: 6}, () => node(script));
-  t.after(() => children.forEach(child => child.kill()));
-  const codes = await Promise.all(children.map(child => new Promise(resolve => child.once('exit', resolve))));
-  assert.deepEqual(codes, children.map(() => 0));
-  const lines = fs.readFileSync(log, 'utf8').trim().split('\n');
-  assert.equal(lines.length, 12, 'every process entered and left');
-  for (let i = 0; i < lines.length; i += 2) {
-    const [enter, pid] = lines[i].split(' '), [exit, same] = lines[i + 1].split(' ');
-    assert.deepEqual([enter, exit, same], ['enter', 'exit', pid], `critical sections overlap: ${lines.join(' | ')}`);
+  const old = project.path('project/.biz-dispatch.json.lock'), contents = ['', deadPid(), `${deadPid()}:abc123`, `${process.ppid}:other`];
+  for (const [index, content] of contents.entries()) {
+    fs.writeFileSync(old, content);
+    const aged = new Date(Date.now() - 600000);
+    fs.utimesSync(old, aged, aged);
+    assert.deepEqual(await configure({...env, FYSO_BIZ_TARGET: 'bot-1', FYSO_BIZ_DEPARTMENTS: `d1:${index % 2 ? 'bot-3' : 'bot-2'}`}, {lockWait: 500}), {ok: true});
   }
-  assert.equal(new Set(lines.map(line => line.split(' ')[1])).size, 6);
-  assert.deepEqual(fs.readdirSync(dir).sort(), ['log'], 'no lockfile, guard or temporary file is left');
+  assert.equal(fs.readFileSync(old, 'utf8'), contents.at(-1), 'the old file is left as it was');
+});
+
+// Child processes use the real module as the panel and the workflow do. Each marks `enter` and `exit` (with its label) in a shared
+// log while it holds the lock, so overlapping critical sections would interleave the markers. `hold` is a number of milliseconds
+// or 'stdin' (until a line arrives on stdin). A child that cannot get the lock in `wait` ms prints the error and exits with 3.
+const module_ = path.join(__dirname, '../extensions/biz/dispatch-config.cjs');
+function worker(t, {file, log, label, wait = 30000, hold = 40}) {
+  const child = node(`const {lock, unlock} = require(${JSON.stringify(module_)}), fs = require('fs');
+    const mark = what => fs.appendFileSync(${JSON.stringify(log)}, what + ' ${label}\\n');
+    lock(${JSON.stringify(file)}, ${wait}).then(async mine => {
+      mark('enter'); console.log('held');
+      await new Promise(resolve => ${hold === 'stdin' ? "process.stdin.once('data', resolve)" : `setTimeout(resolve, ${hold})`});
+      mark('exit'); unlock(mine); process.stdin.destroy();
+    }).catch(error => { console.log(error.message); process.exitCode = 3; });`);
+  t.after(() => child.kill('SIGKILL'));
+  let output = '';
+  child.stdout.on('data', chunk => { output += chunk; });
+  const ready = new Promise((resolve, reject) => { child.stdout.once('data', resolve); child.once('error', reject); });
+  const exited = new Promise(resolve => child.once('exit', (code, signal) => resolve({code, signal, output: output.trim()})));
+  return {child, ready, exited};
+}
+function scratch(t) {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'biz-lock-'));
+  t.after(() => fs.rmSync(dir, {recursive: true, force: true}));
+  const log = path.join(dir, 'log');
+  return {dir, log, file: path.join(dir, 'biz-dispatch.lock.db'), lines: () => fs.existsSync(log) ? fs.readFileSync(log, 'utf8').trim().split('\n') : []};
+}
+
+test('processes contending for the lock never hold it together', async t => {
+  const {dir, log, file, lines} = scratch(t);
+  const labels = Array.from({length: 6}, (_, i) => `p${i}`);
+  const children = labels.map(label => worker(t, {file, log, label}));
+  const results = await Promise.all(children.map(child => child.exited));
+  assert.deepEqual(results.map(result => result.code), labels.map(() => 0));
+  const seen = lines();
+  assert.equal(seen.length, 12, 'every process entered and left');
+  for (let i = 0; i < seen.length; i += 2) {
+    const [enter, label] = seen[i].split(' '), [exit, same] = seen[i + 1].split(' ');
+    assert.deepEqual([enter, exit, same], ['enter', 'exit', label], `critical sections overlap: ${seen.join(' | ')}`);
+  }
+  assert.deepEqual(new Set(seen.map(line => line.split(' ')[1])), new Set(labels));
+  assert.deepEqual(fs.readdirSync(dir).sort(), ['biz-dispatch.lock.db', 'log'], 'no journal, guard or temporary file is left');
+});
+
+test('a holder that is paused keeps the lock: others get config_busy or keep waiting, also after it resumes, and only enter once it leaves', async t => {
+  const {log, file, lines} = scratch(t);
+  const holder = worker(t, {file, log, label: 'holder', hold: 'stdin'});
+  await holder.ready;
+  holder.child.kill('SIGSTOP');
+  // Stopped inside its critical section: this process cannot take the lock (nothing about it looks stale), and a waiter just waits.
+  await assert.rejects(lock(file, 150), {message: 'config_busy'});
+  const waiter = worker(t, {file, log, label: 'waiter'});
+  const impatient = worker(t, {file, log, label: 'impatient', wait: 150});
+  assert.deepEqual(await impatient.exited, {code: 3, signal: null, output: 'config_busy'});
+  await sleep(300);
+  assert.deepEqual(lines(), ['enter holder']);
+  // Resumed, it still holds the lock and nobody has entered meanwhile.
+  holder.child.kill('SIGCONT');
+  await sleep(300);
+  assert.deepEqual(lines(), ['enter holder']);
+  await assert.rejects(lock(file, 100), {message: 'config_busy'});
+  holder.child.stdin.write('go\n');
+  assert.equal((await holder.exited).code, 0);
+  assert.equal((await waiter.exited).code, 0);
+  assert.deepEqual(lines(), ['enter holder', 'exit holder', 'enter waiter', 'exit waiter']);
+  unlock(await lock(file, 100));
+});
+
+test('a holder killed with SIGKILL releases the lock: a waiting process and the next one acquire it', async t => {
+  const {log, file, lines} = scratch(t);
+  const holder = worker(t, {file, log, label: 'holder', hold: 'stdin'});
+  await holder.ready;
+  const waiter = worker(t, {file, log, label: 'waiter'});
+  await sleep(300);
+  assert.deepEqual(lines(), ['enter holder'], 'the waiter is held back while the holder lives');
+  holder.child.kill('SIGKILL');
+  assert.equal((await holder.exited).signal, 'SIGKILL');
+  assert.equal((await waiter.exited).code, 0);
+  assert.deepEqual(lines(), ['enter holder', 'enter waiter', 'exit waiter']);
+  const next = await lock(file, 1000);
+  unlock(next);
 });

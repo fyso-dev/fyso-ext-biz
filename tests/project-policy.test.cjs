@@ -460,7 +460,7 @@ test('a person limited to some departments cannot start, answer or read the proj
     const handler = projectPolicy({env: environment, profiles: {current: () => ({accessToken: 'person'})}, access: {report: async () => reportOf}});
     return check(handler, route, {method});
   };
-  for (const name of ['ext-biz-dispatch-config', 'ext-biz-context', 'ext-biz-objective', 'ext-biz-checkin']) {
+  for (const name of ['ext-biz-dispatch-config', 'ext-biz-context', 'ext-biz-objective', 'ext-biz-checkin', 'ext-biz-team']) {
     const routes = [
       ['POST', `/api/dagu/dags/${name}/start`], ['POST', `/api/dagu/dags/${name}/enqueue`],
       ['POST', `/api/dagu/dag-runs/${name}/run_1/human-tasks/resume`], ['POST', `/api/dagu/dag-runs/${name}/run_1/human-tasks/ask/complete`],
@@ -509,12 +509,15 @@ test('a frozen project does not let a person limited to some departments read pr
     'a Biz that does not scope': {...base, departments: undefined},
   };
   const panelRoute = '/api/dagu/dag-runs/ext-biz-context/run_1/outputs';
+  // `ext-biz-team` lists every team the project credential sees: a frozen limited viewer must not read its earlier runs either.
+  const teamRoutes = ['/api/dagu/dag-runs/ext-biz-team/run_1', '/api/dagu/dag-runs/ext-biz-team/run_1/outputs', '/api/dagu/dags/ext-biz-team/dag-runs'];
   const environment = {...env, FYSO_BIZ_ACCESS_PROJECT: undefined, FYSO_HTTP_PORT: '8080'};
   const handlerFor = (report, extraEnv = environment) => projectPolicy({env: extraEnv, root: projectRoot(),
     profiles: {current: () => ({accessToken: 'person'}), forUser: () => ({accessToken: 'person'})},
     access: {report: async () => report}});
   const reads = async (handler, label, expected, domain = env.FYSO_WEB_DOMAIN) => {
     assert.equal(await check(handler, panelRoute, {host: `panel.${domain}`}), expected, `${label}: panel read`);
+    for (const route of teamRoutes) assert.equal(await check(handler, route, {host: `panel.${domain}`}), expected, `${label}: team read ${route}`);
     assert.equal(await check(handler, '/', {host: `dagu.${domain}`}), expected, `${label}: dagu host read`);
     assert.equal(await check(handler, '/api/v2/dag-runs', {host: `dagu.${domain}`}), expected, `${label}: dagu host API read`);
   };

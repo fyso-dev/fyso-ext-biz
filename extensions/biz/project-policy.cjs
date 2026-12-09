@@ -92,9 +92,11 @@ const catalogStart = '/api/dagu/dags/fyso-ext-catalog/start';
 const catalogRuns = '/api/dagu/dags/fyso-ext-catalog/dag-runs';
 const catalogRun = /^\/api\/dagu\/dag-runs\/fyso-ext-catalog\/[a-zA-Z0-9_-]{1,128}(?:\/outputs)?$/;
 // These workflows run with the project's credential and take a department as a parameter the policy cannot read: the
-// dispatch one rewrites the whole map, the others read or run every department's data unscoped. A person limited to some
-// departments uses the Biz API instead (api.cjs): the policy refuses starting them, answering their tasks and reading their runs.
-const projectWide = ['ext-biz-dispatch-config', 'ext-biz-context', 'ext-biz-objective', 'ext-biz-checkin'];
+// dispatch one rewrites the whole map, the others read or run every department's data unscoped (`ext-biz-team` lists every
+// team the project credential can see, and its earlier runs' outputs hold that list). A person limited to some
+// departments uses the Biz API instead (api.cjs, e.g. GET /teams, which filters by scope): the policy refuses starting
+// them, answering their tasks and reading their runs.
+const projectWide = ['ext-biz-dispatch-config', 'ext-biz-context', 'ext-biz-objective', 'ext-biz-checkin', 'ext-biz-team'];
 const projectWideDag = new RegExp(`^/api/dagu/(?:dags|dag-runs)/(?:${projectWide.join('|')})(?:/|$)`);
 // Answering a waiting human task (human-requests' Pending page) acts on the run,
 // so it needs the same permission as starting the workflow.

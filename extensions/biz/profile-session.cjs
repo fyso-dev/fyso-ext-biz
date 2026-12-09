@@ -6,6 +6,7 @@ const {profileStore} = require('./profile-store.cjs');
 const {projectAccess, reportOf} = require('./project-access.cjs');
 const {isFrozen} = require('./managed-setup.cjs');
 const {allows, concrete} = require('./department-capabilities.cjs');
+const {scopeOf} = require('./viewer.cjs');
 
 const LOGIN_TTL = 10 * 60 * 1000;
 // A session Biz gave no refresh token lasts as long as its access token, at most this.
@@ -569,9 +570,13 @@ function profileSessions({env = process.env, auth = store({env}), access = proje
         // Keep the framework's exact-match response and resolve Teams' known workflow IDs
         // with the gateway matcher, including wildcard grants in legacy project mode.
         const capabilities = new Set(concrete(report.capabilities));
+        // `ext-biz-team` lists every team the project credential sees, so the policy refuses it to a person limited to
+        // some departments (project-policy.cjs `projectWide`); it is not advertised to them either.
+        const scoped = !env.FYSO_BIZ_ACCESS_PROJECT && Boolean(scopeOf(report));
         for (const workflow of ['ext-biz-team', 'fyso-bots-plan', 'fyso-bots-apply']) {
           const permission = `workflow:${workflow}:run`;
           if (report.frozen !== true && !isFrozen(env) && capabilities.has('app:panel') &&
+              !(scoped && workflow === 'ext-biz-team') &&
               allows(report.capabilities, permission)) capabilities.add(permission);
           else capabilities.delete(permission);
         }
