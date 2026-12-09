@@ -7,7 +7,7 @@ Biz refuses a grant whose embedded Fyso credential expired with HTTP 401/403 `{"
 1. **The command named no address.** `biz:check`, `biz:context` (the `ext-biz-context` workflow) and the other commands ended with `Fyso Biz: access_denied (reauthorize_required)` and nothing about where to authorize again.
 2. **The address answered a bare 403 in the case where it is needed most.** The agent login lives on `biz.<domain>/login` behind the project's policy (`authorize.caddy`, `project-policy.cjs` `appHost`). The policy reads the access report of the person's own panel session. When Biz also asks that session to authorize again (`reauthorizeRequired`), the report has no capabilities, so `GET biz.<domain>/login` was answered **HTTP 403 by the forward-auth check** (Caddy "Forbidden"), with no redirect and no page. The panel itself handles that state (`GET /` goes to the sign-in page with `reauthorize_required`), the `biz.` host did not.
 
-Fix: the commands print the address, and `GET /login` of `biz.` redirects such a session to the panel's sign-in (303, the same URL the panel uses). Nothing else is opened for that session.
+Fix: the commands print the address, and `GET /login` of `biz.` redirects such a session, or a person with no panel session, to the panel's sign-in (303) and the sign-in returns to that address. Nothing else is opened for that session.
 
 ## How it was reproduced
 
@@ -22,7 +22,7 @@ Everything against `tests/helpers/fake-biz.cjs`, extended for this: the MCP rout
 
 The last row is the failing stage: the HTTP response is the policy's 403 on `biz.<domain>/login`, before the gateway sees the request.
 
-The regression test is `tests/reauthorize-recovery.test.cjs`: "regression: a grant Biz asks to reauthorize is replaced by the sign-in and the project works again with no manual step". Run on the base code (production files restored, tests kept) it fails at the missing address, and "the agent login only offers the panel sign-in…" fails with `403` where a `303` to `/api/ext/biz/profile/sign-in?error=reauthorize_required` is expected.
+The regression test is `tests/reauthorize-recovery.test.cjs`: the two "regression:" tests (no panel session; a session Biz asks to reauthorize), which walk the real policy, sign-in page, `POST /profile/login`, fake Biz consent, profile callback and the gateway login/callback to `check` and the context read exiting 0. Run on the base code (production files restored, tests kept) it fails at the missing address, and "the agent login only offers the panel sign-in…" fails with `403` where a `303` to `/api/ext/biz/profile/sign-in?error=reauthorize_required` is expected.
 
 ## What was ruled out
 
@@ -40,5 +40,6 @@ The regression test is `tests/reauthorize-recovery.test.cjs`: "regression: a gra
 ## What changed
 
 - `extensions/biz/biz.cjs`: `reauthorizeHint(error, env)`; the command's failure handler prints a second line with the login address when the error is `access_denied` with `reauthorize_required` and no personal token is in use. First line, code set and exit code are unchanged.
-- `extensions/biz/project-policy.cjs` (`appHost`): `GET /login` on `biz.` for a session whose report is `reauthorize_required` answers 303 to the panel sign-in with `error=reauthorize_required`. Frozen is checked first; `/callback`, other methods and persons without `action:biz:connect-agent` still get 403.
+- `extensions/biz/project-policy.cjs` (`appHost`): `GET /login` on `biz.` goes to the panel sign-in (303) with `return_to=<scheme>://biz.<domain>[:port]/login` both for a person with a gateway user but no profile session (the automatic login) and for a session whose report is `reauthorize_required` (the manual page, with `error=reauthorize_required`). Frozen is checked first; `/callback`, other methods and persons without `action:biz:connect-agent` still get 403, and once the session is renewed the normal check (`app:panel` + `action:biz:connect-agent`) decides the 204.
+- `extensions/biz/profile-session.cjs`: the sign-in page's form posts to `/api/ext/biz/profile/login?return_to=<encoded>` when the page URL carries a `return_to` that `returnTarget()` accepts, and `POST /profile/login` passes that target to the sign-in (the `consent` parameter still works), so the callback sends the person back to `biz.<domain>/login` instead of the panel overview. The navigation path (`/extensions/biz/sign-in`, access API 2) is served by the framework outside this repository; `signInOf` already puts `error` and `return_to` in its query, and the policy test covers both route variants for the no-session case.
 - Tests and fake: `tests/reauthorize-recovery.test.cjs`, `tests/helpers/fake-biz.cjs` (`mcp` route, `expire`, `consent`, `strictCodes`, `serve`), `tests/helpers/temp-project.cjs` (`writeAgentGrant`).

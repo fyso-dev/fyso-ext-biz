@@ -242,15 +242,20 @@ function projectPolicy({env = process.env, profiles, access = projectAccess({env
     const permission = login ? 'action:biz:connect-agent' : hostCapability(sub);
     if (!permission) return reply(403);
     const session = await profiles.forUser?.(req.headers['remote-user']) ?? null;
+    // Where the person comes back to once signed in: this host's own `/` (or the agent login for `biz.`).
+    const backTo = (page, pathname) => { const back = new URL(pathname, page.origin); back.hostname = `${sub}.${env.FYSO_WEB_DOMAIN}`; return back.href; };
+    const signIn = (returnPath, error) => {
+      try {
+        const page = new URL(addresses(env).page);
+        const location = new URL(signInOf(root, backTo(page, returnPath), error), page).href;
+        return [res.writeHead(303, {'Cache-Control': 'no-store', Location: location}).end()];
+      } catch { return null; /* no public address */ }
+    };
     if (!session) {
-      if (method === 'GET' && path === '/') {
-        // The person comes back to this host once signed in.
-        try {
-          const page = new URL(addresses(env).page);
-          const back = new URL('/', page.origin);
-          back.hostname = `${sub}.${env.FYSO_WEB_DOMAIN}`;
-          return res.writeHead(303, {'Cache-Control': 'no-store', Location: new URL(signInOf(root, back.href), page).href}).end();
-        } catch { /* no public address */ }
+      // A navigation to the host's `/`, or to the agent login, goes to sign in and comes back; the callback never does.
+      if (method === 'GET' && (path === '/' || (login && path === '/login'))) {
+        const sent = signIn(path);
+        if (sent) return sent[0];
       }
       return reply(403);
     }
@@ -260,8 +265,8 @@ function projectPolicy({env = process.env, profiles, access = projectAccess({env
       // The agent's grant expires with the person's own panel session, and Biz asks both to authorize again. A bare 403 here
       // would leave nowhere to go: the panel's sign-in (manual, as for the panel itself) renews the session, then this opens.
       if (login && report.reauthorizeRequired && method === 'GET' && path === '/login') {
-        try { return res.writeHead(303, {'Cache-Control': 'no-store', Location: new URL(signInOf(root, undefined, 'reauthorize_required'), new URL(addresses(env).page)).href}).end(); }
-        catch { /* no public address */ }
+        const sent = signIn('/login', 'reauthorize_required');
+        if (sent) return sent[0];
       }
       const granted = new Set(report.capabilities);
       return reply(granted.has('app:panel') && allows(granted, permission) ? 204 : 403);
