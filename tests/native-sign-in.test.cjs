@@ -4,7 +4,9 @@ const {Readable} = require('node:stream');
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
+const {createHash} = require('node:crypto');
 const {nativeSessions} = require('../extensions/biz/native-sign-in.cjs');
+const {profileStore} = require('../extensions/biz/profile-store.cjs');
 const {projectPolicy} = require('../extensions/biz/project-policy.cjs');
 const {projectAccess} = require('../extensions/biz/project-access.cjs');
 
@@ -422,4 +424,182 @@ test('logout refuses an access token past its lifetime', async t => {
   const {access_token: access} = (await signIn(native)).body;
   clock.at += 3600 * 1000 + 1;
   assert.equal((await call(native, 'POST', '/native/logout', {headers: bearer(access)})).status, 401);
+});
+
+const storeDir = env => path.join(env.FYSO_DATA, 'ext', 'biz', 'native');
+const fileOf = token => `${createHash('sha256').update(token).digest('hex')}.json`;
+const restart = (env, biz, at = 1_000_000) => nativeSessions({env, transport: biz.fetch, now: () => at});
+const refreshWith = (native, token) => call(native, 'POST', '/native/token', {body: {grant_type: 'refresh_token', refresh_token: token}});
+const eio = () => Object.assign(Error('EIO'), {code: 'EIO'});
+/** Make every write into the native store fail (the rename that publishes a session file) until the returned function is called. */
+function breakWrites(t, env) {
+  const {renameSync} = fs;
+  const m = t.mock.method(fs, 'renameSync', (from, to, ...rest) => {
+    if (String(to).startsWith(storeDir(env) + path.sep)) throw eio();
+    return renameSync.call(fs, from, to, ...rest);
+  });
+  return () => m.mock.restore();
+}
+/** Make deleting and replacing one session file fail (the old session of a rotation), leaving other writes alone. */
+function breakFile(t, env, name) {
+  const {rmSync, renameSync} = fs;
+  const mocks = [
+    t.mock.method(fs, 'rmSync', (target, ...rest) => {
+      if (String(target).endsWith(name)) throw eio();
+      return rmSync.call(fs, target, ...rest);
+    }),
+    t.mock.method(fs, 'renameSync', (from, to, ...rest) => {
+      if (String(to).endsWith(name)) throw eio();
+      return renameSync.call(fs, from, to, ...rest);
+    }),
+  ];
+  return () => mocks.forEach(m => m.mock.restore());
+}
+
+test('refresh answers 500 when the old session cannot be made unopenable, and the old tokens stay usable', async t => {
+  const {native, biz, env} = fixture(t);
+  const first = (await signIn(native)).body;
+  const heal = breakFile(t, env, fileOf(first.access_token));
+  const failed = await refreshWith(native, first.refresh_token);
+  assert.equal(failed.status, 500);
+  assert.deepEqual(failed.body, {error: 'server_error'});
+  heal();
+  // The new session was undone: only the old file remains, and it still opens.
+  assert.deepEqual(fs.readdirSync(storeDir(env)), [fileOf(first.access_token)]);
+  assert.equal((await check(native, first.access_token)).status, 204);
+  const restarted = restart(env, biz);
+  assert.equal((await check(restarted, first.access_token)).status, 204);
+  const retry = await refreshWith(restarted, first.refresh_token);
+  assert.equal(retry.status, 200);
+  assert.equal((await check(restarted, retry.body.access_token)).status, 204);
+  assert.equal((await check(restarted, first.access_token)).status, 401);
+});
+
+test('refresh retries in the same process after the old session could not be discarded', async t => {
+  const {native, env} = fixture(t);
+  const first = (await signIn(native)).body;
+  const heal = breakFile(t, env, fileOf(first.access_token));
+  assert.equal((await refreshWith(native, first.refresh_token)).status, 500);
+  heal();
+  const retry = await refreshWith(native, first.refresh_token);
+  assert.equal(retry.status, 200);
+  assert.equal((await check(native, first.access_token)).status, 401);
+  assert.equal((await refreshWith(native, first.refresh_token)).status, 400);
+});
+
+test('refresh that succeeded stays done after a restart: the old pair is gone', async t => {
+  const {native, biz, env} = fixture(t);
+  const first = (await signIn(native)).body;
+  const next = (await refreshWith(native, first.refresh_token)).body;
+  assert.deepEqual(fs.readdirSync(storeDir(env)), [fileOf(next.access_token)]);
+  const restarted = restart(env, biz);
+  assert.equal((await check(restarted, first.access_token)).status, 401);
+  assert.equal((await refreshWith(restarted, first.refresh_token)).status, 400);
+  assert.equal((await check(restarted, next.access_token)).status, 204);
+});
+
+test('refresh answers 500 when the new session cannot be written, and the old refresh token still works after a restart', async t => {
+  const {native, biz, env} = fixture(t);
+  const first = (await signIn(native)).body;
+  const heal = breakWrites(t, env);
+  const failed = await refreshWith(native, first.refresh_token);
+  assert.equal(failed.status, 500);
+  assert.deepEqual(failed.body, {error: 'server_error'});
+  heal();
+  assert.deepEqual(fs.readdirSync(storeDir(env)), [fileOf(first.access_token)]);   // no partial file, no temp file
+  assert.equal((await check(native, first.access_token)).status, 204);
+  const restarted = restart(env, biz);
+  const retry = await refreshWith(restarted, first.refresh_token);
+  assert.equal(retry.status, 200);
+  assert.equal((await check(restarted, first.access_token)).status, 401);
+});
+
+test('sign-in answers 500 when the session cannot be written, ends the Biz grant and leaves nothing usable', async t => {
+  const {native, biz, env} = fixture(t);
+  const heal = breakWrites(t, env);
+  const failed = await signIn(native);
+  assert.equal(failed.status, 500);
+  assert.deepEqual(failed.body, {error: 'server_error'});
+  heal();
+  await ticks();
+  assert.deepEqual(biz.revoked, ['biz-rt-1']);
+  assert.deepEqual(fs.readdirSync(storeDir(env)), []);
+  assert.equal((await check(restart(env, biz), 'a'.repeat(43))).status, 401);
+  // The code is spent at Biz, so a new sign-in needs a new code; the helper starts over.
+  assert.equal((await signIn(native)).status, 400);
+});
+
+test('a Biz grant renewal that cannot be written is not served from memory and ends the rotated grant', async t => {
+  const biz = fakeBiz({accessTtl: 30});
+  const {native, env} = fixture(t, {biz});
+  const {access_token: access} = (await signIn(native)).body;
+  const heal = breakWrites(t, env);
+  await assert.rejects(native.current({headers: bearer(access)}));
+  heal();
+  await ticks();
+  assert.deepEqual(biz.revoked, ['biz-rt-2']);                  // Biz rotated biz-rt-1 into biz-rt-2: that grant is ended
+  const cached = native.lookup(access);
+  assert.equal(cached.accessToken, 'biz-at-1');                 // memory keeps what the file holds
+  assert.equal(cached.refreshToken, 'biz-rt-1');
+  // After a restart the file still holds the spent Biz grant: Biz refuses it and the session ends, nothing succeeds.
+  const restarted = restart(env, biz);
+  assert.equal(await restarted.current({headers: bearer(access)}), null);
+  assert.equal((await check(restarted, access)).status, 401);
+});
+
+test('refresh answers 502 when the Biz renewal cannot be written, and the old refresh token no longer works after a restart', async t => {
+  const {native, biz, env, clock} = fixture(t);
+  const first = (await signIn(native)).body;
+  clock.at += 3_560_000;   // the Biz token has 40 seconds left
+  const heal = breakWrites(t, env);
+  assert.equal((await refreshWith(native, first.refresh_token)).status, 502);
+  heal();
+  await ticks();
+  assert.deepEqual(biz.revoked, ['biz-rt-2']);
+  assert.equal(native.lookup(first.access_token).accessToken, 'biz-at-1');
+  const restarted = restart(env, biz, clock.at);
+  assert.equal((await refreshWith(restarted, first.refresh_token)).status, 400);   // Biz refuses the spent grant: the session ends
+});
+
+test('logout falls back to a tombstone when the folder fsync fails, and stays revoked after a restart', async t => {
+  const {native, biz, env} = fixture(t);
+  const {access_token: access, refresh_token: refresh} = (await signIn(native)).body;
+  const {fsyncSync} = fs;
+  let failed = 0;
+  const mock = t.mock.method(fs, 'fsyncSync', fd => {
+    if (!failed && fs.fstatSync(fd).isDirectory()) { failed++; throw eio(); }
+    return fsyncSync.call(fs, fd);
+  });
+  assert.equal((await call(native, 'POST', '/native/logout', {headers: bearer(access)})).status, 204);
+  mock.mock.restore();
+  assert.equal(failed, 1);
+  await ticks();
+  assert.deepEqual(biz.revoked, ['biz-rt-1']);
+  assert.deepEqual(JSON.parse(fs.readFileSync(path.join(storeDir(env), fileOf(access)), 'utf8')), {version: 1, endsAt: 0});
+  const restarted = restart(env, biz);
+  assert.equal((await check(restarted, access)).status, 401);
+  assert.equal((await refreshWith(restarted, refresh)).status, 400);
+});
+
+test('profile store discard fsyncs the folder after deleting, else tombstones the file', t => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'discard-'));
+  t.after(() => fs.rmSync(dir, {recursive: true, force: true}));
+  const store = profileStore({dir});
+  const secret = 's'.repeat(43);
+  const session = store.create(secret, {user: 'u', refreshToken: '', accessToken: 'a', endsAt: Date.now() + 60_000});
+  store.write(session);
+  const file = path.join(dir, `${session.index}.json`);
+  const {fsyncSync} = fs;
+  const mock = t.mock.method(fs, 'fsyncSync', fd => {
+    if (fs.fstatSync(fd).isDirectory() && mock.mock.callCount() < 2) throw eio();   // the discard's own fsync only
+    return fsyncSync.call(fs, fd);
+  });
+  store.discard(session.index);
+  mock.mock.restore();
+  assert.deepEqual(JSON.parse(fs.readFileSync(file, 'utf8')), {version: 1, endsAt: 0});
+  assert.equal(store.fromCookie(secret), null);
+  // Healthy folder: the file is just deleted.
+  store.write(session);
+  store.discard(session.index);
+  assert.equal(fs.existsSync(file), false);
 });

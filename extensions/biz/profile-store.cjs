@@ -54,6 +54,12 @@ function profileStore({dir, now = Date.now}) {
     forget(index);
   }
 
+  /** A rename or unlink is durable only once the folder is fsynced. */
+  function syncFolder() {
+    const folder = fs.openSync(dir, 'r');
+    try { fs.fsyncSync(folder); } finally { fs.closeSync(folder); }
+  }
+
   /** Replace the session's file atomically (temp file, fsync, rename, fsync of the folder). */
   function replace(index, record) {
     fs.mkdirSync(dir, {recursive: true, mode: 0o700});
@@ -63,8 +69,7 @@ function profileStore({dir, now = Date.now}) {
       try { fs.writeSync(fd, JSON.stringify(record)); fs.fsyncSync(fd); } finally { fs.closeSync(fd); }
       fs.renameSync(temporary, target);
     } finally { try { fs.rmSync(temporary, {force: true}); } catch { /* a leftover temp file holds no more than the record */ } }
-    const folder = fs.openSync(dir, 'r');
-    try { fs.fsyncSync(folder); } finally { fs.closeSync(folder); }
+    syncFolder();
   }
 
   /** Durable before it returns: the caller may spend the old refresh token only after this. */
@@ -110,12 +115,13 @@ function profileStore({dir, now = Date.now}) {
     },
     write,
     remove,
-    /** Like `remove`, but the session is unopenable for good once it returns, or it throws: delete the file, else tombstone it (`unlock` drops expired records). */
+    /** Like `remove`, but the session is unopenable for good once it returns, or it throws: delete the file and fsync the folder, else tombstone it (`unlock` drops expired records).
+     *  A failed discard leaves the remote lookup alone: the file may still open, so the caller can retry. */
     discard(index) {
-      try {
-        if (!dir) return;
-        try { fs.rmSync(file(index), {force: true}); } catch { replace(index, {version: VERSION, endsAt: 0}); }
-      } finally { forget(index); }
+      if (dir) {
+        try { fs.rmSync(file(index), {force: true}); syncFolder(); } catch { replace(index, {version: VERSION, endsAt: 0}); }
+      }
+      forget(index);
     },
     /** The session a cookie secret opens, or null. */
     fromCookie(secret) {

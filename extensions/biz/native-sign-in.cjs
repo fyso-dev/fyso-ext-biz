@@ -104,14 +104,14 @@ function nativeSessions({env = process.env, auth, access, now = Date.now, transp
     return session;
   }
 
-  /** Issue a new opaque pair for the person and keep the session durable before returning it. */
+  /** Issue a new opaque pair for the person and keep the session durable before returning it: `{session, body}`, or it throws with nothing left behind. */
   function issue(fields) {
     const accessToken = randomBytes(32).toString('base64url'), refreshToken = randomBytes(32).toString('base64url');
     const session = sessions.create(accessToken, {...fields, endsAt: now() + SESSION_MAX, bearerExpiresAt: now() + ACCESS_TTL, lastSeenAt: now()});
     sessions.attachRemote(session, sha256(refreshToken));
-    sessions.write(session);
+    try { sessions.write(session); } catch (error) { sessions.remove(session.index); throw error; }   // a partial file is unopenable anyway
     cache.set(session.index, session);
-    return {access_token: accessToken, refresh_token: refreshToken, token_type: 'Bearer', expires_in: ACCESS_TTL / 1000};
+    return {session, body: {access_token: accessToken, refresh_token: refreshToken, token_type: 'Bearer', expires_in: ACCESS_TTL / 1000}};
   }
 
   /** The session with a Biz access token valid for at least a minute; null when Biz ended the grant. */
@@ -139,9 +139,15 @@ function nativeSessions({env = process.env, auth, access, now = Date.now, transp
       return null;
     }
     const previous = session.accessToken;
-    Object.assign(session, {accessToken: grant.accessToken, accessExpiresAt: grant.expiresAt, accessLifetime: grant.lifetime,
-      refreshToken: grant.refreshToken || session.refreshToken});
-    sessions.write(session);   // durable before the new token is used: Biz rotated the old one
+    const rotated = {accessToken: grant.accessToken, accessExpiresAt: grant.expiresAt, accessLifetime: grant.lifetime,
+      refreshToken: grant.refreshToken || session.refreshToken};
+    try { sessions.write({...session, ...rotated}); } catch (error) {   // durable before the new token is used: Biz rotated the old one
+      // Memory keeps serving the previous tokens, not ones a restart would lose: end the rotated grant instead.
+      auth.revokeProfile?.({clientId: session.clientId, refreshToken: rotated.refreshToken}).catch(() => {});
+      access.invalidate?.(grant.accessToken);
+      throw error;
+    }
+    Object.assign(session, rotated);
     access.invalidate?.(previous);
     return session;
   }
@@ -172,10 +178,19 @@ function nativeSessions({env = process.env, auth, access, now = Date.now, transp
       throw error.message === 'invalid_biz_profile' || error.status === 401 || error.status === 403 ? fail(403, 'access_denied') : fail(502, 'server_error');
     }
     sweep();
-    return issue({user: identity.subject, subject: identity.subject, organization: identity.organization,
+    let issued;
+    try {
+      issued = issue({user: identity.subject, subject: identity.subject, organization: identity.organization,
       ...(identity.name && {name: identity.name}), ...(identity.email && {email: identity.email}),
       clientId: grant.clientId, accessToken: grant.accessToken, refreshToken: grant.refreshToken || '',
       accessExpiresAt: grant.expiresAt, accessLifetime: grant.lifetime});
+    } catch {
+      // Never confirm a sign-in a restart would lose: end the Biz grant, since the helper never receives tokens for it.
+      auth.revokeProfile?.({clientId: grant.clientId, refreshToken: grant.refreshToken}).catch(() => {});
+      access.invalidate?.(grant.accessToken);
+      throw fail(500, 'server_error');
+    }
+    return issued.body;
   }
 
   /** Spend an opaque refresh token: a new pair, the old one gone. The Biz grant must still be alive. */
@@ -192,13 +207,25 @@ function nativeSessions({env = process.env, auth, access, now = Date.now, transp
       try { live = await fresh(cache.get(session.index) ?? session); } catch { throw fail(502, 'server_error'); }
       if (!live || ended.has(live.index)) throw fail(400, 'invalid_grant');
       // The opaque refresh token is single-use: the first spend replaces the session, a replay finds nothing.
+      // Order: the new session durable, then the old one unopenable, and only then the pair is returned. Any failure leaves the old session usable for a retry.
       const {index, accessToken, refreshToken} = live;
-      const {access_token, refresh_token, token_type, expires_in} = issue({user: live.user, subject: live.subject, organization: live.organization,
-        ...(live.name && {name: live.name}), ...(live.email && {email: live.email}), clientId: live.clientId, accessToken, refreshToken,
-        accessExpiresAt: live.accessExpiresAt, accessLifetime: live.accessLifetime});
+      let next;
+      try {
+        next = issue({user: live.user, subject: live.subject, organization: live.organization,
+          ...(live.name && {name: live.name}), ...(live.email && {email: live.email}), clientId: live.clientId, accessToken, refreshToken,
+          accessExpiresAt: live.accessExpiresAt, accessLifetime: live.accessLifetime});
+      } catch { throw fail(500, 'server_error'); }
+      try { sessions.discard(index); } catch {
+        // The old one may still open after a restart: undo the new one (its tokens were never delivered) and keep the old.
+        ended.add(next.session.index);
+        cache.delete(next.session.index);
+        sessions.remove(next.session.index);
+        throw fail(500, 'server_error');
+      }
+      // The Biz access token moved to the new session: it is not invalidated here.
+      ended.add(index);
       cache.delete(index);
-      sessions.remove(index);
-      return {access_token, refresh_token, token_type, expires_in};
+      return next.body;
     } finally { refreshing.delete(digest); }
   }
 
