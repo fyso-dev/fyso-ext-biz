@@ -224,8 +224,8 @@ function nativeSessions({env = process.env, auth, access, now = Date.now, transp
     let grant;
     try { grant = await auth.finishNative({code, verifier, redirectUri}); } catch (error) {
       if (error.message === 'invalid_callback') throw fail(400, 'invalid_request');
-      // The environment's own state could not be read (the OAuth client): retryable, and not a refused code.
-      if (error.message === 'state_unavailable') throw fail(503, 'sign_in_unavailable');
+      // The environment's own state could not be read (the OAuth client), or a registration whose outcome is unknown blocks a new one: retryable, and not a refused code.
+      if (error.message === 'state_unavailable' || error.message === 'registration_pending') throw fail(503, 'sign_in_unavailable');
       throw error.message === 'access_denied' ? fail(400, 'invalid_grant') : fail(502, 'server_error');
     }
     let identity;

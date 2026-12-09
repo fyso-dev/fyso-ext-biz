@@ -195,7 +195,7 @@ test('a folder that cannot be prepared (readdir EIO) fails before Biz is asked f
 for (const failing of ['write', 'rename']) {
   test(`a client that Biz issued but could not be saved (${failing} EIO) is kept: 503, then the retry, even from another instance, saves that same client`, async t => {
     const {native, biz, env} = fixture(t);
-    const name = failing === 'write' ? 'writeFileSync' : 'renameSync', original = fs[name];
+    const name = failing === 'write' ? 'openSync' : 'renameSync', original = fs[name];
     let broken = true;
     t.mock.method(fs, name, function (target, ...rest) {
       const to = name === 'renameSync' ? rest[0] : target;
@@ -221,6 +221,22 @@ for (const failing of ['write', 'rename']) {
     assert.equal(biz.registrations.length, 1);
   });
 }
+
+test('a client registration of unknown outcome (pending file) is a retryable 503 and registers nothing; the code is not spent', async t => {
+  const {native, biz, env} = fixture(t);
+  fs.mkdirSync(bizDir(env), {recursive: true});
+  const pending = path.join(bizDir(env), 'native-client.pending.json');
+  fs.writeFileSync(pending, JSON.stringify({origin: env.FYSO_BIZ_URL, redirectUri: 'http://127.0.0.1/callback', nonce: 'n', startedAt: 'then'}));
+  const failed = await signIn(native);
+  assert.equal(failed.status, 503);
+  assert.deepEqual(failed.body, {error: 'sign_in_unavailable'});
+  assert.equal((await call(native, 'GET', '/native/discovery')).status, 503);
+  assert.equal(biz.registrations.length, 0);
+  assert.equal(biz.codes.has('code-ana'), true, 'the code is not spent');
+  fs.rmSync(pending);   // the person checked Biz and removed it
+  assert.equal((await signIn(native)).status, 200);
+  assert.equal(biz.registrations.length, 1);
+});
 
 test('two instances over the same environment register one client for concurrent first calls', async t => {
   const env = environment(t), biz = fakeBiz();

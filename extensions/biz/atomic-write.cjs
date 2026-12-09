@@ -25,16 +25,38 @@ function preparePrivate(dir) {
   cleanTemporaryFiles(dir);
 }
 
+/** Directory fsync makes the rename itself durable. Some platforms (Windows) cannot open or fsync a directory: best effort. */
+const DIRECTORY_SYNC_UNSUPPORTED = new Set(['EISDIR', 'EPERM', 'EINVAL', 'EBADF', 'ENOTSUP', 'EACCES']);
+function syncDirectory(dir) {
+  let fd;
+  try {
+    fd = fs.openSync(dir, 'r');
+    fs.fsyncSync(fd);
+  } catch (error) {
+    if (!DIRECTORY_SYNC_UNSUPPORTED.has(error.code)) throw error;
+  } finally {
+    if (fd !== undefined) try { fs.closeSync(fd); } catch { /* nothing to flush */ }
+  }
+}
+
+/** Durable: the temporary file is fsynced before the rename and the folder after it, so an acknowledged write survives a crash. */
 function writePrivate(file, value) {
   const dir = path.dirname(file);
   preparePrivate(dir);
   const temporary = `${file}.${process.pid}.${threadId}.${randomUUID()}.tmp`;
   try {
-    fs.writeFileSync(temporary, JSON.stringify(value), {mode: 0o600, flag: 'wx'});
+    const fd = fs.openSync(temporary, 'wx', 0o600);
+    try {
+      fs.writeFileSync(fd, JSON.stringify(value));
+      fs.fsyncSync(fd);
+    } finally {
+      fs.closeSync(fd);
+    }
     fs.renameSync(temporary, file);
   } finally {
     fs.rmSync(temporary, {force: true});
   }
+  syncDirectory(dir);
 }
 
 module.exports = {writePrivate, preparePrivate};

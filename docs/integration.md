@@ -128,6 +128,20 @@ With Biz-managed access (`biz_access_organization`, without `panel_publication`)
 
 **Removal.** `ext:remove` drops the provider fragment and restarts the login; Tinyauth then refuses every session of that provider. The app rules and the stored client stay in the project (inert without the provider).
 
+## OAuth client registration and its pending file
+
+The extension registers one public OAuth client per Biz origin and callback at Biz (`/oauth/register`, RFC 7591) and keeps its id in `.data/ext/biz/`: `client.json` (the agent's connection and the web callback), `profile-client.json` (the panel's sign-in), `profile-loopback-client.json` (the desktop app's loopback) and `native-client.json` (native sign-in). Biz's registration has no idempotency key and no way to look a client up, so a client Biz issued and the extension lost cannot be found again. To never register a second client for the same environment, a registration leaves a durable record before Biz is called: `<name>.pending.json` next to each client file (`client.pending.json`, `profile-client.pending.json`, ...), `{origin, redirectUri, nonce, startedAt}` (0600, fsynced).
+
+- Biz issues a client and saving the client file fails: the pending file gets the `clientId`. The next attempt, even after a restart, saves that same id and removes the pending file. No Biz call.
+- The outcome of the Biz call is unknown (network error, timeout, 5xx, 408, 429, an answer without `client_id`): the pending file stays without a `clientId`, and every later registration for that client fails with `registration_pending` (retryable: panel and native sign-in answer 503, the web login page `registration_pending`) without calling Biz, until it is resolved.
+- Biz refuses the registration (4xx other than 408 and 429): nothing was issued, the pending file is removed and `registration_failed` is returned.
+- The pending file cannot be written: `state_unavailable`, and Biz is not called. A pending file for another origin or callback belongs to another configuration and is replaced.
+- A valid client file always wins over a pending file, which is then removed.
+
+Writes of these files (and every other private file) are durable: the temporary file is fsynced before the rename and the folder after it, where the platform allows it.
+
+**Manual recovery from `registration_pending`.** Check in Biz whether a client was registered for this environment (its name is `Fyso project <project>` or `Fyso sign-in <project>`) and revoke it if so, then delete `.data/ext/biz/<name>.pending.json`. The next sign-in registers a fresh client.
+
 ## Native sign-in for remote environments (D113)
 
 Managed access only, on a framework with access API 3 (`framework/panel/access-api.json`). The Fyso shell reaches a remote environment over SSH and cannot use the browser cookie, so it signs in once and then sends `Authorization: Bearer <opaque>`. Older frameworks never import the two slots below and work as before; the person signs in on the panel.

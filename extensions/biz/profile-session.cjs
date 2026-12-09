@@ -419,8 +419,8 @@ function profileSessions({env = process.env, auth = store({env}), access = proje
     for (const session of sessions.values()) try { live(session); } catch { /* retryable */ }
   }
 
-  /** A failed read of persisted state (`state_unavailable`) is retryable: 503. Anything else unexpected: 502. */
-  const failedStatus = error => error?.message === 'state_unavailable' ? 503 : 502;
+  /** A failed read of persisted state (`state_unavailable`) or a client registration of unknown outcome (`registration_pending`) is retryable: 503. Anything else unexpected: 502. */
+  const failedStatus = error => ['state_unavailable', 'registration_pending'].includes(error?.message) ? 503 : 502;
 
   /**
    * Managed setup (managed-setup.cjs). The person's own session is the credential: connecting keeps

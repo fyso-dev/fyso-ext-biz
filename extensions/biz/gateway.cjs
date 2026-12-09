@@ -39,7 +39,7 @@ function server({env = process.env, auth = store({env}), now = Date.now} = {}) {
       }
       res.writeHead(404).end();
     } catch (error) {
-      const known = ['invalid_origin', 'connection_failed', 'oauth_not_supported', 'registration_failed', 'access_denied', 'remote_unavailable', 'invalid_callback'];
+      const known = ['invalid_origin', 'connection_failed', 'oauth_not_supported', 'registration_failed', 'registration_pending', 'access_denied', 'remote_unavailable', 'invalid_callback'];
       page(res, 502, known.includes(error.message) ? error.message : 'connection_failed');
     }
   });
