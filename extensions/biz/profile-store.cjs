@@ -11,6 +11,7 @@
 // the old session's lifetime ends (its `endsAt`).
 // Without a folder (`dir` null) nothing is written: sessions live in the caller's memory only.
 const fs = require('node:fs'), path = require('node:path'), crypto = require('node:crypto');
+const {readText, listNames} = require('./read-state.cjs');
 
 const VERSION = 1;
 const COOKIE = /^[A-Za-z0-9_-]{43}$/;
@@ -44,20 +45,9 @@ function profileStore({dir, now = Date.now}) {
   let remotes = null; // remote index -> session index, built from the files on first use
 
   /** The text of a file of the store, or null when it is absent (ENOENT). Any other read error throws: a failed read is never an absent file. */
-  function slurp(target) {
-    try { return fs.readFileSync(target, 'utf8'); } catch (error) {
-      if (error.code === 'ENOENT') return null;
-      throw error;
-    }
-  }
+  const slurp = readText;
   /** The names in the folder; empty only when the folder is absent (ENOENT). Any other error throws: a failed listing is not an empty folder. */
-  function names() {
-    if (!dir) return [];
-    try { return fs.readdirSync(dir); } catch (error) {
-      if (error.code === 'ENOENT') return [];
-      throw error;
-    }
-  }
+  const names = () => dir ? listNames(dir) : [];
   /** The record of a session file: null when absent, or malformed (which signs that person out). Throws when the file cannot be read. */
   function read(index) {
     if (!dir) return null;

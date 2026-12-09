@@ -126,6 +126,48 @@ test('registers one public native client, persists it privately and reuses it', 
   assert.equal(racing.biz.registrations.length, 1);
 });
 
+/** Make reads of one file (by name) fail with EIO until `state.heal()`; every other read passes through. */
+function failReading(t, name) {
+  const original = fs.readFileSync, state = {failing: true, hits: 0, heal() { state.failing = false; }};
+  t.mock.method(fs, 'readFileSync', function (target, ...rest) {
+    if (state.failing && typeof target === 'string' && path.basename(target) === name) {
+      state.hits++;
+      throw Object.assign(Error('EIO: i/o error, read'), {code: 'EIO'});
+    }
+    return original.call(this, target, ...rest);
+  });
+  return state;
+}
+
+test('a native client file that cannot be read is retryable: no second client, the code is not spent, and the retry uses the original client', async t => {
+  const {native, biz} = fixture(t);
+  assert.equal((await call(native, 'GET', '/native/discovery')).body.client_id, 'native-client-1');
+  const fault = failReading(t, 'native-client.json');
+  const failed = await signIn(native);
+  assert.equal(failed.status, 503);
+  assert.deepEqual(failed.body, {error: 'sign_in_unavailable'});
+  assert.ok(fault.hits > 0);
+  assert.equal(biz.registrations.length, 1, 'no second client registered');
+  assert.equal(biz.exchanges.length, 0, 'the code was not exchanged with another client');
+  assert.equal(biz.codes.has('code-ana'), true, 'the code is not spent');
+  assert.equal((await call(native, 'GET', '/native/discovery')).status, 503, 'discovery is unavailable too, and registers nothing');
+  assert.equal(biz.registrations.length, 1);
+  fault.heal();
+  const retried = await signIn(native);
+  assert.equal(retried.status, 200);
+  assert.equal(biz.registrations.length, 1);
+  assert.equal(biz.exchanges.length, 1);
+  assert.equal(biz.exchanges[0].client_id, 'native-client-1', 'the same client the code was issued for');
+});
+
+test('an absent native client file (ENOENT) still means "no client yet": the first sign-in registers one and exchanges with it', async t => {
+  const {native, biz} = fixture(t);
+  const signed = await signIn(native);
+  assert.equal(signed.status, 200);
+  assert.equal(biz.registrations.length, 1);
+  assert.equal(biz.exchanges[0].client_id, 'native-client-1');
+});
+
 test('exchanges a code for opaque tokens and stores only hashes and sealed Biz tokens', async t => {
   const {native, biz, env} = fixture(t);
   const result = await signIn(native);

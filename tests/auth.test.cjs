@@ -240,3 +240,107 @@ test('managed panel OAuth requests the environment organization', async (t) => {
   }
   assert.equal(new URL(agent.url).searchParams.has('organization'), false);
 });
+
+/** Make reads of one file (by name) fail with EIO until `state.heal()`; every other read passes through. */
+function failReading(t, name) {
+  const original = fs.readFileSync, state = {failing: true, heal() { state.failing = false; }};
+  t.mock.method(fs, 'readFileSync', function (target, ...rest) {
+    if (state.failing && typeof target === 'string' && path.basename(target) === name) throw Object.assign(Error('EIO: i/o error, read'), {code: 'EIO'});
+    return original.call(this, target, ...rest);
+  });
+  return state;
+}
+const registrations = calls => calls.filter(c => c.url.endsWith('/oauth/register')).length;
+
+test('a client file that cannot be read never registers a second client; an absent one registers the first', async t => {
+  const e = env(), {transport, calls} = server();
+  t.after(() => fs.rmSync(e.FYSO_DATA, {recursive: true, force: true}));
+  const auth = store({env: e, transport, now: () => 1000});
+  const cases = [['client.json', () => auth.begin(addresses(e).callback)],
+    ['profile-client.json', () => auth.beginProfile('https://panel.demo.localhost/extensions/biz/oauth/callback')],
+    ['profile-loopback-client.json', () => auth.beginLoopbackProfile('http://127.0.0.1:53111/callback')],
+    ['native-client.json', () => auth.nativeClientId()]];
+  for (const [name, start] of cases) {
+    const target = path.join(e.FYSO_DATA, 'ext', 'biz', name);
+    assert.equal(fs.existsSync(target), false, `${name} absent: ENOENT`);
+    await start();
+    const before = registrations(calls);
+    assert.ok(fs.existsSync(target), `${name} registered once`);
+    const fault = failReading(t, name);
+    await assert.rejects(start(), error => error.message === 'state_unavailable' && error.cause.code === 'EIO', name);
+    assert.equal(registrations(calls), before, `${name}: nothing registered on a failed read`);
+    fault.heal();
+    await start();
+    assert.equal(registrations(calls), before, `${name}: the saved client is reused once readable`);
+    t.mock.restoreAll();
+  }
+  assert.equal(registrations(calls), 4);
+});
+
+test('a panel grant the app left that cannot be read is an error and the file stays', async t => {
+  const e = env(), {transport} = server();
+  t.after(() => fs.rmSync(e.FYSO_DATA, {recursive: true, force: true}));
+  const now = Date.parse('2026-12-01T12:00:00Z');
+  const auth = store({env: e, transport, now: () => now});
+  const dir = path.join(e.FYSO_DATA, 'ext', 'biz'), file = path.join(dir, 'panel-grant.json');
+  fs.mkdirSync(dir, {recursive: true});
+  fs.writeFileSync(file, JSON.stringify({origin: BIZ, clientId: 'app-client', accessToken: 'panel-access', refreshToken: 'panel-refresh',
+    expiresAt: now + 3600000, connectedAt: new Date(now).toISOString()}));
+  const fault = failReading(t, 'panel-grant.json');
+  await assert.rejects(auth.claimPanelGrant(), {message: 'state_unavailable'});
+  assert.equal(fs.existsSync(file), true);
+  fault.heal();
+  assert.equal((await auth.claimPanelGrant()).accessToken, 'panel-access');
+  assert.equal(fs.existsSync(file), false);
+});
+
+test('saved grants that cannot be read are errors, not "not connected": status, renewal, profile status, ref and shared grant', async t => {
+  const e = env(), {transport} = server();
+  t.after(() => fs.rmSync(e.FYSO_DATA, {recursive: true, force: true}));
+  const now = 1_000_000;
+  const auth = store({env: e, transport, now: () => now});
+  const dir = path.join(e.FYSO_DATA, 'ext', 'biz');
+  fs.mkdirSync(dir, {recursive: true});
+  const grant = {origin: BIZ, clientId: 'c', accessToken: 'at', refreshToken: 'rt', expiresAt: now + 3600000, connectedAt: 'then'};
+  // Absent (ENOENT): disconnected, no error.
+  assert.deepEqual(auth.status(), {connected: false});
+  assert.deepEqual(auth.profileStatus(), {connected: false});
+  assert.equal(auth.profileRef(), null);
+  await assert.rejects(auth.accessToken(), {message: 'not_connected'});
+  // Malformed content that was read is still "not connected".
+  fs.writeFileSync(path.join(dir, 'oauth.json'), '{');
+  assert.deepEqual(auth.status(), {connected: false});
+  fs.writeFileSync(path.join(dir, 'oauth.json'), JSON.stringify(grant));
+  fs.writeFileSync(path.join(dir, 'profile-oauth.json'), JSON.stringify({...grant, ref: 'session-1'}));
+  assert.deepEqual(auth.status(), {connected: true, connectedAt: 'then', renewable: true});
+  assert.deepEqual(auth.profileStatus(), {connected: true});
+  assert.equal(auth.profileRef(), 'session-1');
+  for (const [name, reads] of [['oauth.json', [() => auth.status(), () => auth.accessToken()]],
+    ['profile-oauth.json', [() => auth.profileStatus(), () => auth.profileRef(), () => auth.profileAccessToken(), () => auth.sharedProfile('session-1')]]]) {
+    const fault = failReading(t, name);
+    for (const read of reads) {
+      await assert.rejects(async () => read(), error => error.message === 'state_unavailable' && error.cause.code === 'EIO', `${name} ${read}`);
+    }
+    fault.heal();
+    t.mock.restoreAll();
+  }
+  assert.equal(await auth.accessToken(), 'at');
+  assert.deepEqual(await auth.sharedProfile('session-1'), {accessToken: 'at', expiresAt: now + 3600000});
+});
+
+test('a grant that cannot be read while it needs renewing is not spent: the refresh token is untouched', async t => {
+  const e = env(), {transport, calls} = server();
+  t.after(() => fs.rmSync(e.FYSO_DATA, {recursive: true, force: true}));
+  const now = 1_000_000;
+  const auth = store({env: e, transport, now: () => now});
+  const dir = path.join(e.FYSO_DATA, 'ext', 'biz');
+  fs.mkdirSync(dir, {recursive: true});
+  const file = path.join(dir, 'oauth.json');
+  fs.writeFileSync(file, JSON.stringify({origin: BIZ, clientId: 'c', accessToken: 'old', refreshToken: 'rt', expiresAt: now + 1000, connectedAt: 'then'}));
+  const fault = failReading(t, 'oauth.json');
+  await assert.rejects(auth.accessToken(), {message: 'state_unavailable'});
+  assert.equal(calls.length, 0, 'nothing sent to Biz');
+  fault.heal();
+  assert.equal(await auth.accessToken(), 'access-1');
+  assert.equal(JSON.parse(fs.readFileSync(file, 'utf8')).refreshToken, 'refresh-1');
+});

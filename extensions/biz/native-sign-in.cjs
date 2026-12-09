@@ -16,10 +16,10 @@
 //   POST /native/logout      Authorization: Bearer <opaque>; revokes it
 //   GET  /native/check       forward_auth for bearer requests: identity headers or 401
 const path = require('node:path');
-const fs = require('node:fs');
 const {createHash, randomBytes} = require('node:crypto');
 const {dataDir, origin, loopbackRedirect, store: authStore} = require('./auth.cjs');
 const {profileStore} = require('./profile-store.cjs');
+const {readText, listNames} = require('./read-state.cjs');
 const {projectAccess} = require('./project-access.cjs');
 
 const ACCESS_TTL = 60 * 60 * 1000;                 // opaque access token
@@ -115,12 +115,13 @@ function nativeSessions({env = process.env, auth, access, now = Date.now, transp
   function sweep() {
     // Best effort, but a failed read is not an expired or malformed session: only content that was read can end one. Anything else is skipped until the next sweep.
     let names = [];
-    try { names = dir ? fs.readdirSync(dir) : []; } catch { return; }
+    try { names = dir ? listNames(dir) : []; } catch { return; }
     for (const name of names) {
       const match = /^([0-9a-f]{64})\.json$/.exec(name);
       if (!match) continue;
       let text;
-      try { text = fs.readFileSync(path.join(dir, name), 'utf8'); } catch { continue; }
+      try { text = readText(path.join(dir, name)); } catch { continue; }
+      if (text === null) continue;   // gone meanwhile
       try {
         if (JSON.parse(text).endsAt > now()) continue;
       } catch { /* malformed: nobody can open it */ }
@@ -223,6 +224,8 @@ function nativeSessions({env = process.env, auth, access, now = Date.now, transp
     let grant;
     try { grant = await auth.finishNative({code, verifier, redirectUri}); } catch (error) {
       if (error.message === 'invalid_callback') throw fail(400, 'invalid_request');
+      // The environment's own state could not be read (the OAuth client): retryable, and not a refused code.
+      if (error.message === 'state_unavailable') throw fail(503, 'sign_in_unavailable');
       throw error.message === 'access_denied' ? fail(400, 'invalid_grant') : fail(502, 'server_error');
     }
     let identity;

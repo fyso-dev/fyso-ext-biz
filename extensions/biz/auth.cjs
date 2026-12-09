@@ -3,6 +3,7 @@
 // browser storage, URLs or workflow parameters.
 const fs = require('node:fs'), path = require('node:path'), crypto = require('node:crypto');
 const {writePrivate} = require('./atomic-write.cjs');
+const {readText} = require('./read-state.cjs');
 
 const AGENT_SCOPE = 'mcp';
 const PROFILE_SCOPE = 'framework_access';
@@ -43,8 +44,16 @@ function addresses(env = process.env) {
   return {callback: `${host('biz')}/callback`, login: `${host('biz')}/login`, page: `${host('panel')}/#/extensions/biz/overview`};
 }
 
+/**
+ * The JSON in a state file. Null when the file is absent (ENOENT) or what was read is not JSON. Any other
+ * read error (EIO, EACCES, ...) throws `state_unavailable` with the original as `cause`: a failed read is
+ * retryable, never "not connected" nor a reason to register or write again.
+ */
 function readJson(file) {
-  try { return JSON.parse(fs.readFileSync(file, 'utf8')); } catch { return null; }
+  let text;
+  try { text = readText(file); } catch (cause) { throw Object.assign(Error('state_unavailable'), {cause}); }
+  if (text === null) return null;
+  try { return JSON.parse(text); } catch { return null; }
 }
 async function json(response) {
   let body = null;
@@ -153,7 +162,8 @@ function store({env = process.env, transport = fetch, now = Date.now} = {}) {
    */
   let registering = null;
   function nativeClientId() {
-    const saved = readJson(path.join(dir, 'native-client.json'));
+    let saved;
+    try { saved = readJson(path.join(dir, 'native-client.json')); } catch (error) { return Promise.reject(error); }   // never register on a failed read
     if (saved?.origin === bizOrigin() && saved.redirectUri === LOOPBACK_CALLBACK && saved.clientId) return Promise.resolve(saved.clientId);
     registering ||= metadata().then(meta => client(meta, LOOPBACK_CALLBACK, PROFILE_SCOPE, 'native-client.json')).finally(() => { registering = null; });
     return registering;

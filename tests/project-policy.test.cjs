@@ -46,6 +46,12 @@ test('a panel session that cannot be read is a retryable 503: not a sign-in redi
   assert.equal(await check(handler, '/api/session/logout', {method: 'POST'}), 503);
 });
 
+test('an app host whose kept grant cannot be read is a retryable 503, not a sign-in redirect nor a 403', async () => {
+  const unreadable = () => { throw Object.assign(Error('state_unavailable'), {cause: Object.assign(Error('EIO'), {code: 'EIO'})}); };
+  const handler = projectPolicy({env, profiles: {current: () => null, forUser: unreadable}});
+  assert.equal(await check(handler, '/login', {host: 'biz.project.test'}), 503);
+});
+
 test('keeps sign-in routes reachable and denies native hosts and unmapped operations', async () => {
   const handler = projectPolicy({env, profiles: {current: () => null}});
   assert.equal(await check(handler, '/'), 303);

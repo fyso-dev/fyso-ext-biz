@@ -179,6 +179,36 @@ test('the panel grant the desktop app left opens its window\'s session once, wit
   assert.equal((await invoke(profiles, request('/profile/handoff/claim', 'admin'))).status, 405);
 });
 
+test('a panel grant file that cannot be read is a retryable 503, not "no grant", and stays for the retry', async t => {
+  const fs = require('node:fs'), os = require('node:os'), path = require('node:path');
+  const {store} = require('../extensions/biz/auth.cjs');
+  const data = fs.mkdtempSync(path.join(os.tmpdir(), 'claim-'));
+  t.after(() => fs.rmSync(data, {recursive: true, force: true}));
+  const dir = path.join(data, 'ext', 'biz'), file = path.join(dir, 'panel-grant.json');
+  fs.mkdirSync(dir, {recursive: true});
+  const now = Date.parse('2026-12-01T12:00:00Z');
+  fs.writeFileSync(file, JSON.stringify({origin: 'https://biz.test', clientId: 'app-client', accessToken: 'token-person-1', refreshToken: 'refresh',
+    expiresAt: now + 3600000, connectedAt: new Date(now).toISOString()}));
+  const scoped = {...env, FYSO_DATA: data};
+  const profiles = profileSessions({
+    env: scoped, now: () => now, auth: store({env: scoped, now: () => now}), managedSetup: {reauthorized: () => false},
+    access: {invalidate() {}, async identity(token) { return {subject: token.slice('token-'.length)}; }},
+    sessionStore: {create: (secret, fields) => ({index: secret.slice(0, 8), ...fields}), write() {}, remove() {}, cookieIndex: () => null},
+  });
+  const original = fs.readFileSync;
+  let failing = true;
+  t.mock.method(fs, 'readFileSync', function (target, ...rest) {
+    if (failing && path.basename(String(target)) === 'panel-grant.json') throw Object.assign(Error('EIO: i/o error'), {code: 'EIO'});
+    return original.call(this, target, ...rest);
+  });
+  const claim = () => invoke(profiles, {url: '/profile/handoff/claim', method: 'POST', headers: {'remote-user': 'admin'}});
+  assert.equal((await claim()).status, 503);
+  assert.equal(fs.existsSync(file), true, 'the grant is kept');
+  failing = false;
+  assert.equal((await claim()).status, 204);
+  assert.equal(fs.existsSync(file), false, 'one use');
+});
+
 test('requires a gateway identity on profile routes', async () => {
   const profiles = profileSessions({env, auth: {}, access: {}});
   const result = await invoke(profiles, request('/profile/login', undefined, {method: 'POST'}));

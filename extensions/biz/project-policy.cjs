@@ -221,7 +221,9 @@ function projectPolicy({env = process.env, profiles, native, access = projectAcc
     // The agent's connection is the project's single grant (bots, Biz page reads): only a Biz administrator sets it.
     const permission = login ? 'action:biz:connect-agent' : hostCapability(sub);
     if (!permission) return reply(403);
-    const session = bearer ?? await profiles.forUser?.(req.headers['remote-user']) ?? null;
+    // A kept grant that cannot be read is not "signed out": retryable, never a sign-in redirect nor a 403.
+    let session;
+    try { session = bearer ?? await profiles.forUser?.(req.headers['remote-user']) ?? null; } catch { return reply(503); }
     if (!session) {
       if (method === 'GET' && path === '/') {
         // The person comes back to this host once signed in.
