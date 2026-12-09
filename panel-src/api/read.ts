@@ -4,10 +4,13 @@
 
 let direct: boolean | undefined;
 
-async function viaGateway<T>(path:string, init?:RequestInit):Promise<T|undefined> {
+// `null`: the route answered with a refusal or an error, so the workflow (which runs unscoped) must not stand in for it.
+async function viaGateway<T>(path:string, init?:RequestInit):Promise<T|undefined|null> {
   if (direct === false) return undefined;
   try {
     const response = await fetch(`/api/ext/biz/${path}`, {credentials:"same-origin", cache:"no-store", ...init, headers:{Accept:"application/json", ...init?.headers}});
+    // Not served: absent (404) or the process is down (502-504).
+    if (!response.ok && ![404, 502, 503, 504].includes(response.status)) return null;
     // An older gateway answers this path with the panel's own page, not JSON.
     if (!response.ok || !(response.headers.get("content-type") ?? "").includes("application/json")) {
       direct = false;
@@ -22,7 +25,8 @@ async function viaGateway<T>(path:string, init?:RequestInit):Promise<T|undefined
 
 /** Read from the extension, or from its Dagu workflow when the route is unavailable. */
 export async function read<T>(path:string, fallback:()=>Promise<T|undefined>, init?:RequestInit):Promise<T|undefined> {
-  return (await viaGateway<T>(path, init)) ?? fallback();
+  const result = await viaGateway<T>(path, init);
+  return result === null ? undefined : result ?? fallback();
 }
 
 // The last good answer per read, for this tab only, so a screen shows it at once and

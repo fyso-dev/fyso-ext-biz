@@ -450,3 +450,48 @@ test('the dispatch routing is saved through the Biz API, and a person limited to
     assert.equal(await check_(report(), workflow.replace('ext-biz-dispatch-config', 'invoice')), 204, 'other workflows are unchanged');
   }
 });
+
+test('a person limited to some departments cannot start, answer or read the project-wide workflows, and an unscoped one still can', async () => {
+  const member = {id: 'd1', name: 'Ventas', role: {id: 'miembro', levels: {objetivos: 2, agentes: 2}}, teams: []};
+  const capabilities = ['app:panel', 'workflow:*:run', 'workflow:*:read', 'workflow:*:read-outputs'];
+  const report = overrides => ({capabilities, admin: false, departments: [member], policy: null, reauthorizeRequired: false, ...overrides});
+  const check_ = async (reportOf, route, method, environment = {...env, FYSO_BIZ_ACCESS_PROJECT: undefined}) => {
+    const handler = projectPolicy({env: environment, profiles: {current: () => ({accessToken: 'person'})}, access: {report: async () => reportOf}});
+    return check(handler, route, {method});
+  };
+  for (const name of ['ext-biz-dispatch-config', 'ext-biz-context', 'ext-biz-objective', 'ext-biz-checkin']) {
+    const routes = [
+      ['POST', `/api/dagu/dags/${name}/start`], ['POST', `/api/dagu/dags/${name}/enqueue`],
+      ['POST', `/api/dagu/dag-runs/${name}/run_1/human-tasks/resume`], ['POST', `/api/dagu/dag-runs/${name}/run_1/human-tasks/ask/complete`],
+      ['GET', `/api/dagu/dags/${name}/dag-runs`], ['GET', `/api/dagu/dag-runs/${name}/run_1`], ['GET', `/api/dagu/dag-runs/${name}/run_1/outputs`],
+    ];
+    for (const [method, route] of routes) {
+      assert.equal(await check_(report(), route, method), 403, `limited: ${method} ${route}`);
+      assert.equal(await check_(report({departments: []}), route, method), 403, `no department: ${method} ${route}`);
+      assert.equal(await check_(report({admin: true}), route, method), 204, `admin: ${method} ${route}`);
+      assert.equal(await check_(report({departments: undefined}), route, method), 204, `unscoped Biz: ${method} ${route}`);
+      assert.equal(await check_(report(), route, method, env), 204, `project mode: ${method} ${route}`);
+    }
+  }
+  // Unrelated workflows stay as they were for a limited person.
+  assert.equal(await check_(report(), '/api/dagu/dags/invoice/start', 'POST'), 204);
+  assert.equal(await check_(report(), '/api/dagu/dag-runs/invoice/run_1/outputs', 'GET'), 204);
+});
+
+test('the Dagu host is closed to a person limited to some departments, whatever they hold', async t => {
+  const {handler, biz, env} = policyHarness(t);
+  biz.person('limited', {capabilities: ['app:panel', 'app:dagu'], departments: []});
+  biz.person('admin', {scenario: 'admin'});
+  const request = {host: `dagu.${env.FYSO_WEB_DOMAIN}`};
+  for (const method of ['GET', 'POST', 'PATCH', 'DELETE']) {
+    for (const route of ['/', '/api/v2/dags/ext-biz-dispatch-config/start', '/api/v2/dag-runs']) {
+      assert.equal(await check(handler, route, {...request, method, user: 'limited'}), 403, `${method} ${route}`);
+    }
+  }
+  assert.equal(await check(handler, '/', {...request, user: 'admin'}), 204, 'an administrator is unchanged');
+  assert.equal(await check(handler, '/api/v2/dags/x/start', {...request, method: 'POST', user: 'admin'}), 204);
+  // Project mode does not scope.
+  const project = projectPolicy({env: {...env, FYSO_BIZ_ACCESS_PROJECT: 'project-id'}, access: {report: async () => ({capabilities: ['app:panel', 'app:dagu'], admin: false, departments: [], policy: null, reauthorizeRequired: false})},
+    root: process.cwd(), profiles: {current: () => null, forUser: () => ({accessToken: 'p'})}});
+  assert.equal(await check(project, '/', {...request, user: 'limited'}), 204, 'project mode does not scope');
+});

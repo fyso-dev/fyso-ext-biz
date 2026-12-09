@@ -13,8 +13,11 @@ function departmentsOf(raw) {
   for (const pair of pairs) if (pair.length !== 2 || !ID.test(pair[0]) || (pair[1] !== '' && !ID.test(pair[1]))) throw Error('invalid_input');
   return Object.fromEntries(entries);
 }
-function existing(absolute) {
-  try { return JSON.parse(fs.readFileSync(absolute, 'utf8')); } catch { return null; }
+function textOf(absolute) {
+  try { return fs.readFileSync(absolute, 'utf8'); } catch { return null; }
+}
+function existing(text) {
+  try { return JSON.parse(text); } catch { return null; }
 }
 const refuse = () => Error('department_not_allowed');
 const targetOf = value => typeof value === 'string' ? value : typeof value?.target === 'string' ? value.target : '';
@@ -48,10 +51,12 @@ async function configure(env = process.env, {scope = null, request} = {}) {
       !asked.departments || Object.entries(asked.departments).some(([id, bot]) => !ID.test(id) || typeof bot !== 'string' || !ID.test(bot))) throw Error('invalid_input');
   const file = 'project/biz-dispatch.json', absolute = path.join(root, file);
   // A room set before the panel offered bots only stays as it is while the person leaves it selected.
-  const previous = existing(absolute);
+  const before = textOf(absolute), previous = existing(before);
   const limited = limit({target, departments:asked.departments}, previous, scope);
   const departments = {...limited.departments}, kept = limited.kept ?? {};
-  const keepRoom = previous?.enabled === true && previous.kind === 'room' && previous.target === target;
+  // The file is `{enabled, default: {kind, target}, departments}`, or the older `{enabled, kind, target}` (or a bot as a string).
+  const was = previous?.default !== undefined ? previous.default : {kind:previous?.kind, target:previous?.target};
+  const keepRoom = previous?.enabled === true && was?.kind === 'room' && was.target === target;
   // Only what this request sets is checked; a rule kept from the previous file, and the default a viewer cannot change, are not.
   const bots = [...new Set([...(target && !keepRoom && !scope ? [target] : []), ...Object.values(departments)])];
   if (bots.length) {
@@ -59,6 +64,8 @@ async function configure(env = process.env, {scope = null, request} = {}) {
     const known = response.ok ? (await response.json()).bots : [];
     if (!response.ok || bots.some(bot => !known.some(item => item.id === bot))) throw Error('invalid_bot');
   }
+  // Another writer (the workflow runs in its own process) may have committed while the bots were checked: do not overwrite it.
+  if (textOf(absolute) !== before) throw Error('config_changed');
   const git = args => execFileSync('git', args, {cwd:root, encoding:'utf8', stdio:['ignore','pipe','pipe']});
   if (git(['status','--porcelain','--',file]).trim()) throw Error('uncommitted_changes');
   if (fs.existsSync(absolute) && !fs.lstatSync(absolute).isFile()) throw Error('invalid_config_file');

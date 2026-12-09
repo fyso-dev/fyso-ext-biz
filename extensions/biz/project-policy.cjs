@@ -91,9 +91,11 @@ const run = new RegExp(`^/api/dagu/dag-runs/${dagName}/[a-zA-Z0-9_-]{1,128}(?:/(
 const catalogStart = '/api/dagu/dags/fyso-ext-catalog/start';
 const catalogRuns = '/api/dagu/dags/fyso-ext-catalog/dag-runs';
 const catalogRun = /^\/api\/dagu\/dag-runs\/fyso-ext-catalog\/[a-zA-Z0-9_-]{1,128}(?:\/outputs)?$/;
-// The dispatch workflow takes the whole department map as parameters the policy cannot read, so it cannot tell which
-// departments a person may change. A person limited to some departments saves through the Biz API instead (api.cjs).
-const dispatchConfigRun = new RegExp('^/api/dagu/dags/ext-biz-dispatch-config/(?:start|enqueue)$');
+// These workflows run with the project's credential and take a department as a parameter the policy cannot read: the
+// dispatch one rewrites the whole map, the others read or run every department's data unscoped. A person limited to some
+// departments uses the Biz API instead (api.cjs): the policy refuses starting them, answering their tasks and reading their runs.
+const projectWide = ['ext-biz-dispatch-config', 'ext-biz-context', 'ext-biz-objective', 'ext-biz-checkin'];
+const projectWideDag = new RegExp(`^/api/dagu/(?:dags|dag-runs)/(?:${projectWide.join('|')})(?:/|$)`);
 // Answering a waiting human task (human-requests' Pending page) acts on the run,
 // so it needs the same permission as starting the workflow.
 const humanTask = new RegExp(`^/api/dagu/dag-runs/${dagName}/[a-zA-Z0-9_-]{1,128}/human-tasks/(?:resume|[a-zA-Z0-9_.-]{1,128}/(?:complete|push-back))$`);
@@ -250,6 +252,8 @@ function projectPolicy({env = process.env, profiles, access = projectAccess({env
     try {
       const report = await reportOf(access, session.accessToken);
       if (report.frozen === true || isFrozen(env)) return reply(!login && read.has(method) ? 204 : 403);
+      // The Dagu UI's own API is not modeled here: a viewer limited to some departments could start any workflow through it.
+      if (sub === 'dagu' && !env.FYSO_BIZ_ACCESS_PROJECT && scopeOf(report)) return reply(403);
       const granted = new Set(report.capabilities);
       return reply(granted.has('app:panel') && allows(granted, permission) ? 204 : 403);
     } catch {
@@ -296,8 +300,8 @@ function projectPolicy({env = process.env, profiles, access = projectAccess({env
       // Biz sends `capabilities: []` when frozen, so reads are allowed here without them.
       if (report.frozen === true || isFrozen(env)) return reply(read.has(method) ? 204 : 403);
       const granted = new Set(report.capabilities);
-      // The viewer is limited to some departments (viewer.cjs: never in project mode): the workflow would write what it is sent.
-      if (method === 'POST' && dispatchConfigRun.test(path) && !env.FYSO_BIZ_ACCESS_PROJECT && scopeOf(report)) return reply(403);
+      // The viewer is limited to some departments (viewer.cjs: never in project mode): those workflows are unscoped.
+      if (projectWideDag.test(path) && !env.FYSO_BIZ_ACCESS_PROJECT && scopeOf(report)) return reply(403);
       const required = report.policy && !entryOnly ? frameworkRequirement(method, path) : null;
       return reply(granted.has('app:panel') && (entryOnly || allows(granted, permission)) && (!required || allows(granted, required)) ? 204 : 403);
     } catch {

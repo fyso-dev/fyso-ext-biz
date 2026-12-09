@@ -214,6 +214,15 @@ test('Business loads a KPI and shows an error when the gateway and workflow fail
   alert(t('biz.teamErrors.workflow_not_started'));
 });
 
+test.each([403, 500])('Business never starts the unscoped workflow when the route answered %s', async status => {
+  const { Business } = await import('../screens/Business');
+  route('GET', contextUrl, undefined, status);
+  render(<Business onContext={vi.fn()} />);
+  await flush();
+  expect(fakeFetch.mock.calls.map(([url, init]) => `${init?.method ?? 'GET'} ${url}`)).toEqual([`GET ${contextUrl}`]);
+  expect(screen.getByRole('alert')).toBeTruthy();
+});
+
 test('Departments loads sync results and reports a failed workflow', async () => {
   const { Departments } = await import('../screens/Departments');
   const props = { version: 0, onPull: quiet, onPublished: async () => {}, onRestoreName: quiet };

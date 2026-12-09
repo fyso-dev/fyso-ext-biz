@@ -204,7 +204,7 @@ function api({env = process.env, transport = fetch, now = Date.now, viewer = asy
       configuring = run.catch(() => {});
       send(200, await run);
     } catch (error) {
-      send(200, {error:['invalid_input', 'invalid_bot', 'uncommitted_changes', 'invalid_config_file', 'department_not_allowed'].includes(error.message) ? error.message : 'operation_failed'});
+      send(200, {error:['invalid_input', 'invalid_bot', 'uncommitted_changes', 'invalid_config_file', 'department_not_allowed', 'config_changed'].includes(error.message) ? error.message : 'operation_failed'});
     }
   };
   return async (req, res) => {

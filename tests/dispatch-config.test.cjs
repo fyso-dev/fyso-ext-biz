@@ -165,3 +165,45 @@ test('routing: a viewer saves only the departments they write in, keeps the rest
   assert.deepEqual(await saveRouting(api({env:environment, viewer:scoped({admin:true, departments:[]})}), {target:'bot-1', departments:{d3:'bot-3'}}), {ok:true});
   assert.deepEqual(file(), {enabled:true, default:'bot-1', departments:{d3:'bot-3'}});
 });
+
+test('a second save keeps the room as the default, whichever shape the previous file has', async t => {
+  const {project, git, env} = fixture(t);
+  t.mock.method(globalThis, 'fetch', async () => Response.json({bots: [{id: 'b'}, {id: 'c'}]}));
+  const scope = {departments: new Map([['d1', {write: true}]])};
+  const room = {kind: 'room', target: 'room-1'};
+  project.writeFile(config, JSON.stringify({enabled: true, kind: 'room', target: 'room-1'}));
+  git('add', config);
+  git('commit', '-qm', 'legacy');
+  // First save (legacy file, unrestricted): the file takes the new shape.
+  await configure({...env, FYSO_BIZ_TARGET: 'room-1', FYSO_BIZ_DEPARTMENTS: 'd1:b'});
+  assert.deepEqual(JSON.parse(project.readFile(config)), {enabled: true, default: room, departments: {d1: 'b'}});
+  // Second save, a member of d1 who sends the room's target back: it is still a room.
+  await configure(env, {scope, request: {target: 'room-1', departments: {d1: 'c'}}});
+  assert.deepEqual(JSON.parse(project.readFile(config)), {enabled: true, default: room, departments: {d1: 'c'}});
+  // And an unrestricted one.
+  await configure({...env, FYSO_BIZ_TARGET: 'room-1', FYSO_BIZ_DEPARTMENTS: 'd1:b'});
+  assert.deepEqual(JSON.parse(project.readFile(config)).default, room);
+  // Another target is a bot.
+  await configure({...env, FYSO_BIZ_TARGET: 'b', FYSO_BIZ_DEPARTMENTS: 'd1:b'});
+  assert.equal(JSON.parse(project.readFile(config)).default, 'b');
+});
+
+test('a save is rejected when the file changed while the bots were being checked', async t => {
+  const {project, git, env} = fixture(t);
+  project.writeFile(config, JSON.stringify({enabled: true, default: 'bot-1'}, null, 2) + '\n');
+  git('add', config);
+  git('commit', '-qm', 'before');
+  const other = JSON.stringify({enabled: true, default: 'bot-1', departments: {d1: 'bot-2'}}, null, 2) + '\n';
+  let head;
+  t.mock.method(globalThis, 'fetch', async () => {
+    // The Dagu workflow commits its own change meanwhile.
+    project.writeFile(config, other);
+    git('add', config);
+    git('commit', '-qm', 'workflow');
+    head = git('rev-parse', 'HEAD');
+    return Response.json({bots: [{id: 'bot-1'}, {id: 'bot-2'}, {id: 'bot-3'}]});
+  });
+  await assert.rejects(configure(env, {scope: {departments: new Map([['d2', {write: true}]])}, request: {target: 'bot-1', departments: {d2: 'bot-3'}}}), {message: 'config_changed'});
+  assert.equal(project.readFile(config), other);
+  assert.equal(git('rev-parse', 'HEAD'), head);
+});
