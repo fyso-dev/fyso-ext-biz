@@ -69,11 +69,14 @@ function nativeSessions({env = process.env, auth, access, now = Date.now, transp
 
   const pending = new Map();    // new session index -> remote index of the rotation record that holds its pair, until the helper is known to have it
 
-  /** The helper has the pair once it uses it (the new access token opens, or the new refresh token is spent): the record can go. Best effort; the next use or the expiry sweep retries. */
+  /** The helper has the pair once it uses it (the new access token opens, or the new refresh token is spent): the record can go.
+   *  Not best effort: while the record is on disk the old refresh token still recovers the pair (`complete`, also after a restart), so
+   *  the first use is confirmed only once its removal is durable. A failure is a retryable 500 and `pending` stays: the next use retries. */
   function settle(index) {
     const remote = pending.get(index);
     if (remote === undefined) return;
-    try { sessions.removeRotation(remote); pending.delete(index); } catch { /* the record stays: the next use or the sweep retries */ }
+    try { sessions.removeRotation(remote); } catch { throw fail(500, 'server_error'); }
+    pending.delete(index);
   }
   function unpend(remote) {
     for (const [index, owner] of pending) if (owner === remote) pending.delete(index);
@@ -115,7 +118,7 @@ function nativeSessions({env = process.env, auth, access, now = Date.now, transp
     for (const rotation of sessions.rotations()) if (rotation.endsAt <= now()) try { sessions.removeRotation(rotation.remote); unpend(rotation.remote); } catch { /* the next sweep retries */ }
   }
 
-  /** The session of an opaque access token, or null: unknown, ended or past its access lifetime. */
+  /** The session of an opaque access token, or null: unknown, ended or past its access lifetime. Throws a retryable 500 when the first use of a new pair cannot be made durable (`settle`). */
   function lookup(token) {
     if (!enabled || typeof token !== 'string' || !OPAQUE.test(token)) return null;
     const index = sessions.cookieIndex(token);
@@ -124,8 +127,8 @@ function nativeSessions({env = process.env, auth, access, now = Date.now, transp
     if (!session) return null;
     if (session.endsAt <= now()) { drop(session); return null; }
     if (!(session.bearerExpiresAt > now())) return null;
+    settle(index);   // the helper holds the new pair: its rotation record is no longer needed, and must be gone before this use is confirmed
     cache.set(index, session);
-    settle(index);   // the helper holds the new pair: its rotation record is no longer needed
     return session;
   }
 
@@ -185,7 +188,7 @@ function nativeSessions({env = process.env, auth, access, now = Date.now, transp
     return session;
   }
 
-  /** The live session a request's bearer opens, with a usable Biz token, or null. May throw when Biz cannot be reached. */
+  /** The live session a request's bearer opens, with a usable Biz token, or null. May throw when Biz cannot be reached, or when the first use of a new pair cannot be made durable (a retryable error: callers answer 5xx). */
   async function current(req) {
     const token = bearerOf(req);
     const session = token && lookup(token);
@@ -257,7 +260,7 @@ function nativeSessions({env = process.env, auth, access, now = Date.now, transp
       if (rotation && rotation.endsAt > now()) return complete(digest, rotation);
       const session = enabled ? sessions.fromRemote(digest) : null;
       if (!session || ended.has(session.index) || session.endsAt <= now()) { if (session) drop(session); throw fail(400, 'invalid_grant'); }
-      settle(session.index);   // spending the new refresh token shows the helper holds that pair: its rotation record can go
+      settle(session.index);   // spending the new refresh token shows the helper holds that pair: its rotation record must go first (a failure is a 500 before anything is spent)
       let live;
       try { live = await fresh(cache.get(session.index) ?? session); } catch { throw fail(502, 'server_error'); }
       if (!live || ended.has(live.index)) throw fail(400, 'invalid_grant');
@@ -296,7 +299,12 @@ function nativeSessions({env = process.env, auth, access, now = Date.now, transp
     if (!session) throw fail(401, 'invalid_token');
     const renewal = renewing.get(session.index);
     // Never confirm a sign-out a restart could undo: if the file survives, answer 500 and leave the Biz grant for the retry.
-    try { drop(session, true); } catch { undone.set(session.index, session); throw fail(500, 'server_error'); }
+    try { drop(session, true); } catch {
+      undone.set(session.index, session);
+      // A retry after a restart finds the session only through its file: if that is gone (deleted, but neither the folder fsync nor a tombstone made it durable) it finds nothing, so the Biz grant ends now.
+      if (!sessions.exists(session.index) && session.refreshToken) auth.revokeProfile?.({clientId: session.clientId, refreshToken: session.refreshToken}).catch(() => {});
+      throw fail(500, 'server_error');
+    }
     undone.delete(session.index);
     // Best effort: the person's Biz grant ends with the sign-in it served. A renewal in flight rotates that grant: let it settle
     // so the live one is revoked (renew revokes what it obtained once it sees the session ended; a failed renewal left ours).

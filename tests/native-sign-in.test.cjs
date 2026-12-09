@@ -527,9 +527,9 @@ test('refresh whose old file was deleted but the folder fsync (and the tombstone
   assert.equal(retry.status, 200);
   assert.deepEqual(retry.body, pair);
   assert.deepEqual(fs.readdirSync(storeDir(env)).sort(), [fileOf(pair.access_token), rotationFileOf(first.refresh_token)].sort());   // the exchange does not remove the record
-  // Using the new access token removes it; a failure there is swallowed and the next use retries.
+  // Using the new access token removes it; a failure there is a retryable 500 (the old refresh token could still recover the pair), not a confirmed use.
   const heal = breakFile(t, env, '.rotation.json');
-  assert.equal((await check(restarted, retry.body.access_token)).status, 204);
+  assert.equal((await check(restarted, retry.body.access_token)).status, 500);
   heal();
   assert.equal(fs.readdirSync(storeDir(env)).some(name => name.endsWith('.rotation.json')), true);
   assert.equal((await check(restarted, retry.body.access_token)).status, 204);
@@ -784,4 +784,292 @@ test('the record of a rotation goes when the old session would have ended: sweep
   biz.codes.add('code-ana');
   assert.equal((await signIn(native)).status, 200);
   assert.equal(hasRecord(env), false);
+});
+
+test('first use of a new pair answers a retryable 500 while its rotation record cannot be removed: nothing is confirmed, the old refresh token still recovers the pair', async t => {
+  const {native, biz, env, clock} = fixture(t);
+  const first = (await signIn(native)).body;
+  const next = (await refreshWith(native, first.refresh_token)).body;
+  const heal = breakFile(t, env, '.rotation.json');
+  // Every kind of first use: the lookup behind /native/check, current() (the project policy and /profile/access), logout and spending the new refresh token.
+  const failed = await check(native, next.access_token);
+  assert.equal(failed.status, 500);
+  assert.deepEqual(failed.body, {error: 'server_error'});
+  await assert.rejects(native.current({headers: bearer(next.access_token)}), {status: 500, expose: 'server_error'});
+  assert.throws(() => native.lookup(next.access_token), {status: 500});
+  assert.equal((await call(native, 'POST', '/native/logout', {headers: bearer(next.access_token)})).status, 500);
+  assert.equal((await refreshWith(native, next.refresh_token)).status, 500);
+  const access = projectAccess({env, transport: biz.fetch});
+  const policy = projectPolicy({env, profiles: {current: async () => null, forUser: async () => null, revoke() {}}, native, access, root: env.FYSO_DATA});
+  const reply = await new Promise(resolve => policy({headers: {'remote-user': 'ana@acme.test', authorization: `Bearer ${next.access_token}`, 'x-fyso-policy-host': 'panel.project.test',
+    'x-forwarded-method': 'GET', 'x-fyso-policy-path': '/api/omb/bots'}}, {writeHead(status) { this.status = status; return this; }, end() { resolve(this); }}));
+  assert.equal(reply.status, 503);
+  heal();
+  // The record is still on disk: the old refresh token returns the same pair, also after a restart.
+  assert.equal(hasRecord(env), true);
+  assert.deepEqual((await refreshWith(restart(env, biz, clock.at), first.refresh_token)).body, next);
+  // The retry succeeds and only then is the use confirmed.
+  assert.equal((await check(native, next.access_token)).status, 204);
+  assert.equal(hasRecord(env), false);
+  assert.equal((await refreshWith(restart(env, biz, clock.at), first.refresh_token)).status, 400);
+});
+
+// ---------------------------------------------------------------------------------------------------------------------------------
+// Exhaustive fault injection (the same family of bugs came back five times: a failed disk operation confirmed to the helper as
+// done, or leaving the previous secret alive). The whole cycle
+//   login (code exchange) -> refresh (canje) -> first use of the new pair -> logout
+// runs once without faults while every mutating fs operation the store performs is counted and labelled; then once more for each
+// operation k, from a fresh folder, with exactly the k-th one throwing EIO. The failing step is retried (in the same process, or
+// after a restart over the same folder) and the cycle goes on to its end. "First use" is, in turn, a /native/check with the new
+// access token and spending the new refresh token. At every point:
+//  (a) a success is never answered unless it is persisted: a restart (a fresh instance over a copy of the folder) agrees;
+//  (b) once the helper used the new pair, the old refresh token is invalid_grant: here and after a restart;
+//  (c) a rotated or revoked bearer is never accepted again: here and after a restart;
+//  (d) a failure is a retryable 5xx `server_error`, and the retry (in process or after a restart) succeeds, with the same pair when a
+//      rotation record had been written, and without losing the session.
+// Model: a failing operation throws before it takes effect, one at a time (a crash between two operations is not modelled).
+// Operations that only read are not faulted. Logout is retried to 204, or to 401 when its first attempt already ended the session
+// (the single-fault model never gets there: a failed discard falls back to a tombstone, so a 500 only comes before any change).
+// ---------------------------------------------------------------------------------------------------------------------------------
+
+/** Count and label every mutating fs operation inside the native store, and throw EIO at operation number `at`. With `sticky`, every
+ *  later operation on the same kind of file (sessions, rotation records, temp files, the folder) fails too, until `log.heal()`. */
+function faultInjector(env, {at = null, sticky = false} = {}) {
+  const dir = storeDir(env);
+  const log = {ops: [], step: 'setup', at, fired: null, paused: false, stuck: null, heal() { log.stuck = null; }};
+  const fds = new Map();   // fd -> path, of the descriptors opened inside the store
+  const inStore = target => { const p = String(target); return p === dir || p.startsWith(dir + path.sep); };
+  const kind = target => { const p = String(target); return p === dir ? 'dir' : p.endsWith('.tmp') ? 'tmp' : p.endsWith('.rotation.json') ? 'rotation' : 'session'; };
+  const hit = (label, on) => {
+    if (log.paused) return;
+    const entry = {index: log.ops.length, step: log.step, label};
+    log.ops.push(entry);
+    if (log.stuck === on) throw eio();
+    if (entry.index === log.at) { log.fired = entry; log.at = null; if (sticky) log.stuck = on; throw eio(); }   // once: the retry runs without faults
+  };
+  const originals = {};
+  const patch = (name, wrap) => { originals[name] = fs[name]; fs[name] = wrap(originals[name]); };
+  patch('mkdirSync', fn => function (target, ...rest) { if (inStore(target)) hit('mkdir', 'dir'); return fn.call(this, target, ...rest); });
+  patch('openSync', fn => function (target, ...rest) {
+    const tracked = inStore(target);
+    if (tracked) hit(`open:${kind(target)}`, kind(target));
+    const fd = fn.call(this, target, ...rest);
+    if (tracked) fds.set(fd, String(target));
+    return fd;
+  });
+  patch('closeSync', fn => function (fd, ...rest) { fds.delete(fd); return fn.call(this, fd, ...rest); });
+  patch('writeSync', fn => function (fd, ...rest) { if (fds.has(fd)) hit(`write:${kind(fds.get(fd))}`, kind(fds.get(fd))); return fn.call(this, fd, ...rest); });
+  patch('writeFileSync', fn => function (target, ...rest) {
+    const on = typeof target === 'number' ? fds.has(target) && kind(fds.get(target)) : inStore(target) && kind(target);
+    if (on) hit('writeFile', on);
+    return fn.call(this, target, ...rest);
+  });
+  // The faults are logical (an operation that throws, or that is not made): a real fsync would only make the ~1000 runs slow, so it is not performed.
+  patch('fsyncSync', () => function (fd) { if (fds.has(fd)) hit(`fsync:${kind(fds.get(fd)) === 'dir' ? 'dir' : 'file'}`, kind(fds.get(fd))); });
+  patch('renameSync', fn => function (from, to, ...rest) { if (inStore(to)) hit(`rename:${kind(to)}`, kind(to)); return fn.call(this, from, to, ...rest); });
+  for (const name of ['rmSync', 'unlinkSync']) patch(name, fn => function (target, ...rest) { if (inStore(target)) hit(`rm:${kind(target)}`, kind(target)); return fn.call(this, target, ...rest); });
+  const restore = () => { for (const [name, fn] of Object.entries(originals)) fs[name] = fn; };
+  return {log, restore};
+}
+
+/**
+ * One whole cycle. `variant` is how the new pair is first used: 'check' (/native/check with the new access token) or 'spend' (the
+ * new refresh token). `mode` is how a failed step is retried: 'same' process or after a 'restart'. `startup` restarts before every
+ * step, so the startup work over the folder (pending rotations) is part of what gets faulted. `sticky`: the fault does not end with the
+ * one operation: the operations on the same kind of file keep failing for the rest of the failing attempt (a file that cannot be deleted
+ * nor replaced). `lost`: after each refresh the helper asks again with the old refresh token, as if the response was lost (it gets the same
+ * pair); that retry finishes a rotation, so it would also finish what a faulted refresh left undone: the sticky runs without it (and one with). Returns the operations performed.
+ */
+async function runCycle(t, {variant, mode, startup = false, sticky = false, lost = true, at = null, baseline = null}) {
+  const env = environment(t), biz = fakeBiz(), clock = {at: 1_000_000};
+  const injector = faultInjector(env, {at, sticky});
+  const {log} = injector;
+  const copies = [];
+  let native, calls = 0;
+  const open = () => { calls = 0; return nativeSessions({env, transport: biz.fetch, now: () => clock.at}); };
+  // The public routes are rate limited per window: move the clock on now and then (far from any token lifetime).
+  const bump = () => { if (++calls > 20) { clock.at += 61_000; calls = 0; } };
+  const api = {
+    login: () => { biz.codes.add('code-ana'); bump(); return signIn(native); },
+    refresh: token => { bump(); return refreshWith(native, token); },
+    check: token => { bump(); return check(native, token); },
+    logout: token => { bump(); return call(native, 'POST', '/native/logout', {headers: bearer(token)}); },
+  };
+  /** A restart: a fresh instance over a copy of the folder as it is on disk now, so the main instance goes on undisturbed. */
+  const restarted = () => {
+    const copy = fs.mkdtempSync(path.join(os.tmpdir(), 'native-probe-'));
+    copies.push(copy);
+    log.paused = true;
+    try { fs.cpSync(env.FYSO_DATA, copy, {recursive: true}); } finally { log.paused = false; }
+    return nativeSessions({env: {...env, FYSO_DATA: copy}, transport: biz.fetch, now: () => clock.at});
+  };
+  const client = {pairs: [], dead: new Set(), spent: new Set()};   // what the helper holds, and what must stay refused
+  const retryable = result => result.status >= 500 && result.body?.error === 'server_error';
+  let where = '';
+  const is = (actual, expected, what) => assert.equal(actual, expected, `${where}: ${what}`);
+
+  /** (b) and (c) over everything the helper made unusable so far, here and after a restart. */
+  async function monotonic() {
+    for (const [name, instance] of [['here', native], ['after a restart', restarted()]]) {
+      for (const token of client.dead) is((await check(instance, token)).status, 401, `a rotated or revoked bearer is refused ${name}`);
+      for (const token of client.spent) is((await refreshWith(instance, token)).status, 400, `a spent refresh token is invalid_grant ${name}`);
+    }
+  }
+  /** `next` was answered to a refresh with `prev.refresh_token` (or is the first pair): (a) a restart agrees. */
+  async function persisted(next, prev) {
+    is((await check(restarted(), next.access_token)).status, 204, 'the new access token opens after a restart');
+    const spend = await refreshWith(restarted(), next.refresh_token);
+    is(spend.status, 200, 'the new refresh token is spendable after a restart');
+    if (!prev) return;
+    client.dead.add(prev.access_token);
+    const again = await refreshWith(restarted(), prev.refresh_token);
+    is(again.status, 200, 'the old refresh token still recovers the pair that was answered, after a restart');
+    assert.deepEqual(again.body, next, `${where}: the very same pair`);
+    // Spending the new refresh token in that restart is a first use: the old one is gone with it.
+    const instance = restarted();
+    is((await refreshWith(instance, next.refresh_token)).status, 200, 'the new refresh token is spendable');
+    is((await refreshWith(instance, prev.refresh_token)).status, 400, 'and spends the old one for good');
+    is((await check(instance, prev.access_token)).status, 401, 'the old bearer stays refused');
+  }
+  /** The helper used `pair` (its access token opened, or its refresh token was spent): the one before it is spent for good. */
+  async function used(pair, prev, {opens = true} = {}) {
+    client.spent.add(prev.refresh_token); client.dead.add(prev.access_token);
+    if (opens) is((await check(restarted(), pair.access_token)).status, 204, 'a used pair still opens after a restart');
+  }
+
+  /** One step: the operation, then, when it failed, a retryable error and the retry; `accept` says what a success means. */
+  async function step(name, operation, {accept, onFailure = async () => {}, okRetry = [200]}) {
+    where = `${name}`; log.step = name;
+    if (startup) native = open();
+    let result = await operation();
+    log.heal();   // a sticky fault lasts as long as the failing attempt, not longer
+    const wasOk = okRetry[0] === result.status;
+    if (!wasOk) {
+      assert.ok(retryable(result), `${name}: ${result.status} ${JSON.stringify(result.body)} is neither a success nor a retryable 5xx server_error`);
+      where = `${name} (after its failure)`;
+      await onFailure();
+      await monotonic();   // (b) and (c) hold between the failure and its retry too
+      if (mode === 'restart' || startup) { log.step = `${name}/restart`; native = open(); }
+      log.step = `${name}/retry`;
+      where = `${name} (retry, ${mode}${startup ? ', restart before each step' : ''})`;
+      result = await operation();
+      assert.ok(okRetry.includes(result.status), `${where}: ${result.status} ${JSON.stringify(result.body)}`);
+    }
+    await accept(result);
+    await monotonic();
+    return result;
+  }
+
+  try {
+    if (!startup) native = open();
+    // 1. login (code exchange). A failure leaves nothing usable and the Biz grant ended; the retry is a new login with a new code.
+    let failedLogin = false;
+    await step('login', api.login, {
+      onFailure: async () => {
+        failedLogin = true;
+        await ticks();
+        assert.deepEqual(biz.revoked, ['biz-rt-1'], 'the Biz grant of the failed sign-in is ended');
+        assert.deepEqual(fs.existsSync(storeDir(env)) ? fs.readdirSync(storeDir(env)).filter(name => /^[0-9a-f]{64}\.json$/.test(name)) : [], [], 'no session is left behind');
+      },
+      accept: async result => {
+        client.pairs.push(result.body);
+        is((await check(restarted(), result.body.access_token)).status, 204, 'the new session opens after a restart');
+        is((await refreshWith(restarted(), result.body.refresh_token)).status, 200, 'its refresh token works after a restart');
+      },
+    });
+    const [p1] = client.pairs;
+    // 2. refresh (canje). A failure leaves the old session usable or, once the record is written, pending; the retry returns the same pair.
+    let recorded = null;
+    const refreshStep = async (name, prev, {observe = false} = {}) => {
+      const {body: next} = await step(name, () => api.refresh(prev.refresh_token), {
+        onFailure: async () => {
+          recorded = rotationOf(env, prev.refresh_token)?.pair ?? null;
+          if (!observe) return;
+          // The old bearer is judged alike here and after a restart, and once refused it stays refused.
+          const here = (await check(native, prev.access_token)).status, there = (await check(restarted(), prev.access_token)).status;
+          is(here, there, 'the old bearer is judged the same here and after a restart');
+          if (here === 401) client.dead.add(prev.access_token);
+        },
+        accept: async result => {
+          const pair = result.body;
+          if (recorded) assert.deepEqual(pair, recorded, `${where}: a written record returns the same pair`);
+          recorded = null;
+          assert.notDeepEqual(pair, prev);
+          client.pairs.push(pair);
+          await persisted(pair, prev);
+        },
+      });
+      // The response may be lost: the helper asks again with the old refresh token and gets the same pair, until it uses the new one.
+      if (lost) await step(`${name}/again`, () => api.refresh(prev.refresh_token), {accept: async result => assert.deepEqual(result.body, next, `${where}: the same pair again`)});
+    };
+    await refreshStep('refresh', p1, {observe: true});
+    const p2 = client.pairs[1];
+    // 3. first use of the new pair.
+    let last = p2;
+    if (variant === 'check') {
+      await step('first use (check)', () => api.check(p2.access_token), {okRetry: [204], accept: async () => used(p2, p1)});
+    } else {
+      await refreshStep('first use (spend)', p2);
+      last = client.pairs[2];
+      await used(p2, p1, {opens: false});   // spent into the third pair: its access token is rotated
+    }
+    // 4. logout. A failure before any change leaves the session; the retry ends it (204, or 401 if the failed attempt already had).
+    const prev = client.pairs.at(-2);
+    await step('logout', () => api.logout(last.access_token), {
+      okRetry: [204, 401],
+      accept: async () => {
+        for (const token of [last.access_token]) client.dead.add(token);
+        for (const pair of [prev, last]) client.spent.add(pair.refresh_token);
+        is((await call(restarted(), 'POST', '/native/logout', {headers: bearer(last.access_token)})).status, 401, 'nothing left to log out after a restart');
+      },
+    });
+    await ticks();
+    assert.ok(biz.revoked.includes(`biz-rt-${biz.n}`), `the Biz grant of the session that logged out is ended (${biz.revoked})`);
+    assert.equal(failedLogin, biz.n > 1);
+    if (at !== null) {
+      assert.ok(log.fired, 'the fault was injected');
+      assert.deepEqual({step: log.fired.step, label: log.fired.label}, {step: baseline[at].step, label: baseline[at].label}, 'the run is deterministic up to the fault');
+    }
+    return log.ops;
+  } finally {
+    injector.restore();
+    for (const copy of copies) fs.rmSync(copy, {recursive: true, force: true});
+  }
+}
+
+test('exhaustive fault injection over login, refresh, first use and logout: a fault in any fs operation never confirms what is not durable, never revives a spent secret, and retries converge', async t => {
+  const configurations = [];
+  for (const variant of ['check', 'spend']) {
+    for (const startup of [false, true]) {
+      const baselines = {};
+      for (const lost of [true, false]) {
+        const baseline = baselines[lost] = await runCycle(t, {variant, mode: 'same', startup, lost});
+        assert.ok(baseline.length >= 20, `the cycle performs fs operations (${baseline.length})`);
+        // The injector sees every kind of operation the store performs (a change of the store to others would show up here).
+        const labels = new Set(baseline.map(op => op.label));
+        for (const label of ['mkdir', 'open:tmp', 'open:dir', 'write:tmp', 'fsync:file', 'fsync:dir', 'rename:session', 'rename:rotation', 'rm:session', 'rm:rotation', 'rm:tmp']) {
+          assert.ok(labels.has(label), `the cycle performs ${label}: ${[...labels]}`);
+        }
+      }
+      // With a restart before every step the mode makes no difference.
+      for (const mode of startup ? ['restart'] : ['same', 'restart']) {
+        configurations.push({variant, mode, startup, sticky: false, lost: true, baseline: baselines[true]});
+        if (startup) continue;
+        configurations.push({variant, mode, startup, sticky: true, lost: false, baseline: baselines[false]});
+        if (mode === 'same') configurations.push({variant, mode, startup, sticky: true, lost: true, baseline: baselines[true]});
+      }
+    }
+  }
+  let cases = 0;
+  for (const {variant, mode, startup, sticky, lost, baseline} of configurations) {
+    const ordinal = new Map();
+    for (const {index, step, label} of baseline) {
+      const key = `${step}:${label}`;
+      const n = (ordinal.get(key) ?? 0) + 1;
+      ordinal.set(key, n);
+      cases++;
+      await t.test(`${variant}${startup ? '+startup' : ''}${sticky ? '+sticky' : ''}${sticky && lost ? '+lost' : ''}/${mode}: op ${index} ${step}: ${label} #${n}`, st => runCycle(st, {variant, mode, startup, sticky, lost, at: index, baseline}));
+    }
+  }
+  console.log(`native sign-in fault injection: ${cases} cases over ${configurations.length} configurations`);
 });
