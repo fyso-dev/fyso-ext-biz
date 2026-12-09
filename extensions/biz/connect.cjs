@@ -5,7 +5,7 @@ const {spawnSync} = require('node:child_process');
 /**
  * What the hook runs, in order. `required`: a failure fails the hook.
  * - Biz-managed access: the web login signs people in with Fyso Business. It needs no Biz
- *   connection, so it runs first; a failure keeps the password login and is reported.
+ *   connection, so it runs first; a failure is reported (until it is set up nobody can sign in to this Biz-managed environment).
  * - The Biz Partner bot.
  * - The Biz project's people into the people directory, whenever a people project is configured
  *   (`biz_people_project`, or managed access). It uses the project's own Biz connection, not

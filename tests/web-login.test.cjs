@@ -135,7 +135,7 @@ test("adds the client to secrets the framework left pending, without committing 
   assert.match(logged.join('\n'), /commit that file/);
 });
 
-test('a failed registration stores nothing and keeps the password login', async t => {
+test('a failed registration stores nothing and changes no login rule', async t => {
   const {root, env} = project(t);
   const sh = tools();
   const refusing = async url => url.endsWith('/register') ? {ok: false, status: 400, json: async () => ({error: 'invalid_redirect_uri'})} : biz().transport(url);

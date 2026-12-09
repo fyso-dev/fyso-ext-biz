@@ -13,9 +13,10 @@ const env = {
   FYSO_BIZ_ACCESS_PROJECT: 'project-id',
 };
 
-function check(handler, path, {host = 'panel.project.test', method = 'GET', user = 'ana'} = {}) {
+// A Biz web login by default (the organization as `Remote-Groups`); `groups` '' is a local Tinyauth user.
+function check(handler, path, {host = 'panel.project.test', method = 'GET', user = 'ana', groups = 'acme'} = {}) {
   const req = {headers: {
-    'remote-user': user, 'x-fyso-policy-host': host, 'x-fyso-policy-path': path, 'x-forwarded-method': method,
+    'remote-user': user, 'remote-groups': groups, 'x-fyso-policy-host': host, 'x-fyso-policy-path': path, 'x-forwarded-method': method,
   }};
   return handler(req, {writeHead: status => ({end: () => status})});
 }
@@ -61,7 +62,7 @@ test('signs in at the navigation path the framework serves outside /api/, and th
   const redirect = async (root, host = 'panel.project.test') => {
     const out = [];
     const handler = projectPolicy({env: {...env, FYSO_HTTP_PORT: '8080'}, root, profiles: {current: () => null, forUser: () => null}});
-    await handler({headers: {'remote-user': 'ana', 'x-fyso-policy-host': host, 'x-fyso-policy-path': '/', 'x-forwarded-method': 'GET'}},
+    await handler({headers: {'remote-user': 'ana', 'remote-groups': 'acme', 'x-fyso-policy-host': host, 'x-fyso-policy-path': '/', 'x-forwarded-method': 'GET'}},
       {writeHead: (status, headers) => { out.push(status, headers.Location); return {end() {}}; }});
     return out;
   };
@@ -93,7 +94,7 @@ test('an authenticated panel with an expired Biz grant offers manual reauthoriza
   const redirect = async () => {
     const response = [];
     await handler({headers: {
-      'remote-user': 'ana', 'x-fyso-policy-host': 'panel.project.test',
+      'remote-user': 'ana', 'remote-groups': 'acme', 'x-fyso-policy-host': 'panel.project.test',
       'x-fyso-policy-path': '/', 'x-forwarded-method': 'GET',
     }}, {writeHead: (status, headers) => ({end: () => response.push(status, headers)})});
     return response;
@@ -315,7 +316,7 @@ test('app hosts without a live profile session: 403, and a sign-in redirect to t
   assert.equal(await check(none.handler, '/', {host: 'omb.project.test'}), 303);
   const redirects = [];
   const handler = projectPolicy({env: {...env, FYSO_HTTP_PORT: '8080'}, root: projectRoot(), profiles: {forUser: () => null}});
-  await handler({headers: {'remote-user': 'ana', 'x-fyso-policy-host': 'omb.project.test', 'x-fyso-policy-path': '/', 'x-forwarded-method': 'GET'}},
+  await handler({headers: {'remote-user': 'ana', 'remote-groups': 'acme', 'x-fyso-policy-host': 'omb.project.test', 'x-fyso-policy-path': '/', 'x-forwarded-method': 'GET'}},
     {writeHead: (status, headers) => { redirects.push([status, headers.Location]); return {end() {}}; }});
   assert.deepEqual(redirects, [[303, `http://panel.project.test:8080/api/ext/biz/profile/login?return_to=${encodeURIComponent('http://omb.project.test:8080/')}`]]);
 });

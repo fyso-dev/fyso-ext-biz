@@ -16,6 +16,7 @@
     "subtitle": "Your agent teams and business objectives, in this project.",
     "connected": "Connected",
     "connectedTo": "Connected to {{org}}",
+    "signedInAs": "Signed in as {{who}}",
     "connecting": "Checking the connection…",
     "open": "Open Fyso Business",
     "disconnect": "Disconnect project agent",

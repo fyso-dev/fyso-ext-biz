@@ -4,6 +4,7 @@ const {allows} = require('./department-capabilities.cjs');
 const fs = require('node:fs');
 const path = require('node:path');
 const {addresses} = require('./auth.cjs');
+const {bizManaged, bizIdentity} = require('./web-identity.cjs');
 
 const apiSignIn = '/api/ext/biz/profile/sign-in';
 const apiLogin = '/api/ext/biz/profile/login';
@@ -264,6 +265,24 @@ function projectPolicy({env = process.env, profiles, access = projectAccess({env
     }
   }
 
+  /**
+   * A web login that is not Fyso Business (a local Tinyauth user such as Admin) in a Biz-managed environment:
+   * one mode per environment, so it opens nothing. Only the state page that says so is reachable (the policy
+   * cannot see the query, so the sign-in routes: profile-session.cjs shows that state for any request of a
+   * local session, and never continues to Biz or to a local login). A navigation to `/` is sent there.
+   */
+  function refuseLocal(res, {sub, method, path, reply}) {
+    if (method !== 'GET') return reply(403);
+    if (!sub && [apiSignIn, navigationSignIn].includes(path)) return reply(204);
+    if (path !== '/') return reply(403);
+    const target = signInOf(root, undefined, 'local_session_refused');
+    try {
+      // The app hosts have no state page of their own: it is the panel's.
+      const location = sub ? new URL(target, new URL(addresses(env).page)).href : target;
+      return res.writeHead(303, {'Cache-Control': 'no-store', Location: location}).end();
+    } catch { return reply(403); }
+  }
+
   async function authorizePanel(res, {session, method, path, reply}) {
     const entryOnly = isPanelEntry(method, path);
     const permission = entryOnly ? null : capability(method, path);
@@ -314,6 +333,7 @@ function projectPolicy({env = process.env, profiles, access = projectAccess({env
     const path = req.headers['x-fyso-policy-path'] || '';
     if (path.includes('%') || path.includes('\\') || path.includes('//') ||
         path.split('/').some(segment => segment === '.' || segment === '..')) return reply(403);
+    if (bizManaged(env) && !bizIdentity(env, req.headers)) return refuseLocal(res, {sub, method, path, reply});
     if (!panel) return appHost(req, res, {sub, method, path, reply});
     return panelHost(req, res, {method, path, reply});
   };

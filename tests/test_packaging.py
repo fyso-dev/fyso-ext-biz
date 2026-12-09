@@ -111,6 +111,11 @@ class Packaging(unittest.TestCase):
             self.assertIn('clientId: "${FYSO_AUTH_BIZ_LOGIN_CLIENT_ID}"', provider)
             self.assertIn('clientSecret: "${FYSO_AUTH_BIZ_LOGIN_SECRET}"', provider)
             self.assertIn('authUrl: "https://fyso.biz/oauth/authorize?organization=fixture"', provider)
+            # One mode per environment: the subject is the user, the organization is the group the policy looks for
+            # (Remote-Groups), and the email is the person's own when Biz sends it.
+            for claim in ('username: sub', 'email: email', 'groups: organization'):
+                self.assertIn(f'    {claim}\n', provider)
+            self.assertNotIn('email: sub', provider)
             # The project is optional; a project without an organization is still refused.
         with tempfile.TemporaryDirectory(prefix='biz-lone-') as temporary:
             lone = Path(temporary)

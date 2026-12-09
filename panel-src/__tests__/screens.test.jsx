@@ -153,6 +153,23 @@ test('Biz Setup shows a skeleton while access validation is still pending', asyn
   expect(screen.getByRole('heading', {name: t('setup.title')})).toBeTruthy();
 });
 
+test('Biz shows who is signed in: name and email when Biz sent them, the subject otherwise', async () => {
+  const { Biz } = await import('../screens/Biz');
+  for (const [status, who] of [
+    [{connected: true, subject: 'sub-1', email: 'ana@example.com', name: 'Ana Pérez'}, 'Ana Pérez · ana@example.com'],
+    [{connected: true, subject: 'sub-1'}, 'sub-1'],
+  ]) {
+    route('GET', accessUrl, { departments: [] });
+    route('GET', '/api/ext/biz/profile/status', status);
+    route('GET', '/api/ext/biz/profile/setup/status', { connected: true, notices: [] });
+    route('GET', teamsUrl, { connection: { connected: false, login: '/agent/login' } });
+    const view = render(<Biz />);
+    await flush();
+    expect(screen.getByText(t('biz.signedInAs', { who }))).toBeTruthy();
+    view.unmount();
+  }
+});
+
 test('Biz waits for the connection before opening Setup automatically', async () => {
   const { Biz } = await import('../screens/Biz');
   const setupUrl = '/api/ext/biz/profile/setup/status';

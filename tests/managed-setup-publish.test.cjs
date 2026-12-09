@@ -8,7 +8,7 @@ async function panel(h) {
   const profiles = profileSessions({env: h.env, auth: h.store, access: h.access, now: h.clock.now, managedSetup: h.managed});
   let cookie;
   const request = async (method, url, body) => {
-    const req = {method, url, headers: {'remote-user': 'publisher', cookie},
+    const req = {method, url, headers: {'remote-user': 'person-1', 'remote-groups': 'acme', cookie},
       async *[Symbol.asyncIterator]() { if (body) yield JSON.stringify(body); }};
     const res = {
       writeHead(status, headers) { this.status = status; this.headers = headers; return this; },

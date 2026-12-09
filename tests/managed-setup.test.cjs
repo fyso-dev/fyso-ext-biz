@@ -284,7 +284,7 @@ test('frozen: the panel policy and the MCP policy are read-only', async () => {
   const access = {report: async () => report({capabilities: ['app:panel', 'app:mcp', 'action:bots:list', 'workflow:x:run', 'mcp:tool:crear_nota', 'mcp:tool:listar_equipos'], frozen: true})};
   const profiles = {current: () => ({accessToken: 't'}), remote: () => ({accessToken: 't'})};
   const panel = projectPolicy({env, profiles, access});
-  const ask = (method, p) => panel({headers: {'remote-user': 'a', 'x-fyso-policy-host': 'panel.p.test', 'x-fyso-policy-path': p, 'x-forwarded-method': method}}, {writeHead: s => ({end: () => s})});
+  const ask = (method, p) => panel({headers: {'remote-user': 'a', 'remote-groups': 'acme', 'x-fyso-policy-host': 'panel.p.test', 'x-fyso-policy-path': p, 'x-forwarded-method': method}}, {writeHead: s => ({end: () => s})});
   assert.equal(await ask('GET', '/api/omb/bots'), 204);
   assert.equal(await ask('POST', '/api/dagu/dags/x/start'), 403);
   const mcp = mcpPolicy({env, profiles, access});
@@ -298,7 +298,7 @@ test('frozen: the panel policy and the MCP policy are read-only', async () => {
   // Biz sends `capabilities: []` when frozen: still read-only, not deny-all.
   const empty = {report: async () => report({capabilities: [], frozen: true})};
   const panel2 = projectPolicy({env, profiles, access: empty}), mcp2 = mcpPolicy({env, profiles, access: empty});
-  const ask2 = (method, p) => panel2({headers: {'remote-user': 'a', 'x-fyso-policy-host': 'panel.p.test', 'x-fyso-policy-path': p, 'x-forwarded-method': method}}, {writeHead: s => ({end: () => s})});
+  const ask2 = (method, p) => panel2({headers: {'remote-user': 'a', 'remote-groups': 'acme', 'x-fyso-policy-host': 'panel.p.test', 'x-fyso-policy-path': p, 'x-forwarded-method': method}}, {writeHead: s => ({end: () => s})});
   assert.equal(await ask2('GET', '/api/omb/bots'), 204);
   assert.equal(await ask2('POST', '/api/dagu/dags/x/start'), 403);
   const call2 = tool => {

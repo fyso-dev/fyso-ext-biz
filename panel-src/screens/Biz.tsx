@@ -91,7 +91,7 @@ export function Biz() {
 
   return <main className="page page-wide biz-page">
     <div className="page-head">
-      <div className="grow"><h1>{t("biz.title")}</h1><p>{t("biz.subtitle")}</p></div>
+      <div className="grow"><h1>{t("biz.title")}</h1><p>{t("biz.subtitle")}</p>{managed?.identity && <p className="mute">{t("biz.signedInAs", {who:managed.identity})}</p>}</div>
       {connection?.connected && <div className="biz-account">
         <span className="pill pill-ok" role="status"><span className="dot" aria-hidden="true" />{context?.organization ? t("biz.connectedTo", {org:context.organization}) : t("biz.connected")}</span>
         {connection.url && <External href={connection.url}>{t("biz.open")}</External>}

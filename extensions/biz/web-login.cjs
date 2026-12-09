@@ -165,6 +165,6 @@ if (require.main === module) {
   webLogin()().then(result => {
     if (result.registered || result.opened) console.log('Fyso Biz: the web login now signs people in with Fyso Business');
   }, error => {
-    console.error(`Fyso Biz: sign-in with Fyso Business not set up (${error.message}); the password login still works`);
+    console.error(`Fyso Biz: sign-in with Fyso Business not set up (${error.message}); until it is, nobody can sign in to this Biz-managed environment`);
   });
 }
