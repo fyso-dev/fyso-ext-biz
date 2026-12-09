@@ -354,16 +354,44 @@ test('a listing that stays refused after the context reloads the same department
   expect(fakeFetch.mock.calls.length).toBe(before);
 });
 
-test('a recovery that lists again clears the guard: a later refusal recovers once more', async () => {
+test('a recovery that lists again does not reset the guard: a second refusal for the same department shows a stable error and queries nothing more', async () => {
   await setup({ list: { requests: [request('a', 'd1', 'in_progress')], truncated: false } });
   await flush();
-  for (let round = 0; round < 2; round++) {
-    route('GET', '/api/ext/biz/request?id=a', { error: 'tool_denied' });
-    fakeFetch.mockClear();
-    fireEvent.click(screen.getByRole('button', { name: /Solicitud a/ }));
-    await flush(); await flush(); await flush();
-    expect(screen.getByText('Solicitud a')).toBeTruthy();
-    expect(fakeFetch.mock.calls.map(([url]) => url)).toContain('/api/ext/biz/work');
-  }
-  expect(screen.queryByText(t('biz.departmentNotAllowed'))).toBeNull();
+  route('GET', '/api/ext/biz/request?id=a', { error: 'acceso_denegado' });
+  // First refusal: one automatic recovery, the same department lists again.
+  fakeFetch.mockClear();
+  fireEvent.click(screen.getByRole('button', { name: /Solicitud a/ }));
+  await flush(); await flush(); await flush();
+  expect(screen.getByText('Solicitud a')).toBeTruthy();
+  const urls = fakeFetch.mock.calls.map(([url]) => url);
+  expect(urls).toContain('/api/ext/biz/work');
+  expect(urls).toContain('/api/ext/biz/context?department=');
+  expect(urls.filter(url => url === listUrl('d1')).length).toBe(1);
+  // Second refusal for d1: stable notice, nothing is reloaded.
+  fakeFetch.mockClear();
+  fireEvent.click(screen.getByRole('button', { name: /Solicitud a/ }));
+  await flush(); await flush(); await flush();
+  expect(screen.getByRole('alert').textContent).toContain(t('biz.departmentNotAllowed'));
+  expect(screen.queryByText('Solicitud a')).toBeNull();
+  expect(fakeFetch.mock.calls.map(([url]) => url)).toEqual(['/api/ext/biz/request?id=a']);
+  const before = fakeFetch.mock.calls.length;
+  await flush(); await flush();
+  expect(fakeFetch.mock.calls.length).toBe(before);
+});
+
+test('a department whose detail read is refused over and over recovers exactly once, then stays on the notice', async () => {
+  await setup({ list: { requests: [request('a', 'd1', 'in_progress')], truncated: false } });
+  await flush();
+  route('GET', '/api/ext/biz/request?id=a', { error: 'tool_denied' });
+  fireEvent.click(screen.getByRole('button', { name: /Solicitud a/ }));
+  for (let i = 0; i < 4; i++) await flush();
+  fireEvent.click(screen.getByRole('button', { name: /Solicitud a/ }));
+  for (let i = 0; i < 6; i++) await flush();
+  expect(screen.getByRole('alert').textContent).toContain(t('biz.departmentNotAllowed'));
+  const calls = fakeFetch.mock.calls.map(([url]) => url);
+  expect(calls.filter(url => url === '/api/ext/biz/request?id=a').length).toBe(2);
+  expect(calls.filter(url => url === '/api/ext/biz/work').length).toBe(2);
+  const before = fakeFetch.mock.calls.length;
+  for (let i = 0; i < 4; i++) await flush();
+  expect(fakeFetch.mock.calls.length).toBe(before);
 });

@@ -15,6 +15,9 @@ const initials = (name:string) => name.split(/\s+/).filter(Boolean).slice(0, 2).
  * A department's dashboard, read-only: KPIs, objectives with progress, levers (each opens its detail), open requests, the
  * department's local bots and, when Biz offers them, its people. The extension serves only the departments the signed-in
  * person has (`department_not_allowed` otherwise, or `tool_denied` on a read the person's scope no longer covers: both are a refusal); a read-only role sees everything and no write action.
+ * A refused department read recovers automatically once per department (forget everything, start again from the person's own
+ * departments); a second refusal for the same department stops with a stable notice and no further query, so a scope that keeps
+ * refusing never loops through context and department reads.
  */
 export function Business({onContext, bizUrl, onOpenWork, onAdvance}:{onContext:(data:BizSnapshot|undefined)=>void; bizUrl?:string; onOpenWork?:()=>void; onAdvance?:(anchor:LeverAnchor)=>void}) {
   const {t, i18n} = useTranslation();
@@ -32,6 +35,8 @@ export function Business({onContext, bizUrl, onOpenWork, onAdvance}:{onContext:(
   const epoch = useRef(0), extraEpoch = useRef(0);
   // The departments the latest fresh read confirmed for the person: only those may show a remembered snapshot.
   const confirmed = useRef(new Set<string>());
+  // The departments whose refused detail read already had its one automatic recovery: a second refusal stops, it does not reload.
+  const recovered = useRef(new Set<string>());
 
   // A refusal means the person's scope is not what the screen shows: forget everything visible and remembered.
   const deny = () => {
@@ -45,7 +50,13 @@ export function Business({onContext, bizUrl, onOpenWork, onAdvance}:{onContext:(
     setExtra(undefined); setExtraFailed(false);
     const result = await read<BizDepartmentView>(`department?department=${encodeURIComponent(id)}`, async()=>undefined);
     if (current !== extraEpoch.current) return;
-    if (refused(result)) { deny(); void refresh(""); return; }
+    if (refused(result)) {
+      const again = recovered.current.has(id);
+      recovered.current.add(id);
+      deny();
+      if (again) setFailed("biz.departmentNotAllowed"); else void refresh("");
+      return;
+    }
     if (!result || result.error || !Array.isArray(result.levers)) { setExtraFailed(true); return; }
     setExtra(result);
   };

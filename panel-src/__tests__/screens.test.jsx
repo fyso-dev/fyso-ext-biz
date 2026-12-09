@@ -635,6 +635,26 @@ test('Business drops the dashboard when the department read answers tool_denied,
   expect(onContext).toHaveBeenLastCalledWith(undefined);
 });
 
+test('Business recovers once from a refused department read, then keeps a stable notice and queries nothing more', async () => {
+  const { Business } = await import('../screens/Business');
+  const onContext = vi.fn();
+  route('GET', contextUrl, dashboard);
+  route('GET', departmentUrl('support'), { error: 'acceso_denegado' });
+  render(<Business onContext={onContext} />);
+  for (let i = 0; i < 6; i++) await flush();
+  alert(t('biz.departmentNotAllowed'));
+  for (const text of ['Leads', 'Open one', 'Lever p1']) expect(screen.queryByText(text)).toBeNull();
+  expect(cacheKeys()).toEqual([]);
+  expect(onContext).toHaveBeenLastCalledWith(undefined);
+  const urls = () => fakeFetch.mock.calls.map(([url]) => url);
+  expect(urls().filter(url => url === departmentUrl('support')).length).toBe(2);
+  expect(urls().filter(url => url === contextUrl).length).toBeLessThanOrEqual(2);
+  const before = fakeFetch.mock.calls.length;
+  for (let i = 0; i < 6; i++) await flush();
+  expect(fakeFetch.mock.calls.length).toBe(before);
+  alert(t('biz.departmentNotAllowed'));
+});
+
 test('Business does not show a remembered department before this session confirms it', async () => {
   const { Business } = await import('../screens/Business');
   const onContext = vi.fn();
