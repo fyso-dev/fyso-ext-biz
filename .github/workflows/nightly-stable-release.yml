@@ -1,0 +1,66 @@
+name: Nightly stable release
+
+on:
+  schedule:
+    # 03:17 in Argentina (UTC−3).
+    - cron: '17 6 * * *'
+  workflow_dispatch:
+
+permissions:
+  actions: read
+  contents: write
+
+concurrency:
+  group: nightly-stable-release
+  cancel-in-progress: false
+
+jobs:
+  release:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4.2.2
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Verify main and select the next stable tag
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          conclusion=$(gh run list --repo "$GITHUB_REPOSITORY" --workflow tests.yml \
+            --branch main --event push --commit "$GITHUB_SHA" --limit 1 \
+            --json conclusion --jq '.[0].conclusion // ""')
+          if [[ "$conclusion" != success ]]; then
+            echo "::error::Test extension has not passed for main at $GITHUB_SHA (conclusion: ${conclusion:-missing})."
+            exit 1
+          fi
+
+          previous=$(git tag --list 'v*' --sort=-version:refname \
+            | awk '/^v[0-9]+\.[0-9]+\.[0-9]+$/ && !found { print; found = 1 }')
+          if [[ -z "$previous" ]]; then
+            echo '::error::No stable version tag found.'
+            exit 1
+          fi
+          IFS=. read -r major minor patch <<< "${previous#v}"
+          tag="v$major.$minor.$((10#$patch + 1))"
+          printf 'previous=%s\ntag=%s\n' "$previous" "$tag" >> "$GITHUB_ENV"
+          echo "Stable release candidate: $tag at $GITHUB_SHA"
+      - name: Publish the stable release
+        if: github.event_name == 'schedule'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          if [[ "$(git rev-parse "$previous^{commit}")" == "$GITHUB_SHA" ]]; then
+            gh release create "$tag" --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" \
+              --title "$tag" --latest --notes "Nightly stable build of main at \`$GITHUB_SHA\`. The source is unchanged since $previous."
+          else
+            gh release create "$tag" --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" \
+              --title "$tag" --latest --generate-notes --notes-start-tag "$previous"
+          fi
+          gh release view "$tag" --repo "$GITHUB_REPOSITORY" \
+            --json isDraft,isPrerelease,tagName,url \
+            --jq 'select(.isDraft == false and .isPrerelease == false) | .url' \
+            | awk 'NF { print; found = 1 } END { exit !found }'
