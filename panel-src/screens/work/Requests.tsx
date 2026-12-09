@@ -1,5 +1,5 @@
 import {useEffect, useRef, useState, useTranslation, External, RelTime} from '@fyso/panel';
-import {read} from '../../api/read';
+import {read, refused} from '../../api/read';
 import type {BizRequest, BizRequestDetail, BizRequests, DispatchEntry, RequestState} from '../../api/biz';
 import {Loading, Notice, Section} from '../../components/ui';
 
@@ -19,7 +19,7 @@ export function Requests({departments, entries, refresh, onDenied}:{departments:
     setList(undefined); setFailed(false);
     void read<BizRequests>(`requests?department=${encodeURIComponent(department)}`, async () => undefined).then(value => {
       if (current !== epoch.current) return;
-      if (value?.error === 'department_not_allowed') { onDenied(); return; }
+      if (refused(value)) { onDenied(); return; }
       if (!value || value.error || !Array.isArray(value.requests)) setFailed(true); else setList(value);
     });
     return () => { epoch.current++; };
@@ -28,7 +28,7 @@ export function Requests({departments, entries, refresh, onDenied}:{departments:
     setOpen(open === id ? '' : id);
     if (open === id || details[id] && details[id] !== 'failed') return;
     const value = await read<BizRequestDetail>(`request?id=${encodeURIComponent(id)}`, async () => undefined);
-    if (value?.error === 'department_not_allowed') { onDenied(); return; }
+    if (refused(value)) { onDenied(); return; }
     setDetails(previous => ({...previous, [id]: !value || value.error ? 'failed' : value}));
   };
   const meta = (r:BizRequest) => {

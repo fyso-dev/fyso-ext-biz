@@ -92,7 +92,7 @@ test('a request that does not wait for a person has no link to answer, and a fai
   expect(screen.getByText(t('biz.reqNoEvidence'))).toBeTruthy();
   expect(screen.getByText(t('biz.reqNoProgress'))).toBeTruthy();
   expect(screen.queryByRole('link', { name: `${t('biz.reqAnswer')} ↗` })).toBeNull();
-  route('GET', '/api/ext/biz/request?id=z', { error: 'tool_denied' });
+  route('GET', '/api/ext/biz/request?id=z', { error: 'remote_error' });
   fireEvent.click(screen.getByRole('button', { name: /Sin detalle/ }));
   await flush();
   expect(screen.getAllByRole('alert').some(node => node.textContent.includes(t('biz.reqDetailError')))).toBe(true);
@@ -217,7 +217,7 @@ test('a person with no department gets the notice instead of a department select
   expect(screen.queryByLabelText(t('biz.department'))).toBeNull();
 });
 
-test.each([[{ error: 'department_not_allowed' }, 200], [{}, 403]])('a refused department clears the context, list and cache and reloads only the authorized departments (%j, %i)', async (body, status) => {
+test.each([[{ error: 'department_not_allowed' }, 200], [{ error: 'tool_denied' }, 200], [{}, 403]])('a refused department clears the context, list and cache and reloads only the authorized departments (%j, %i)', async (body, status) => {
   await setup({ list: { requests: [request('a', 'd1', 'in_progress')], truncated: false } });
   await flush();
   sessionStorage.setItem('biz.cache.context:d1', JSON.stringify(context('d1')));
@@ -236,17 +236,54 @@ test.each([[{ error: 'department_not_allowed' }, 200], [{}, 403]])('a refused de
   expect(Object.keys(sessionStorage).filter(k => k.startsWith('biz.cache.context'))).toEqual([]);
 });
 
-test('a refusal on opening a request drops the listed requests and re-reads the authorized departments', async () => {
+test.each([[{ error: 'tool_denied' }, 200], [{ error: 'x' }, 403]])('a refusal on opening a request drops the listed requests and re-reads the authorized departments (%j, %i)', async (body, status) => {
   await setup({ list: { requests: [request('a', 'd1', 'in_progress')], truncated: false } });
   await flush();
   expect(screen.getByText('Solicitud a')).toBeTruthy();
-  route('GET', '/api/ext/biz/request?id=a', { error: 'x' }, 403);
+  route('GET', '/api/ext/biz/request?id=a', body, status);
   route('GET', '/api/ext/biz/context?department=', { ...context(), departments: [product] });
   fakeFetch.mockClear();
   fireEvent.click(screen.getByRole('button', { name: /Solicitud a/ }));
   await flush(); await flush();
   expect(screen.queryByText('Solicitud a')).toBeNull();
   expect(screen.queryByText(t('biz.reqDetailError'))).toBeNull();
+  const urls = fakeFetch.mock.calls.map(([url]) => url);
+  expect(urls).toContain('/api/ext/biz/work');
+  expect(urls).toContain('/api/ext/biz/context?department=');
+  expect(screen.queryByRole('button', { name: 'Ventas' })).toBeNull();
+});
+
+test.each([[{ error: 'tool_denied' }, 200], [{ error: 'x' }, 403]])('a refusal on the requests list read drops the screen and re-reads the authorized departments (%j, %i)', async (body, status) => {
+  await setup({ list: { requests: [request('a', 'd1', 'in_progress')], truncated: false } });
+  await flush();
+  expect(screen.getByText('Solicitud a')).toBeTruthy();
+  route('GET', listUrl(''), body, status);
+  route('GET', '/api/ext/biz/context?department=', { ...context(), departments: [product] });
+  fakeFetch.mockClear();
+  fireEvent.click(within(screen.getByRole('region', { name: t('biz.reqTitle') })).getByRole('button', { name: t('biz.reqAll') }));
+  await flush(); await flush();
+  expect(screen.queryByText('Solicitud a')).toBeNull();
+  expect(screen.queryByText(t('biz.reqError'))).toBeNull();
+  const urls = fakeFetch.mock.calls.map(([url]) => url);
+  expect(urls).toContain('/api/ext/biz/work');
+  expect(urls).toContain('/api/ext/biz/context?department=');
+  expect(screen.queryByRole('button', { name: 'Ventas' })).toBeNull();
+});
+
+test.each([[{ error: 'tool_denied' }, 200], [{ error: 'x' }, 403]])('a refusal on the objective read drops the listed requests and re-reads the authorized departments (%j, %i)', async (body, status) => {
+  await setup({ list: { requests: [request('a', 'd1', 'in_progress')], truncated: false } });
+  await flush();
+  route('GET', '/api/ext/biz/context?department=d1', context('d1', [objective]));
+  const form = screen.getByRole('region', { name: t('biz.workNew') });
+  fireEvent.change(within(form).getByLabelText(t('biz.department')), { target: { value: 'd1' } });
+  await flush();
+  expect(screen.getByText('Solicitud a')).toBeTruthy();
+  route('GET', '/api/ext/biz/objective?id=o1&department=d1', body, status);
+  route('GET', '/api/ext/biz/context?department=', { ...context(), departments: [product] });
+  fakeFetch.mockClear();
+  fireEvent.change(within(form).getByLabelText(t('biz.workObjective')), { target: { value: 'o1' } });
+  await flush(); await flush();
+  expect(screen.queryByText('Solicitud a')).toBeNull();
   const urls = fakeFetch.mock.calls.map(([url]) => url);
   expect(urls).toContain('/api/ext/biz/work');
   expect(urls).toContain('/api/ext/biz/context?department=');

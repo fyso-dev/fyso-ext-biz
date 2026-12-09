@@ -1,5 +1,5 @@
 import {useEffect, useRef, useState, useTranslation} from '@fyso/panel';
-import {forget, read} from '../api/read';
+import {forget, read, refused} from '../api/read';
 import type {BizSnapshot, WorkStatus} from '../api/biz';
 import {Loading, Notice} from '../components/ui';
 import {NewRequest} from './work/NewRequest';
@@ -18,11 +18,13 @@ export function Work({anchor}:{anchor?:{department:string; objective:string; lev
   const contextEpoch = useRef(0), workEpoch = useRef(0);
   // A refusal means the person's scope is not what the screen shows: drop the context and remount the list, open detail and form and what is remembered.
   const deny = () => { contextEpoch.current++; workEpoch.current++; setScope(n => n + 1); forget('context'); setData(undefined); setContext(undefined); setDepartment(''); setReady(false); };
+  // A refused read: forget what is shown and read again the departments the person still has.
+  const denied = () => { deny(); void load(); void loadContext(''); };
   const load = async () => {
     const current = workEpoch.current;
     const value = await read<WorkStatus>('work', async () => undefined);
     if (current !== workEpoch.current) return;
-    if (value?.error === 'department_not_allowed') { deny(); setError('noDepartments'); return; }
+    if (refused(value)) { deny(); setError('noDepartments'); return; }
     if (!value || value.error) setError('workError'); else { setError(''); setData(value); }
   };
   const loadContext = async (id:string) => {
@@ -30,7 +32,7 @@ export function Work({anchor}:{anchor?:{department:string; objective:string; lev
     const value = await read<BizSnapshot>(`context?department=${encodeURIComponent(id)}`, async () => undefined);
     if (current !== contextEpoch.current) return;
     // The selected department may no longer be the person's: start again from their own.
-    if (value?.error === 'department_not_allowed') { deny(); if (id) { void load(); void loadContext(''); } else setError('noDepartments'); return; }
+    if (refused(value)) { deny(); if (id) { void load(); void loadContext(''); } else setError('noDepartments'); return; }
     if (!value || !Array.isArray(value.departments)) { setError('workError'); return; }
     setContext(value); setDepartment(value.department || id); setReady(true);
   };
@@ -43,8 +45,8 @@ export function Work({anchor}:{anchor?:{department:string; objective:string; lev
     {skipped > 0 && <Notice tone="warn">{t('biz.workSkipped', {count: skipped})}</Notice>}
     {uncertain > 0 && <Notice tone="warn">{t('biz.workUncertainNotice', {count: uncertain})}</Notice>}
     <Routing status={data} departments={readable} reload={load} />
-    <Requests key={`requests-${scope}`} departments={readable} entries={entries} refresh={refresh} onDenied={() => { deny(); void load(); void loadContext(''); }} />
-    <NewRequest key={`new-${scope}`} context={context} departments={readable} preset={anchor} identity={data.identity} department={department} ready={ready}
+    <Requests key={`requests-${scope}`} departments={readable} entries={entries} refresh={refresh} onDenied={denied} />
+    <NewRequest key={`new-${scope}`} context={context} departments={readable} preset={anchor} onDenied={denied} identity={data.identity} department={department} ready={ready}
       onDepartment={id => { setDepartment(id); if (id) void loadContext(id); else setReady(false); }}
       onCreated={async () => { setRefresh(n => n + 1); await load(); }} />
   </>;

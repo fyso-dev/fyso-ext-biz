@@ -3,7 +3,7 @@ import { useTranslation } from "@fyso/panel";
 import { External, RelTime, useDaguAction, useStore } from "@fyso/panel";
 import type { BizDepartmentView, BizSnapshot } from "../api/biz";
 import { Empty, Loading, Notice } from "../components/ui";
-import { forget, read, remember, remembered } from "../api/read";
+import { forget, read, refused, remember, remembered } from "../api/read";
 import { LeverDetail, type LeverAnchor } from "./Lever";
 import { CLOSED_REQUEST, LEVER_TONE, REQUEST_TONE, TONE } from "./tones";
 
@@ -14,7 +14,7 @@ const initials = (name:string) => name.split(/\s+/).filter(Boolean).slice(0, 2).
 /**
  * A department's dashboard, read-only: KPIs, objectives with progress, levers (each opens its detail), open requests, the
  * department's local bots and, when Biz offers them, its people. The extension serves only the departments the signed-in
- * person has (`department_not_allowed` otherwise); a read-only role sees everything and no write action.
+ * person has (`department_not_allowed` otherwise, or `tool_denied` on a read the person's scope no longer covers: both are a refusal); a read-only role sees everything and no write action.
  */
 export function Business({onContext, bizUrl, onOpenWork, onAdvance}:{onContext:(data:BizSnapshot|undefined)=>void; bizUrl?:string; onOpenWork?:()=>void; onAdvance?:(anchor:LeverAnchor)=>void}) {
   const {t, i18n} = useTranslation();
@@ -45,7 +45,7 @@ export function Business({onContext, bizUrl, onOpenWork, onAdvance}:{onContext:(
     setExtra(undefined); setExtraFailed(false);
     const result = await read<BizDepartmentView>(`department?department=${encodeURIComponent(id)}`, async()=>undefined);
     if (current !== extraEpoch.current) return;
-    if (result?.error === "department_not_allowed") { deny(); void refresh(""); return; }
+    if (refused(result)) { deny(); void refresh(""); return; }
     if (!result || result.error || !Array.isArray(result.levers)) { setExtraFailed(true); return; }
     setExtra(result);
   };
@@ -61,7 +61,7 @@ export function Business({onContext, bizUrl, onOpenWork, onAdvance}:{onContext:(
     if (current !== epoch.current) return;
     setLoading(false);
     // A department remembered from an earlier visit may no longer be the person's: show nothing of it and start again from their own.
-    if (result?.error === "department_not_allowed") {
+    if (refused(result)) {
       deny();
       if (id) void refresh(""); else setFailed("biz.noDepartments");
       return;
