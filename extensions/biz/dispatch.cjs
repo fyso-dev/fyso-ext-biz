@@ -14,10 +14,10 @@ const destination = value => {
  * Where each department's requests go: `{default, departments:{<id>:{kind,target}}}`, or null when disabled.
  * The file written before departments existed (`{enabled, kind, target}`) reads as that target being the default.
  */
-function config(root) {
+function parse(text) {
+  if (text === null) return null;
   let data;
-  try { data = JSON.parse(fs.readFileSync(path.join(root, 'project/biz-dispatch.json'), 'utf8')); }
-  catch (e) { if (e.code === 'ENOENT') return null; throw Error('invalid_dispatch_config'); }
+  try { data = JSON.parse(text); } catch { throw Error('invalid_dispatch_config'); }
   if (!data || typeof data !== 'object' || data.enabled !== true) return null;
   if (data.kind !== undefined || data.target !== undefined) return {default:destination({kind:data.kind, target:data.target}), departments:{}};
   const map = data.departments ?? {};
@@ -29,6 +29,12 @@ function config(root) {
   const fallback = data.default === undefined || data.default === null ? null : destination(data.default);
   if (!fallback && !Object.keys(departments).length) return null;
   return {default:fallback, departments};
+}
+function config(root) {
+  let text;
+  try { text = fs.readFileSync(path.join(root, 'project/biz-dispatch.json'), 'utf8'); }
+  catch (e) { if (e.code === 'ENOENT') return null; throw Error('invalid_dispatch_config'); }
+  return parse(text);
 }
 function dir(env) {
   if (!env.FYSO_DATA) throw Error('missing_project_data');
@@ -99,12 +105,13 @@ async function dispatch({env = process.env, mcp, deliver = send, now = () => new
   return {enabled:true, sent, uncertain, skipped:skipped.length};
 }
 function status(env = process.env) {
-  const routes = config(env.FYSO_ROOT); let files = [], skipped = [];
+  // One read feeds both the routes and the revision, so a save landing meanwhile cannot pair old routes with a new revision.
+  let text = null; try { text = fs.readFileSync(path.join(env.FYSO_ROOT, 'project/biz-dispatch.json'), 'utf8'); } catch (e) { if (e.code !== 'ENOENT') throw Error('invalid_dispatch_config'); }
+  const routes = parse(text); let files = [], skipped = [];
   try { files = fs.readdirSync(dir(env)).filter(f => /^[a-f0-9]{64}\.json$/.test(f)); } catch (e) { if (e.code !== 'ENOENT') throw e; }
   try { skipped = JSON.parse(fs.readFileSync(path.join(dir(env), 'skipped.json'), 'utf8')).items.filter(item => typeof item?.id === 'string'); } catch { /* none recorded yet */ }
   const entries = files.map(f => { try { return JSON.parse(fs.readFileSync(path.join(dir(env),f),'utf8')); } catch { return null; } }).filter(Boolean);
   // Lazy: dispatch-config.cjs (SQLite lock) is only needed by the panel's save, not by the polling workflow.
-  let text = null; try { text = fs.readFileSync(path.join(env.FYSO_ROOT, 'project/biz-dispatch.json'), 'utf8'); } catch { /* none: revision '' */ }
   return {revision:require('./dispatch-config.cjs').revisionOf(text), enabled:!!routes, target:routes?.default ?? null, default:routes?.default ?? null, departments:routes?.departments ?? {}, skipped:routes ? skipped : [],
     entries:entries.sort((a,b) => String(b.at).localeCompare(String(a.at))).slice(0,100)};
 }

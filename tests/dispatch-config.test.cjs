@@ -203,6 +203,30 @@ test('a form loaded before another save cannot revert it: its revision is stale,
   assert.deepEqual(await post({target: 'bot-1', departments: {}, revision: revisionOf(project.readFile(config))}), {ok: true});
 });
 
+test('status reads the dispatch file once: a save landing during the load cannot pair old routes with a new revision', async t => {
+  const {project, git, env} = fixture(t);
+  t.mock.method(globalThis, 'fetch', async () => Response.json({bots: [{id: 'bot-1'}, {id: 'bot-2'}, {id: 'bot-3'}]}));
+  const {status} = require('../extensions/biz/dispatch.cjs');
+  assert.deepEqual(await configure(env, {request: {target: 'bot-1', departments: {d1: 'bot-1', d2: 'bot-2'}}}), {ok: true});
+  const file = project.path(config), real = fs.readFileSync;
+  const changed = JSON.stringify({enabled: true, default: 'bot-1', departments: {d1: 'bot-3', d2: 'bot-2'}}) + '\n';
+  // Another save (Dagu) lands right after the first read of the file inside status().
+  let reads = 0;
+  const spy = t.mock.method(fs, 'readFileSync', (...args) => {
+    const text = real(...args);
+    if (args[0] === file && reads++ === 0) fs.writeFileSync(file, changed);
+    return text;
+  });
+  const loaded = status(env);
+  spy.mock.restore();
+  assert.equal(reads, 1, 'the file is read once');
+  assert.deepEqual(loaded.departments, {d1: {kind: 'bot', target: 'bot-1'}, d2: {kind: 'bot', target: 'bot-2'}});
+  assert.notEqual(loaded.revision, revisionOf(changed), 'the revision is that of the content whose routes were returned');
+  // Saving d2 only, from what was loaded, must not revert d1: the stale revision makes it config_changed.
+  await assert.rejects(configure(env, {request: {target: 'bot-1', departments: {d1: 'bot-1', d2: 'bot-3'}, revision: loaded.revision}}), {message: 'config_changed'});
+  assert.deepEqual(JSON.parse(project.readFile(config)).departments, {d1: 'bot-3', d2: 'bot-2'});
+});
+
 test('a second save keeps the room as the default, whichever shape the previous file has', async t => {
   const {project, git, env} = fixture(t);
   t.mock.method(globalThis, 'fetch', async () => Response.json({bots: [{id: 'b'}, {id: 'c'}]}));
