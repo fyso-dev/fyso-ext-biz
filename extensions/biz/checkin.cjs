@@ -26,12 +26,14 @@ const dir = env => {
 const key = (origin, id) => createHash('sha256').update(JSON.stringify(['checkin', origin, id])).digest('hex');
 const record = (file, value, flags = 'w') => fs.writeFileSync(file, JSON.stringify(value), {mode: 0o600, flag: flags});
 
-/** The check-in to prepare for an objective: the overdue one, else the pending one that is due today or before. */
-function dueCheckin(checkins, today) {
+/** The due check-ins of an objective, in the order to prepare them: the overdue ones, then the pending ones due today or before, oldest first. */
+function dueCheckins(checkins, today) {
   const due = list(checkins).filter(c => DUE.has(c?.estado) && ID.test(c?.id ?? '') && /^\d{4}-\d{2}-\d{2}$/.test(c?.esperado_en ?? '')
     && (c.estado === 'vencido' || c.esperado_en <= today));
-  return due.sort((a, b) => (a.estado === 'vencido' ? 0 : 1) - (b.estado === 'vencido' ? 0 : 1) || a.esperado_en.localeCompare(b.esperado_en))[0] ?? null;
+  return due.sort((a, b) => (a.estado === 'vencido' ? 0 : 1) - (b.estado === 'vencido' ? 0 : 1) || a.esperado_en.localeCompare(b.esperado_en));
 }
+/** The check-in to prepare first for an objective. */
+const dueCheckin = (checkins, today) => dueCheckins(checkins, today)[0] ?? null;
 
 /** The message for the bot. Only identifiers and dates: the objective's own text is read from Biz as data. */
 function message({origin, department, objective, checkin}) {
@@ -74,12 +76,17 @@ async function checkin({env = process.env, mcp, deliver = dispatch.send, now = (
       .filter(o => ID.test(o?.id ?? '') && (!o.departamento_id || o.departamento_id === department.id)).slice(0, MAX_OBJECTIVES);
     for (const objective of objectives) {
       if (attempted >= MAX_PER_RUN) { skipped.push({department: department.id, reason: 'run_limit'}); break; }
-      const found = dueCheckin(await mcp.call('listar_checkins', {objetivo_id: objective.id}), today);
-      if (!found) continue;
+      const candidates = dueCheckins(await mcp.call('listar_checkins', {objetivo_id: objective.id}), today);
+      if (!candidates.length) continue;
       due++;
-      const file = path.join(directory, key(env.FYSO_BIZ_URL || '', found.id) + '.json');
-      const entry = {id: found.id, objective: objective.id, department: department.id, target, state: 'uncertain', at: now().toISOString()};
-      try { record(file, entry, 'wx'); } catch (error) { if (error.code === 'EEXIST') continue; throw error; }
+      // One prompt per objective per run: a check-in already asked in an earlier run must not hide the objective's other due ones.
+      let found = null, file, entry;
+      for (const candidate of candidates) {
+        file = path.join(directory, key(env.FYSO_BIZ_URL || '', candidate.id) + '.json');
+        entry = {id: candidate.id, objective: objective.id, department: department.id, target, state: 'uncertain', at: now().toISOString()};
+        try { record(file, entry, 'wx'); found = candidate; break; } catch (error) { if (error.code !== 'EEXIST') throw error; }
+      }
+      if (!found) continue;
       attempted++;
       try {
         const receipt = await deliver(target, env.FYSO_OMB_PORT, found.id, {scope: 'biz_checkin', message: message({origin, department: department.id, objective: objective.id, checkin: found})});

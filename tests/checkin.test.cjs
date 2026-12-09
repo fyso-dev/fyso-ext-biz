@@ -51,6 +51,16 @@ test('asks the department bot once per due check-in, with the link, and never tw
   assert.deepEqual([...new Set(mcp.calls.map(c => c[0]))].sort(), ['contexto', 'listar_checkins', 'listar_objetivos']);
 });
 
+test('an objective with several due check-ins is asked one per run, in priority order, each exactly once', async () => {
+  const {env} = fixture();
+  const mcp = remote({objectives: {d1: ['o1']}, checkins: {o1: [due('second', {esperado_en: '2026-12-05'}), due('first', {estado: 'vencido', esperado_en: '2026-12-01'})]}});
+  const sent = [], deliver = async (target, port, id) => { sent.push(id); return {}; };
+  const runs = [];
+  for (let i = 0; i < 3; i++) runs.push(await checkin({env, mcp, deliver, now: NOW}));
+  assert.deepEqual(sent, ['first', 'second']);
+  assert.deepEqual(runs.map(r => [r.due, r.sent]), [[1, 1], [1, 1], [1, 0]]);
+});
+
 test('an ambiguous handoff is recorded and not retried', async () => {
   const {env} = fixture(); let count = 0;
   const mcp = remote({objectives: {d1: ['o1']}, checkins: {o1: [due('c1')]}});

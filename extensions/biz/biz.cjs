@@ -270,7 +270,12 @@ async function anchorBelongs(mcp, {department:id, objective, kr, lever}) {
   await mcp.initialize();
   const found = list((await mcp.call('contexto', {departamento_id:id})).objetivos).find(o=>o.id === objective);
   if (!found) return false;
-  if (kr) return list(found.keyResults).some(k=>k.id === kr);
+  if (kr) {
+    // The real `contexto` gives `key_results` as a count, not a list: the KRs come from `listar_objetivos` (as in `collect`).
+    const answer = await mcp.call('listar_objetivos', {departamento_id:id});
+    const detail = list(answer?.objetivos ?? answer).find(o=>o?.id === objective && (!o.departamento_id || o.departamento_id === id));
+    return list(detail?.keyResults).some(k=>k.id === kr);
+  }
   if (lever) return list((await mcp.call('vision_objetivo', {objetivo_id:objective})).palancas).some(p=>p.id === lever);
   return true;
 }

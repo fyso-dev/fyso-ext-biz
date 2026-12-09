@@ -1,6 +1,6 @@
 const {test} = require('node:test');
 const assert = require('node:assert/strict');
-const {client,collect,endpoint,vision,failureOf,krProgress,normalizeVision} = require('../extensions/biz/biz.cjs');
+const {anchorBelongs,client,collect,endpoint,vision,failureOf,krProgress,normalizeVision} = require('../extensions/biz/biz.cjs');
 const text = data=>({content:[{type:'text',text:JSON.stringify(data)}]});
 function fixture({deny=false,sse=false}={}) {
   const calls=[];
@@ -65,6 +65,23 @@ test('key results come from listar_objetivos, matching the real contexto and lis
   assert.equal(data.capabilities.keyResults,'available');
   assert.equal(data.objectives[0].progress,0.5);
   assert.equal(data.objectives[0].keyResults.length,1);assert.equal(data.objectives[0].keyResults[0].id,'kr1');assert.equal(data.objectives[0].keyResults[0].progress,0.5);
+});
+
+test('anchorBelongs reads a KR from listar_objetivos, since the real contexto only counts key_results',async()=>{
+  const mcp=(shape=a=>a)=>({initialize:async()=>{},call:async(name,args)=>{
+    if(name==='contexto')return {departamento:{id:'d1'},objetivos:[{id:'o1',key_results:1},{id:'o2',key_results:1}]};
+    assert.deepEqual(args,{departamento_id:'d1'});
+    return shape([{id:'o1',keyResults:[{id:'kr1'}]},{id:'o2',departamento_id:'d1',keyResults:[{id:'kr2'}]},{id:'o3',departamento_id:'d9',keyResults:[{id:'kr3'}]}]);
+  }});
+  for(const shape of [a=>a,a=>({objetivos:a})]){
+    assert.equal(await anchorBelongs(mcp(shape),{department:'d1',objective:'o1',kr:'kr1'}),true);
+    assert.equal(await anchorBelongs(mcp(shape),{department:'d1',objective:'o2',kr:'kr2'}),true);
+    assert.equal(await anchorBelongs(mcp(shape),{department:'d1',objective:'o1',kr:'kr2'}),false,'a KR of another objective');
+    assert.equal(await anchorBelongs(mcp(shape),{department:'d1',objective:'o3',kr:'kr3'}),false,'an objective that contexto does not list for the department');
+    assert.equal(await anchorBelongs(mcp(shape),{department:'d1',objective:'o1'}),true);
+  }
+  const missing={initialize:async()=>{},call:async name=>name==='contexto'?{departamento:{id:'d1'},objetivos:[{id:'o1'}]}:[]};
+  assert.equal(await anchorBelongs(missing,{department:'d1',objective:'o1',kr:'kr1'}),false,'an objective listar_objetivos does not return');
 });
 
 test('a panel action failure is coded: its own codes stay, an HTTP error keeps its status, anything else is not "could not reach Biz"',()=>{

@@ -23,16 +23,18 @@ function fakeBiz({people = false, framework = false} = {}) {
     if (method === 'notifications/initialized') return new Response(null, {status:202});
     let result;
     if (method === 'initialize') result = {protocolVersion:'2025-03-26'};
-    if (method === 'tools/list') result = {tools:[{name:'contexto'}, {name:'vision_objetivo', annotations:{readOnlyHint:true}}, {name:'solicitudes_disponibles'}, {name:'crear_solicitud'},
+    if (method === 'tools/list') result = {tools:[{name:'contexto'}, {name:'listar_objetivos'}, {name:'vision_objetivo', annotations:{readOnlyHint:true}}, {name:'solicitudes_disponibles'}, {name:'crear_solicitud'},
       ...(people ? [{name:'listar_personas_departamento'}] : []), ...(framework ? [{name:'departamentos_framework'}] : [])]};
     if (method === 'tools/call') {
       const {name, arguments:args} = params; calls.push([name, args]);
       if (name === 'contexto') {
         const dept = [A, B].find(d => d.id === args.departamento_id);
         result = text(dept ? {organizacion:'Acme', departamento:{id:dept.id, nombre:dept.name}, departamentos_disponibles:[A, B].filter(d => d !== dept).map(d => ({id:d.id, nombre:d.name})), kpis:[],
-          objetivos:[{id:`o-${dept.id}`, nombre:`Obj ${dept.name}`, keyResults:[{id:`kr-${dept.id}`, nombre:'KR', valor_inicial:80, valor_actual:90, meta:100}]}]}
+          objetivos:[{id:`o-${dept.id}`, nombre:`Obj ${dept.name}`, key_results:1}]}
           : {organizacion:'Acme', departamentos_disponibles:[{id:A.id, nombre:A.name}, {id:B.id, nombre:B.name}]});
       }
+      // The real contexto only counts key results; they come from listar_objetivos.
+      if (name === 'listar_objetivos') result = text([{id:`o-${args.departamento_id}`, departamento_id:args.departamento_id, nombre:'Obj', keyResults:[{id:`kr-${args.departamento_id}`, nombre:'KR', valor_inicial:80, valor_actual:90, meta:100}]}]);
       if (name === 'vision_objetivo') result = text({objetivo:{id:args.objetivo_id, nombre:'Obj'}, palancas:[{...lever, id:`p-${args.objetivo_id}`}], decisionesAbiertas:[]});
       if (name === 'solicitudes_disponibles') result = text({agente:'Project', solicitudes:[
         {id:'r-A', titulo:'De Ventas', agenteDestino:'Project', departamentoId:A.id}, {id:'r-B', titulo:'De Producto', agenteDestino:'Project', departamentoId:B.id}]});

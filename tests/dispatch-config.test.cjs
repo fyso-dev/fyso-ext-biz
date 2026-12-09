@@ -3,7 +3,7 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const {execFileSync} = require('node:child_process');
 const {spawn, spawnSync} = require('node:child_process');
-const {configure} = require('../extensions/biz/dispatch-config.cjs');
+const {configure, lock, unlock} = require('../extensions/biz/dispatch-config.cjs');
 const {tempProject} = require('./helpers/index.cjs');
 const {Readable} = require('node:stream');
 const {api} = require('../extensions/biz/api.cjs');
@@ -298,9 +298,12 @@ test('a save in another process that outlives the old 60 s threshold keeps its l
   assert.deepEqual(JSON.parse(project.readFile(config)).departments, {d1: 'bot-2'});
 });
 
+// A pid that belonged to a process that has exited.
+const deadPid = () => spawnSync(process.execPath, ['-e', 'process.stdout.write(String(process.pid))'], {encoding: 'utf8'}).stdout;
+
 test('a lockfile whose recorded pid is dead is taken over at once, whatever its age', async t => {
   const {project, git, env} = committed(t);
-  const dead = spawnSync(process.execPath, ['-e', 'process.stdout.write(String(process.pid))'], {encoding: 'utf8'}).stdout;
+  const dead = deadPid();
   fs.writeFileSync(project.path(lockfile), dead);
   assert.deepEqual(await configure({...env, FYSO_BIZ_TARGET: 'bot-1', FYSO_BIZ_DEPARTMENTS: 'd1:bot-2'}, {lockWait: 1000}), {ok: true});
   assert.equal(fs.existsSync(project.path(lockfile)), false);
@@ -314,4 +317,49 @@ test('a lockfile with a live pid is never taken over by age', async t => {
   fs.utimesSync(project.path(lockfile), old, old);
   await assert.rejects(configure({...env, FYSO_BIZ_TARGET: 'bot-1', FYSO_BIZ_DEPARTMENTS: 'd1:bot-2'}, {lockWait: 100}), {message: 'config_busy'});
   assert.equal(fs.readFileSync(project.path(lockfile), 'utf8'), String(process.ppid));
+});
+
+test('two waiters reclaiming the same dead owner\'s lock both acquire in turn, never together, and leave no lockfile', async t => {
+  const {project} = committed(t);
+  fs.writeFileSync(project.path(lockfile), `${deadPid()}:abc123`);
+  let inside = 0, peak = 0, acquired = 0;
+  const waiter = async () => {
+    const mine = await lock(project.path(config), 2000);
+    acquired++; inside++; peak = Math.max(peak, inside);
+    await sleep(60);
+    inside--; unlock(mine);
+  };
+  await Promise.all([waiter(), waiter()]);
+  assert.deepEqual([acquired, peak], [2, 1]);
+  assert.equal(fs.existsSync(project.path(lockfile)), false);
+  assert.equal(fs.existsSync(project.path(lockfile + '.reclaim')), false, 'the reclaim guard is always removed');
+});
+
+test('a lock that names this process but a token it does not hold is a leftover and is reclaimed; one it holds is not', async t => {
+  const {project, env} = committed(t);
+  fs.writeFileSync(project.path(lockfile), `${process.pid}:notheld`);
+  assert.deepEqual(await configure({...env, FYSO_BIZ_TARGET: 'bot-1', FYSO_BIZ_DEPARTMENTS: 'd1:bot-2'}, {lockWait: 1000}), {ok: true});
+  assert.equal(fs.existsSync(project.path(lockfile)), false);
+  const mine = await lock(project.path(config), 100);
+  await assert.rejects(lock(project.path(config), 100), {message: 'config_busy'});
+  assert.equal(fs.readFileSync(project.path(lockfile), 'utf8'), mine.owner, 'a live lock of this process is left alone');
+  // A release never removes a lock that is not its own (the content changed under it).
+  fs.writeFileSync(project.path(lockfile), `${process.ppid}:other`);
+  unlock(mine);
+  assert.equal(fs.readFileSync(project.path(lockfile), 'utf8'), `${process.ppid}:other`);
+});
+
+test('a reclaim guard left by a dead reclaimer does not block forever, but a fresh one is respected', async t => {
+  const {project} = committed(t);
+  const guard = project.path(lockfile + '.reclaim');
+  fs.writeFileSync(project.path(lockfile), `${deadPid()}:abc123`);
+  fs.writeFileSync(guard, '');
+  await assert.rejects(lock(project.path(config), 100), {message: 'config_busy'});
+  assert.ok(fs.existsSync(project.path(lockfile)), 'nothing is reclaimed while another reclaim is running');
+  const old = new Date(Date.now() - 60000);
+  fs.utimesSync(guard, old, old);
+  const mine = await lock(project.path(config), 1000);
+  unlock(mine);
+  assert.equal(fs.existsSync(project.path(lockfile)), false);
+  assert.equal(fs.existsSync(guard), false);
 });

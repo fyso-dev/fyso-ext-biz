@@ -1,4 +1,4 @@
-const fs = require('node:fs'), path = require('node:path'), {execFileSync} = require('node:child_process');
+const fs = require('node:fs'), path = require('node:path'), {execFileSync} = require('node:child_process'), {randomBytes} = require('node:crypto');
 const ID = /^[A-Za-z0-9_-]{1,200}$/;
 /**
  * `project/biz-dispatch.json` maps each Biz department to the project bot that receives its requests, plus a default
@@ -44,42 +44,59 @@ function limit(request, previous, scope) {
 }
 /**
  * The panel and the Dagu workflow save from different processes, so an in-process queue is not enough: an exclusive
- * lockfile (O_EXCL) next to the config serialises the check, write and commit. The owner writes its pid into the file right
- * after creating it, and the lock is released only when the owner finishes or dies, never by age: a waiter takes it over only
- * when the recorded pid is no longer alive (a slow save keeps its lock however long it takes). A file that stays empty for over a
- * minute is also taken over: its creator died between creating and writing it. The lockfile is a different path than the
- * config, so it never dirties or enters its commit.
+ * lockfile (O_EXCL) next to the config serialises the check, write and commit. Node exposes no flock/fcntl without a native
+ * addon (and this repo has no runtime dependencies), so the lock is a file whose content is `<pid>:<token>`, a token unique to
+ * each acquisition. It is released only when the owner finishes or dies, never by age: a waiter takes it over only when the
+ * recorded pid is no longer alive (a slow save keeps its lock however long it takes), or when it names this very process but
+ * not a token it holds now (a leftover of this process can never be live). A file that stays empty or unparseable for over a
+ * minute is also taken over: its creator died between creating and writing it. The owner removes the lockfile only if it still
+ * holds its own content, so it never deletes a lock someone else took after reclaiming its own.
+ * Reclaiming is serialised by a short `.reclaim` guard (O_EXCL): under it the lockfile is re-read and unlinked only if it still
+ * equals what was judged stale. A lock is never renamed aside nor put back: that restored a lock another process had since
+ * replaced, leaving a live pid's lock nobody would release. The lockfile is a different
+ * path than the config, so it never dirties or enters its commit.
  */
 const alive = pid => { try { process.kill(pid, 0); return true; } catch (error) { return error.code === 'EPERM'; } };
 const ownerOf = lockfile => { try { return fs.readFileSync(lockfile, 'utf8'); } catch { return null; } };
-// Moves a dead owner's lockfile aside (atomic rename) so only one waiter reclaims it, and removes it only if it still holds
-// the content judged stale; if another waiter had already replaced it with a live lock, that lock is put back.
+const held = new Set(), GUARD_AGE = 10000;
+function stale(lockfile, seen) {
+  const pid = /^([1-9]\d*)(?::|$)/.exec(seen)?.[1];
+  if (pid) return +pid === process.pid ? !held.has(seen) : !alive(+pid);
+  try { return Date.now() - fs.statSync(lockfile).mtimeMs > 60000; } catch { return false; }
+}
 function reclaim(lockfile) {
   const seen = ownerOf(lockfile);
-  if (seen === null) return;
-  const pid = /^\d+$/.test(seen) ? +seen : 0;
-  let stale = false;
-  if (pid) stale = !alive(pid);
-  else try { stale = Date.now() - fs.statSync(lockfile).mtimeMs > 60000; } catch {}
-  if (!stale) return;
-  const aside = `${lockfile}.stale-${process.pid}-${Date.now()}-${Math.random().toString(36).slice(2)}`;
-  try { fs.renameSync(lockfile, aside); } catch { return; }
-  if (ownerOf(aside) === seen) { try { fs.unlinkSync(aside); } catch {} return; }
-  try { fs.linkSync(aside, lockfile); } catch {}
-  try { fs.unlinkSync(aside); } catch {}
+  if (seen === null || !stale(lockfile, seen)) return;
+  const guard = `${lockfile}.reclaim`;
+  let fd;
+  try { fd = fs.openSync(guard, 'wx', 0o600); }
+  catch (error) {
+    // Someone else is reclaiming; only a guard left by a holder that died mid-reclaim is removed (the next round retries).
+    if (error.code === 'EEXIST') try { if (Date.now() - fs.statSync(guard).mtimeMs > GUARD_AGE) fs.unlinkSync(guard); } catch {}
+    return;
+  }
+  try { if (ownerOf(lockfile) === seen) fs.unlinkSync(lockfile); } catch {}
+  finally { fs.closeSync(fd); try { fs.unlinkSync(guard); } catch {} }
 }
 async function lock(absolute, wait) {
   const lockfile = path.join(path.dirname(absolute), `.${path.basename(absolute)}.lock`), deadline = Date.now() + wait;
   for (;;) {
     try {
-      const fd = fs.openSync(lockfile, 'wx', 0o600);
-      try { fs.writeSync(fd, String(process.pid)); } catch (error) { fs.closeSync(fd); try { fs.unlinkSync(lockfile); } catch {} throw error; }
-      return {fd, lockfile};
+      const fd = fs.openSync(lockfile, 'wx', 0o600), owner = `${process.pid}:${randomBytes(8).toString('hex')}`;
+      try { fs.writeSync(fd, owner); } catch (error) { fs.closeSync(fd); try { fs.unlinkSync(lockfile); } catch {} throw error; }
+      held.add(owner);
+      return {fd, lockfile, owner};
     } catch (error) { if (error.code !== 'EEXIST') throw error; }
     reclaim(lockfile);
     if (Date.now() >= deadline) throw Error('config_busy');
     await new Promise(resolve => setTimeout(resolve, 25));
   }
+}
+function unlock({fd, lockfile, owner}) {
+  held.delete(owner);
+  fs.closeSync(fd);
+  // Only a lockfile still holding this acquisition's content is ours to remove.
+  if (ownerOf(lockfile) === owner) try { fs.unlinkSync(lockfile); } catch {}
 }
 /** `request`: `{target, departments: {<id>: <bot>}}`, or read from the Dagu parameters. `scope`: the viewer's (see `limit`). */
 async function configure(env = process.env, {scope = null, request, lockWait = 10000} = {}) {
@@ -104,7 +121,7 @@ async function configure(env = process.env, {scope = null, request, lockWait = 1
     if (!response.ok || bots.some(bot => !known.some(item => item.id === bot))) throw Error('invalid_bot');
   }
   // Held from the last check to the commit: another writer (the workflow runs in its own process) cannot commit in between and be overwritten.
-  const held = await lock(absolute, lockWait);
+  const mine = await lock(absolute, lockWait);
   try {
     // It may also have committed while the bots were checked, before the lock was ours: do not overwrite it.
     if (textOf(absolute) !== before) throw Error('config_changed');
@@ -119,11 +136,7 @@ async function configure(env = process.env, {scope = null, request, lockWait = 1
     git(['add','--',file]);
     git(['commit','--only','-m','biz: configure request dispatch','--',file]);
     return {ok:true};
-  } finally {
-    fs.closeSync(held.fd);
-    // Only a lockfile still holding this pid is ours to remove.
-    if (ownerOf(held.lockfile) === String(process.pid)) try { fs.unlinkSync(held.lockfile); } catch {}
-  }
+  } finally { unlock(mine); }
 }
 if (require.main === module) configure().then(r=>console.log(JSON.stringify(r))).catch(e=>{console.error(e.message);process.exitCode=1;});
-module.exports = {configure, limit, lock};
+module.exports = {configure, limit, lock, unlock};
