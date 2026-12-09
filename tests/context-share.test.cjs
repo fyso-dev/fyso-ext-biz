@@ -104,6 +104,35 @@ test('wiki pages are listed from project/wiki only, without hidden files, links 
   assert.deepEqual((await get(api({env:env(fs.mkdtempSync(path.join(os.tmpdir(), 'biz-empty-'))), transport:biz().transport}), '/wiki')).body.pages, []);
 });
 
+test('a linked wiki folder or linked project folder lists and reads nothing, a plain one still works', () => {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'biz-link-')), plain = project();
+  try {
+    const outside = path.join(tmp, 'outside');
+    fs.mkdirSync(outside);
+    fs.writeFileSync(path.join(outside, 'x.md'), '# fuera\n\nno');
+    // `project/wiki` is a link to a folder outside.
+    const wikiLinked = path.join(tmp, 'wiki-linked');
+    fs.mkdirSync(path.join(wikiLinked, 'project'), {recursive:true});
+    fs.symlinkSync(outside, path.join(wikiLinked, 'project/wiki'));
+    // `project` itself is a link to a folder holding `wiki/`.
+    const holder = path.join(tmp, 'holder');
+    fs.mkdirSync(path.join(holder, 'wiki'), {recursive:true});
+    fs.writeFileSync(path.join(holder, 'wiki/x.md'), '# fuera\n\nno');
+    const projectLinked = path.join(tmp, 'project-linked');
+    fs.mkdirSync(projectLinked);
+    fs.symlinkSync(holder, path.join(projectLinked, 'project'));
+    for (const root of [wikiLinked, projectLinked]) {
+      assert.deepEqual(share.listPages({FYSO_ROOT:root}), [], root);
+      assert.equal(share.readPage('x.md', {FYSO_ROOT:root}), null, root);
+    }
+    assert.deepEqual(share.listPages({FYSO_ROOT:plain}), ['ventas/webinar.md']);
+    assert.equal(share.readPage('ventas/webinar.md', {FYSO_ROOT:plain}).path, 'ventas/webinar.md');
+  } finally {
+    fs.rmSync(tmp, {recursive:true, force:true});
+    fs.rmSync(plain, {recursive:true, force:true});
+  }
+});
+
 test('a page proposal is its heading and first paragraph, and traversal never reaches a file outside the wiki', async () => {
   const root = project({'larga.md':`---\ntitle: x\n---\n# Larga\n\n${'palabra '.repeat(900)}`});
   fs.writeFileSync(path.join(root, 'secret.md'), '# Secreto\n\nfuera del wiki');

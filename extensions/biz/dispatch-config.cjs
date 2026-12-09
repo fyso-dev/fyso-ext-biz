@@ -43,18 +43,22 @@ function limit(request, previous, scope) {
   return {target:request.target, departments, kept};
 }
 /**
- * The panel and the Dagu workflow save from different processes, so an in-process queue is not enough: an exclusive
- * lockfile (O_EXCL) next to the config serialises the check, write and commit. Node exposes no flock/fcntl without a native
- * addon (and this repo has no runtime dependencies), so the lock is a file whose content is `<pid>:<token>`, a token unique to
- * each acquisition. It is released only when the owner finishes or dies, never by age: a waiter takes it over only when the
- * recorded pid is no longer alive (a slow save keeps its lock however long it takes), or when it names this very process but
- * not a token it holds now (a leftover of this process can never be live). A file that stays empty or unparseable for over a
- * minute is also taken over: its creator died between creating and writing it. The owner removes the lockfile only if it still
- * holds its own content, so it never deletes a lock someone else took after reclaiming its own.
+ * The panel and the Dagu workflow save from different processes, so an in-process queue is not enough: a lockfile next to the
+ * config serialises the check, write and commit. Node exposes no flock/fcntl without a native addon (and this repo has no runtime
+ * dependencies), so the kernel cannot release it when its owner dies; liveness is the recorded pid instead. The content is
+ * `<pid>:<token>`, a token unique to each acquisition, and the file is never observable empty: the owner writes it to a unique
+ * temporary file in the same directory and `link(2)`s it to the lockfile, which fails with EEXIST if the lock is held and is
+ * atomic otherwise (the temporary file is removed either way). A plain `open(O_EXCL)` then `write` left a live lock empty for a
+ * moment, and a waiter judging an old empty one stale could delete it. The lock is released only when the owner finishes or
+ * dies, never by age: a waiter takes it over only when the recorded pid is no longer alive (a slow save keeps its lock however
+ * long it takes), or when it names this very process but not a token it holds now (a leftover of this process can never be
+ * live). An empty or unparseable file can only be a leftover of an older version (or of an editor): it is taken over once it is
+ * over a minute old. The owner removes the lockfile only if it still holds its own content, so it never deletes a lock someone
+ * else took after reclaiming its own.
  * Reclaiming is serialised by a short `.reclaim` guard (O_EXCL): under it the lockfile is re-read and unlinked only if it still
- * equals what was judged stale. A lock is never renamed aside nor put back: that restored a lock another process had since
- * replaced, leaving a live pid's lock nobody would release. The lockfile is a different
- * path than the config, so it never dirties or enters its commit.
+ * equals what was judged stale, which is unambiguous because every lock this code creates has unique content. A lock is never
+ * renamed aside nor put back: that restored a lock another process had since replaced, leaving a live pid's lock nobody would
+ * release. The lockfile is a different path than the config, so it never dirties or enters its commit.
  */
 const alive = pid => { try { process.kill(pid, 0); return true; } catch (error) { return error.code === 'EPERM'; } };
 const ownerOf = lockfile => { try { return fs.readFileSync(lockfile, 'utf8'); } catch { return null; } };
@@ -81,20 +85,18 @@ function reclaim(lockfile) {
 async function lock(absolute, wait) {
   const lockfile = path.join(path.dirname(absolute), `.${path.basename(absolute)}.lock`), deadline = Date.now() + wait;
   for (;;) {
-    try {
-      const fd = fs.openSync(lockfile, 'wx', 0o600), owner = `${process.pid}:${randomBytes(8).toString('hex')}`;
-      try { fs.writeSync(fd, owner); } catch (error) { fs.closeSync(fd); try { fs.unlinkSync(lockfile); } catch {} throw error; }
-      held.add(owner);
-      return {fd, lockfile, owner};
-    } catch (error) { if (error.code !== 'EEXIST') throw error; }
+    const token = randomBytes(8).toString('hex'), owner = `${process.pid}:${token}`, temporary = `${lockfile}.${process.pid}.${token}.tmp`;
+    fs.writeFileSync(temporary, owner, {flag:'wx', mode:0o600});
+    try { fs.linkSync(temporary, lockfile); held.add(owner); return {lockfile, owner}; }
+    catch (error) { if (error.code !== 'EEXIST') throw error; }
+    finally { try { fs.unlinkSync(temporary); } catch {} }
     reclaim(lockfile);
     if (Date.now() >= deadline) throw Error('config_busy');
     await new Promise(resolve => setTimeout(resolve, 25));
   }
 }
-function unlock({fd, lockfile, owner}) {
+function unlock({lockfile, owner}) {
   held.delete(owner);
-  fs.closeSync(fd);
   // Only a lockfile still holding this acquisition's content is ours to remove.
   if (ownerOf(lockfile) === owner) try { fs.unlinkSync(lockfile); } catch {}
 }

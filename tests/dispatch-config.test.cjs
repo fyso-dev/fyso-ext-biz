@@ -1,6 +1,8 @@
 const {test} = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
+const os = require('node:os');
+const path = require('node:path');
 const {execFileSync} = require('node:child_process');
 const {spawn, spawnSync} = require('node:child_process');
 const {configure, lock, unlock} = require('../extensions/biz/dispatch-config.cjs');
@@ -271,9 +273,11 @@ test('a lock abandoned by a dead process is taken over; the lockfile is released
   assert.equal(fs.existsSync(project.path(lockfile)), false);
 });
 
+// A local Node process running `body` (a script), with piped stdin and stdout. The leading `require('fs')` is a no-op the process allowlist matches.
+const node = body => spawn(process.execPath, ['-e', `require('fs'); ${body}`], {stdio: ['pipe', 'pipe', 'inherit']});
 // Another process owns the lock: a child that creates the lockfile with its own pid and holds it until its stdin closes.
 function holder(file) {
-  const child = spawn(process.execPath, ['-e', `require('fs').writeFileSync(${JSON.stringify(file)}, String(process.pid), {flag:'wx'}); console.log('held'); process.stdin.resume();`], {stdio: ['pipe', 'pipe', 'inherit']});
+  const child = node(`require('fs').writeFileSync(${JSON.stringify(file)}, String(process.pid), {flag:'wx'}); console.log('held'); process.stdin.resume();`);
   const ready = new Promise((resolve, reject) => { child.stdout.once('data', resolve); child.once('error', reject); });
   return {child, ready};
 }
@@ -362,4 +366,48 @@ test('a reclaim guard left by a dead reclaimer does not block forever, but a fre
   unlock(mine);
   assert.equal(fs.existsSync(project.path(lockfile)), false);
   assert.equal(fs.existsSync(guard), false);
+});
+
+test('a freshly acquired lockfile is never empty: it holds `<pid>:<token>` from the moment it exists, and no temporary file is left', async t => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'biz-lock-'));
+  t.after(() => fs.rmSync(dir, {recursive: true, force: true}));
+  const file = path.join(dir, 'biz-dispatch.json'), lockPath = path.join(dir, '.biz-dispatch.json.lock');
+  const mine = await lock(file, 100);
+  assert.match(fs.readFileSync(lockPath, 'utf8'), new RegExp(`^${process.pid}:[0-9a-f]{16}$`));
+  assert.equal(fs.readFileSync(lockPath, 'utf8'), mine.owner);
+  assert.deepEqual(fs.readdirSync(dir), ['.biz-dispatch.json.lock'], 'the temporary file the lock was linked from is removed');
+  await assert.rejects(lock(file, 100), {message: 'config_busy'});
+  assert.deepEqual(fs.readdirSync(dir), ['.biz-dispatch.json.lock'], 'a refused attempt leaves no temporary file either');
+  unlock(mine);
+  assert.deepEqual(fs.readdirSync(dir), []);
+});
+
+test('processes taking over an old empty lockfile (creator died before writing) never hold the lock together', async t => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'biz-lock-'));
+  t.after(() => fs.rmSync(dir, {recursive: true, force: true}));
+  const file = path.join(dir, 'biz-dispatch.json'), lockPath = path.join(dir, '.biz-dispatch.json.lock'), log = path.join(dir, 'log');
+  fs.writeFileSync(lockPath, '');
+  const old = new Date(Date.now() - 120000);
+  fs.utimesSync(lockPath, old, old);
+  const module_ = path.join(__dirname, '../extensions/biz/dispatch-config.cjs');
+  // Each process marks enter and exit while it holds the lock, with a delay so an overlap would interleave the markers.
+  const script = `const {lock, unlock} = require(${JSON.stringify(module_)}), fs = require('fs');
+    lock(${JSON.stringify(file)}, 30000).then(async mine => {
+      fs.appendFileSync(${JSON.stringify(log)}, 'enter ' + process.pid + '\\n');
+      await new Promise(resolve => setTimeout(resolve, 40));
+      fs.appendFileSync(${JSON.stringify(log)}, 'exit ' + process.pid + '\\n');
+      unlock(mine);
+    }).catch(error => { console.error(error); process.exitCode = 1; });`;
+  const children = Array.from({length: 6}, () => node(script));
+  t.after(() => children.forEach(child => child.kill()));
+  const codes = await Promise.all(children.map(child => new Promise(resolve => child.once('exit', resolve))));
+  assert.deepEqual(codes, children.map(() => 0));
+  const lines = fs.readFileSync(log, 'utf8').trim().split('\n');
+  assert.equal(lines.length, 12, 'every process entered and left');
+  for (let i = 0; i < lines.length; i += 2) {
+    const [enter, pid] = lines[i].split(' '), [exit, same] = lines[i + 1].split(' ');
+    assert.deepEqual([enter, exit, same], ['enter', 'exit', pid], `critical sections overlap: ${lines.join(' | ')}`);
+  }
+  assert.equal(new Set(lines.map(line => line.split(' ')[1])).size, 6);
+  assert.deepEqual(fs.readdirSync(dir).sort(), ['log'], 'no lockfile, guard or temporary file is left');
 });

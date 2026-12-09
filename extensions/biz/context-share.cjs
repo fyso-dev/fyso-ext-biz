@@ -14,6 +14,19 @@ const SHARE_REFUSALS = ['acceso_denegado', 'departamento_inexistente', 'parece_s
 
 const wikiRoot = (env = process.env) => path.resolve(env.FYSO_ROOT || process.cwd(), WIKI_DIR);
 
+/** The wiki folder, or null unless `project` and `project/wiki` are real directories (not links) under the project root. */
+function checkedWikiRoot(env = process.env) {
+  const base = path.resolve(env.FYSO_ROOT || process.cwd());
+  try {
+    let current = base;
+    for (const part of WIKI_DIR.split('/')) {
+      current = path.join(current, part);
+      if (!fs.lstatSync(current).isDirectory()) return null;
+    }
+    return current;
+  } catch { return null; }
+}
+
 /** A relative page path inside the wiki, or null: no traversal, no hidden or non-markdown file. */
 function safeRelative(value) {
   if (typeof value !== 'string' || !value || value.length > 300 || /[\0\\]/.test(value) || path.isAbsolute(value) || /^[a-z]:/i.test(value)) return null;
@@ -22,9 +35,10 @@ function safeRelative(value) {
   return /\.md$/i.test(value) ? parts.join('/') : null;
 }
 
-/** The markdown pages of the wiki, confined to its folder. Symbolic links are never followed. */
+/** The markdown pages of the wiki, confined to its folder. Symbolic links are never followed, the wiki root and `project` included. */
 function listPages(env = process.env) {
-  const root = wikiRoot(env), pages = [];
+  const root = checkedWikiRoot(env), pages = [];
+  if (!root) return pages;
   const walk = (dir, depth) => {
     let entries;
     try { entries = fs.readdirSync(dir, {withFileTypes: true}); } catch { return; }
@@ -40,12 +54,12 @@ function listPages(env = process.env) {
   return pages;
 }
 
-/** The content of one page, or null when it is not a regular markdown file inside the wiki. */
+/** The content of one page, or null when it is not a regular markdown file inside an unlinked wiki folder. */
 function readPage(relative, env = process.env) {
-  const safe = safeRelative(relative);
-  if (!safe) return null;
+  const safe = safeRelative(relative), checked = safe && checkedWikiRoot(env);
+  if (!checked) return null;
   try {
-    const root = fs.realpathSync(wikiRoot(env)), file = path.join(root, ...safe.split('/'));
+    const root = fs.realpathSync(checked), file = path.join(root, ...safe.split('/'));
     if (fs.lstatSync(file).isSymbolicLink()) return null;
     const real = fs.realpathSync(file), inside = path.relative(root, real);
     if (!inside || inside.startsWith('..') || path.isAbsolute(inside)) return null;

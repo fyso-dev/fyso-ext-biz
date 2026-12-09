@@ -52,7 +52,7 @@ const allowed = (scope, id) => !scope || scope.departments.has(id);
 const writable = (scope, id) => !scope || scope.departments.get(id)?.write === true;
 const refuse = () => Error('department_not_allowed');
 // A person with no department at all (an empty scope) reaches none of the department routes, and Biz is not contacted.
-const SCOPED_ROUTES = new Set(['GET /context', 'GET /department', 'GET /objective', 'GET /work', 'GET /requests', 'GET /request', 'GET /notes', 'GET /wiki', 'GET /wiki/page']);
+const SCOPED_ROUTES = new Set(['GET /teams', 'GET /context', 'GET /department', 'GET /objective', 'GET /work', 'GET /requests', 'GET /request', 'GET /notes', 'GET /wiki', 'GET /wiki/page']);
 // The departments the person may see, with their role, instead of every department the connection reaches.
 function scopedContext(data, scope) {
   if (data.department && !allowed(scope, data.department)) throw refuse();
@@ -95,10 +95,16 @@ function api({env = process.env, transport = fetch, now = Date.now, viewer = asy
       const credential = await biz.token(env);
       return biz.client(env.FYSO_BIZ_URL || '', credential.token, transport, {oauth:credential.oauth});
     }}),
-    'GET /teams': () => biz.overview(env, () => open()).catch(error => {
-      if (RETRY.has(error.message)) { reset(); return biz.overview(env, () => open()); }
-      throw error;
-    }),
+    // A viewer sees only the Biz teams of their departments (viewer.cjs `teams`: Biz team ids); an empty scope never gets here.
+    'GET /teams': async (query, scope) => {
+      const data = await biz.overview(env, () => open()).catch(error => {
+        if (RETRY.has(error.message)) { reset(); return biz.overview(env, () => open()); }
+        throw error;
+      });
+      if (!scope || !Array.isArray(data.teams)) return data;
+      const mine = new Set([...scope.departments.values()].flatMap(d => d.teams || []));
+      return {...data, teams:data.teams.filter(team => mine.has(team.id))};
+    },
     'GET /context': async (query, scope) => {
       let department = query.get('department') || '';
       if (scope) {
@@ -117,13 +123,12 @@ function api({env = process.env, transport = fetch, now = Date.now, viewer = asy
       return withMcp(mcp => biz.department(mcp, id, {root, teamIds:scope?.departments.get(id)?.teams}));
     },
     'GET /objective': async (query, scope) => {
-      const id = query.get('id') || '';
+      const id = query.get('id') || '', department = query.get('department') || '';
+      // Refused before Biz is contacted, so a forbidden department is never a connection failure.
+      if (!allowed(scope, department)) throw refuse();
       return withMcp(async mcp => {
         // The plan has no department of its own: the panel names it and Biz's context says whether the objective is its.
-        if (scope) {
-          const department = query.get('department') || '';
-          if (!allowed(scope, department) || !await biz.objectiveIn(mcp, department, id)) throw refuse();
-        }
+        if (scope && !await biz.objectiveIn(mcp, department, id)) throw refuse();
         return biz.vision(mcp, id);
       });
     },
@@ -230,8 +235,8 @@ function api({env = process.env, transport = fetch, now = Date.now, viewer = asy
         const scope = await scopeOf(req);
         if (!writable(scope, data.department)) throw refuse();
         const mcp = await open();
-        // The department, objective, KR and lever must agree: Biz resolves a lever or KR by itself, not by the department sent.
-        if (scope && (data.kr || data.lever) && !(typeof data.objective === 'string' && await biz.anchorBelongs(mcp, {department:data.department, objective:data.objective, kr:data.kr, lever:data.lever}))) throw refuse();
+        // The department, objective, KR and lever must agree, for administrators too: Biz resolves a lever or KR by itself, not by the department sent.
+        if ((data.kr || data.lever) && !(typeof data.objective === 'string' && await biz.anchorBelongs(mcp, {department:data.department, objective:data.objective, kr:data.kr, lever:data.lever}))) throw refuse();
         // `mine`: this environment's own agent. `department`: no destination, so an agent of a person who is Member or
         // Leader of the department takes it (Biz decides who; fyso-business #663).
         let destination = {};

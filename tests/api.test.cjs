@@ -99,9 +99,24 @@ test('the private socket is owner-only and replaces a stale one', async () => {
   } finally { server.close(); }
 });
 
+// Biz answers for an objective o1 of d1 with the KR kr1 and the lever p1: what the anchor of a request is checked against.
+function anchored(base) {
+  return async (url, options) => {
+    const request = JSON.parse(options.body);
+    if (request.method === 'tools/call') {
+      const {name, arguments:args} = request.params;
+      const answer = data => new Response(JSON.stringify({jsonrpc:'2.0', id:request.id, result:text(data)}), {headers:{'content-type':'application/json'}});
+      if (name === 'contexto' && args.departamento_id) return answer({organizacion:'Acme', departamento:{id:'d1', nombre:'Ventas'}, kpis:[], objetivos:[{id:'o1', nombre:'Crecer'}]});
+      if (name === 'listar_objetivos') return answer([{id:'o1', departamento_id:'d1', keyResults:[{id:'kr1'}]}]);
+      if (name === 'vision_objetivo') return answer({objetivo:{id:'o1', nombre:'Crecer'}, palancas:[{id:'p1'}], decisionesAbiertas:[]});
+    }
+    return base(url, options);
+  };
+}
+
 test('creating work uses the connected identity and never retries an ambiguous mutation', async () => {
   let creates=0, args;
-  const base=biz().transport;
+  const base=anchored(biz().transport);
   const transport=async (url,options)=>{
     const request=JSON.parse(options.body);
     if (request.method==='tools/call' && request.params.name==='solicitudes_disponibles') return new Response(JSON.stringify({jsonrpc:'2.0',id:request.id,result:text({agente:'Project A',solicitudes:[]})}),{headers:{'content-type':'application/json'}});
@@ -110,7 +125,7 @@ test('creating work uses the connected identity and never retries an ambiguous m
   };
   const handler=api({env:env({BOT_FYSO_BIZ_TOKEN:'TEST_ONLY'}),transport});
   const {Readable}=require('node:stream');
-  const req=Readable.from([JSON.stringify({department:'d1',kr:'kr1',title:'Title',instructions:'Instructions'})]); req.method='POST';req.url='/work';
+  const req=Readable.from([JSON.stringify({department:'d1',objective:'o1',kr:'kr1',title:'Title',instructions:'Instructions'})]); req.method='POST';req.url='/work';
   const result=await new Promise(resolve=>handler(req,{writeHead(){},end(body){resolve(JSON.parse(body));}}));
   assert.deepEqual(result,{error:'uncertain'}); assert.equal(creates,1);
   assert.deepEqual(args,{ejecutor:'agente',agente_destino:'Project A',titulo:'Title',instrucciones:'Instructions',key_result_id:'kr1'});
@@ -119,7 +134,7 @@ test('creating work uses the connected identity and never retries an ambiguous m
 test('a Biz refusal of a lever request is a definite answer, never uncertain and never retried', async () => {
   for (const [message, expected] of [['palanca_disparo_unico: la palanca p1 es de disparo único', {error:'refused', code:'palanca_disparo_unico'}], ['something_unlisted: nope', {error:'tool_denied'}]]) {
     let creates=0, args;
-    const base=biz().transport;
+    const base=anchored(biz().transport);
     const transport=async (url,options)=>{
       const request=JSON.parse(options.body);
       if (request.method==='tools/call' && request.params.name==='solicitudes_disponibles') return new Response(JSON.stringify({jsonrpc:'2.0',id:request.id,result:text({agente:'Project A',solicitudes:[]})}),{headers:{'content-type':'application/json'}});
@@ -128,7 +143,7 @@ test('a Biz refusal of a lever request is a definite answer, never uncertain and
     };
     const handler=api({env:env({BOT_FYSO_BIZ_TOKEN:'TEST_ONLY'}),transport});
     const {Readable}=require('node:stream');
-    const req=Readable.from([JSON.stringify({department:'d1',lever:'p1',title:'Title',instructions:'Instructions'})]); req.method='POST';req.url='/work';
+    const req=Readable.from([JSON.stringify({department:'d1',objective:'o1',lever:'p1',title:'Title',instructions:'Instructions'})]); req.method='POST';req.url='/work';
     const result=await new Promise(resolve=>handler(req,{writeHead(){},end(body){resolve(JSON.parse(body));}}));
     assert.deepEqual(result,expected); assert.equal(creates,1); assert.equal(args.palanca_id,'p1');
   }
@@ -242,7 +257,7 @@ test('access: without a connection Biz is not contacted', async () => {
 // Requests of a department (E3) and creation with a destination and a viewer check (C4).
 const {Readable} = require('node:stream');
 function requestsBiz(calls = []) {
-  const base = biz().transport;
+  const base = anchored(biz().transport);
   const raw = (id, department, extra = {}) => ({id, titulo:`Request ${id}`, estado:'pending', departamentoId:department, createdAt:'2026-12-01T10:00:00Z', oculta:false, ...extra});
   const tasks = {local:[
     raw('r1', 'd1', {estado:'handed_off', agenteNombre:'Agente Ventas', palancaId:'p1', supervisorUpdates:[{estado:'in_progress', ocurrioEn:'2026-12-02T10:00:00Z', mensaje:'working'}]}),
@@ -322,7 +337,7 @@ test('creating work without a destination leaves the agent to Biz; the default d
   assert.deepEqual(await post(handler, '/work', {department:'d1', title:'T', instructions:'I', destination:'department'}), {id:'new1'});
   assert.deepEqual(calls.filter(([n]) => n === 'crear_solicitud').at(-1)[1], {ejecutor:'agente', titulo:'T', instrucciones:'I', departamento_id:'d1'});
   assert.ok(!calls.some(([n]) => n === 'solicitudes_disponibles'), 'no identity is needed without a destination');
-  await post(handler, '/work', {department:'d1', title:'T', instructions:'I', destination:'mine', kr:'kr1'});
+  await post(handler, '/work', {department:'d1', title:'T', instructions:'I', destination:'mine', objective:'o1', kr:'kr1'});
   assert.deepEqual(calls.filter(([n]) => n === 'crear_solicitud').at(-1)[1], {ejecutor:'agente', agente_destino:'Project A', titulo:'T', instrucciones:'I', key_result_id:'kr1'});
   assert.deepEqual(await post(handler, '/work', {department:'d1', title:'T', instructions:'I', destination:'anyone'}), {error:'invalid_input'});
 });
@@ -430,4 +445,55 @@ test('work: a viewer sees handoffs, skipped requests and routes of their departm
   assert.deepEqual(all.entries.map(e => e.id), ['e-old', 'e-d3', 'e-d1']);
   assert.deepEqual(all.skipped.map(s => s.id), ['s-d1', 's-d3', 's-none']);
   assert.deepEqual(Object.keys(all.departments).sort(), ['d1', 'd3']);
+});
+
+// A viewer of d1 whose department holds the Biz team t1 (viewer.cjs: `teams` are Biz team ids).
+const withTeams = (...teams) => scoped({admin:false, departments:[{id:'d1', name:'d1', role:{id:'lectura', levels:{}}, teams:teams.map(id => ({id}))}]});
+// Biz with two teams, t1 and t2, that counts its calls.
+function twoTeams() {
+  const base = biz().transport, seen = [];
+  const transport = async (url, options) => {
+    const request = JSON.parse(options.body); seen.push(request.method);
+    if (request.method === 'tools/call' && request.params.name === 'listar_equipos') return answer(request, text({equipos:[{id:'t1', nombre:'Ventas', version:2}, {id:'t2', nombre:'Otro', version:1}]}));
+    return base(url, options);
+  };
+  return {transport, seen};
+}
+
+test('teams: a viewer gets only the teams of their departments; no department, no team and Biz is not contacted; unscoped keeps all', async () => {
+  const {transport, seen} = twoTeams();
+  const ids = async viewer => (await call(api({env:withEnv(), transport, viewer}), 'GET', '/teams')).body;
+  assert.deepEqual((await ids(withTeams('t1'))).teams.map(t => t.id), ['t1']);
+  assert.deepEqual((await ids(withTeams('t9'))).teams, []);
+  assert.deepEqual((await ids(withTeams())).teams, []);
+  assert.deepEqual((await ids(async () => null)).teams.map(t => t.id), ['t1', 't2']);
+  const calls = seen.length;
+  const empty = await ids(scoped({admin:false, departments:[]}));
+  assert.equal(empty.error, 'department_not_allowed'); assert.equal(empty.teams, undefined); assert.equal(empty.connection.connected, true);
+  assert.equal(seen.length, calls, 'Biz is not contacted for a person with no department');
+});
+
+test('objective: a department the viewer does not have is refused before Biz is contacted, even when Biz is down', async () => {
+  let contacted = 0;
+  const transport = async () => { contacted++; throw Error('down'); };
+  const handler = api({env:withEnv(), transport, viewer:withTeams()});
+  assert.deepEqual((await call(handler, 'GET', '/objective?id=o1&department=d2')).body, {error:'department_not_allowed'});
+  assert.deepEqual((await call(handler, 'GET', '/objective?id=o1')).body, {error:'department_not_allowed'});
+  assert.equal(contacted, 0);
+  // A department of the viewer still reaches Biz, which is down here.
+  assert.deepEqual((await call(handler, 'GET', '/objective?id=o1&department=d1')).body, {error:'connection_failed'});
+  assert.ok(contacted > 0);
+});
+
+test('work: an anchor is checked for administrators too, and nothing is created for one that does not belong', async () => {
+  const admin = scoped({admin:true, departments:[]});
+  const {transport, calls} = requestsBiz();
+  const handler = api({env:withEnv(), transport, viewer:admin});
+  const base = {department:'d1', title:'T', instructions:'I', destination:'department'};
+  assert.deepEqual(await post(handler, '/work', {...base, objective:'o1', kr:'kr-other'}), {error:'department_not_allowed'}, 'a KR that is not the objective\'s');
+  assert.deepEqual(await post(handler, '/work', {...base, objective:'o1', lever:'p-other'}), {error:'department_not_allowed'}, 'a lever that is not the objective\'s');
+  assert.deepEqual(await post(handler, '/work', {...base, objective:'o-other', kr:'kr1'}), {error:'department_not_allowed'}, 'an objective that is not the department\'s');
+  assert.deepEqual(await post(handler, '/work', {...base, kr:'kr1'}), {error:'department_not_allowed'}, 'no objective to verify');
+  assert.equal(calls.some(([name]) => name === 'crear_solicitud'), false);
+  assert.deepEqual(await post(handler, '/work', {...base, objective:'o1', kr:'kr1'}), {id:'new1'});
 });
