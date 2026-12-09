@@ -39,6 +39,10 @@ class Packaging(unittest.TestCase):
                 self.assertFalse((project / 'extensions/biz' / name).exists(), name)
             self.assertFalse((project / 'project/workflows/ext-biz-people-sync.yaml').exists())
             self.assertTrue((project / 'project/workflows/ext-biz-dispatch.yaml').is_file())
+            checkin = (project / 'project/workflows/ext-biz-checkin.yaml').read_text()
+            self.assertIn('schedule: "0 9 * * 1-5"', checkin)
+            self.assertIn('extensions/biz/checkin.cjs', checkin)
+            self.assertIn('biz:checkin', tomllib.loads((project / '.config/mise/conf.d/ext-biz.toml').read_text())['tasks'])
             caddy = shutil.which('caddy')
             if caddy:
                 fixture = project / 'Caddyfile'
@@ -133,6 +137,8 @@ class Packaging(unittest.TestCase):
                 self.assertIn(forward, authorize)
                 self.assertIn('header_up X-Fyso-Policy-Path {path}', authorize)
                 self.assertIn('@bizStripProfileCookie', authorize)
+                # The department scope reads the profile cookie on the extension's own API routes.
+                self.assertIn('not path /api/panel-access /extensions/biz/oauth/callback /api/ext/biz/*', authorize)
                 self.assertIn(upstream, (project / 'extensions/biz/panel-access.caddy').read_text())
                 # One readiness check for every system: Node, not curl in a shell.
                 self.assertIn('framework/scripts/run-ext.sh biz -- node extensions/biz/ready.cjs',

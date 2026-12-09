@@ -11,6 +11,9 @@ const processAllowlist = {
   'dispatch-config.test.cjs': [
     // Git commits are confined to the temporary dispatch repository.
     gitImport, "execFileSync('git', args, {cwd: project.root, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe']})",
+    // Local Node processes: one holds the lockfile like another writer, one exits to leave a dead pid behind.
+    "const {spawn, spawnSync} = require('node:child_process');",
+    "spawn(process.execPath, ['-e', `require('fs')", "spawnSync(process.execPath, ['-e', 'process.stdout.write(String(process.pid))']",
   ],
   'email-delivery.test.cjs': [
     // The test replaces the process runner before loading email delivery.
@@ -46,6 +49,7 @@ const processAllowlist = {
   ],
   'team.test.cjs': [gitImport, tempGit], // Git in a temporary team repository.
   'teams-sync.test.cjs': [gitImport, tempGit], // Git in a temporary sync repository.
+  'team-departments.test.cjs': [gitImport, tempGit], // Git in a temporary sync repository.
 };
 
 const productionHost = /https:\/\/(?:[\w-]+\.)*fyso\.biz\b|\bapi\.fyso\.dev\b/i;

@@ -196,7 +196,8 @@ test('department levels are combined per area regardless of department order', (
   assert.deepEqual(expand({...report, departments: [...departments].reverse()}), caps);
   // An administrator is the same as the top level everywhere, plus the agent connection (below).
   const admin = expand({...report, admin: true});
-  for (const id of ['action:biz:connect-agent', 'action:biz:disconnect-agent']) admin.delete(id);
+  // Sharing a wiki page as a note follows the role (Member or Lead), which an administrator always has.
+  for (const id of ['action:biz:connect-agent', 'action:biz:disconnect-agent', 'action:biz:share-context']) admin.delete(id);
   assert.deepEqual(admin, expand(member({objetivos: 2, agentes: 2, fuentes: 2})));
 });
 

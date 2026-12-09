@@ -63,6 +63,8 @@ After installation and once services are available, its connection hook creates 
 
 With a framework that supports department templates (D82), the **Teams** tab lists this project's departments (OpenMausBot teams) with their sync state. **Fyso Business is the source of truth**: its teams flow down one way. A department with no Biz team yet is published once (*Publish to Biz*, `publicar_equipo`), which creates the team. After that a local change is never written back: *Send proposal* sends it as a change proposal (`proponer_cambio_equipo`, Biz ADR 0127) and a person accepts or rejects it on Biz. An accepted proposal is a new Biz version that comes down through the normal pull; a rejected one is shown with its reason. The panel reads the decision again every minute while a proposal waits, and on every *Check*.
 
+The brief of a downloaded or managed team ends with a generated, delimited "Fyso Biz departments" section listing the departments the team belongs to (`departamentos_framework`), so its bots anchor Biz reads and writes to one of them. It is added when the team is applied and left out of the digest, the sync state, publications and proposals; a change in the team's departments applies it again.
+
 A department travels as the framework's native package (`omb-team/1`: shared instructions, bots with soul, model, approval and skills, and group chats). `project/biz-teams.json` records, per department and keyed by the Biz team's name, the Biz team id, its version, the package digest at the last publish or pull (for a pull, as the package reads back once applied: OpenMausBot gives a room without a responder its first member), its bots and the last proposal; every change to it is committed. The Biz team id is the department's one identity, and a department downloaded before packages (its `source.json`) is recorded under its Biz team id the first time the sync list is read (`biz: link department …`).
 
 | Local change | New version in Biz | Synchronize |
@@ -94,6 +96,12 @@ With Biz-managed access the answer defaults to `biz_access_project`, so managed 
 
 The sync runs from the connection hook (install, update and `up`), every hour (`ext-biz-people-sync` workflow) and on demand (`mise run biz:people-sync`, or run the workflow); the workflow and task are installed when `biz_people_project` (or `biz_access_project`) is set. `GET /api/ext/biz/status` reports `people_synced`, `people_count` and `people_sync` (time and error of the last run); the last outcome is kept in `.data/ext/biz/people-sync.json`. Requires a Biz that offers `listar_personas_proyecto` (`people_not_supported` otherwise). See [docs/integration.md](docs/integration.md#people-of-the-biz-project).
 
+## Check-in preparation
+
+The `ext-biz-checkin` workflow (cron `biz_checkin_schedule`, default `0 9 * * 1-5`, local time of the Dagu host) and `mise run biz:checkin` (on demand; `FYSO_BIZ_DEPARTMENT` limits it to one department) ask a bot to prepare the check-ins that are due. Per department in scope it lists the active objectives (`listar_objetivos`) and their check-ins (`listar_checkins`); a check-in is due when it is `vencido`, or `pendiente` with `esperado_en` today or earlier. For each one the department's bot is asked to read `vision_objetivo`, propose to reinforce, cut or keep levers with `guardar_plan_objetivo`, and tell the person, with a link (`<Biz>/objetivos/<id>`) to complete the check-in in Biz. The bot never completes it: `completar_checkin` is not offered by the MCP proxy.
+
+The bot is the department's entry in `project/biz-dispatch.json` (`departments`: Biz department id to bot id) or, without one, the file's single target; a department with no bot is skipped and the reason is kept in `.data/ext/biz/checkin/last-run.json`. The handoff is dispatch's (`openmausbot run --bot` on this project's explicit port, never auto-discovered). Each check-in id is reserved in `.data/ext/biz/checkin/` before it is sent, so it is asked for at most once, even if the send is uncertain; at most 20 prompts go out per run. Dispatch must be enabled (`enabled: true`) for it to run.
+
 ## Project identity
 
 With the extension installed, the panel menu gets an **Identity** page (`extensions/biz/pages/identity.yaml`). It edits the project's look: name, accent (a palette or a custom colour), typography, corners, icon and login background. Changes preview live on the panel and are saved through the `ext-biz-brand` workflow, which runs the framework's `brand.cjs` and commits the result. The framework applies the saved identity everywhere (D92); this page only edits it.
@@ -111,7 +119,7 @@ Copier records the source and tag in `.copier-answers.ext-biz.yml`. Updates foll
 
 ## Privacy and behavior
 
-The page reads native Biz context, KPIs, objectives/KRs, objective visions, palancas, requests and teams through the private extension API and Dagu. The Work tab creates agent requests and configures their destination bot through a versioned Dagu workflow; see [dispatch](docs/dispatch.md). Tokens stay in `.data/ext/biz/` or sops, never in browser storage, URLs or workflow parameters. Project gateway users share the connected account's scope.
+The page reads native Biz context, KPIs, objectives/KRs, objective visions, palancas, requests and teams through the private extension API and Dagu. The Work tab maps each department to the bot that receives its requests (a versioned Dagu workflow), lists a department's requests with their progress and creates requests, for this environment's agent or for the department; see [dispatch](docs/dispatch.md). Tokens stay in `.data/ext/biz/` or sops, never in browser storage, URLs or workflow parameters. Project gateway users share the connected account's scope.
 
 Bots act in Biz under the project's single agent identity; Biz cannot tell one project bot from another. A bot's approval mode (`ask`) still asks before each MCP call unless the project allows it.
 
