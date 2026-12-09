@@ -44,14 +44,39 @@ function limit(request, previous, scope) {
 }
 /**
  * The panel and the Dagu workflow save from different processes, so an in-process queue is not enough: an exclusive
- * lockfile (O_EXCL) next to the config serialises the check, write and commit. A lock older than a minute was left by a
- * process that died and is taken over. The lockfile is a different path than the config, so it never dirties or enters its commit.
+ * lockfile (O_EXCL) next to the config serialises the check, write and commit. The owner writes its pid into the file right
+ * after creating it, and the lock is released only when the owner finishes or dies, never by age: a waiter takes it over only
+ * when the recorded pid is no longer alive (a slow save keeps its lock however long it takes). A file that stays empty for over a
+ * minute is also taken over: its creator died between creating and writing it. The lockfile is a different path than the
+ * config, so it never dirties or enters its commit.
  */
+const alive = pid => { try { process.kill(pid, 0); return true; } catch (error) { return error.code === 'EPERM'; } };
+const ownerOf = lockfile => { try { return fs.readFileSync(lockfile, 'utf8'); } catch { return null; } };
+// Moves a dead owner's lockfile aside (atomic rename) so only one waiter reclaims it, and removes it only if it still holds
+// the content judged stale; if another waiter had already replaced it with a live lock, that lock is put back.
+function reclaim(lockfile) {
+  const seen = ownerOf(lockfile);
+  if (seen === null) return;
+  const pid = /^\d+$/.test(seen) ? +seen : 0;
+  let stale = false;
+  if (pid) stale = !alive(pid);
+  else try { stale = Date.now() - fs.statSync(lockfile).mtimeMs > 60000; } catch {}
+  if (!stale) return;
+  const aside = `${lockfile}.stale-${process.pid}-${Date.now()}-${Math.random().toString(36).slice(2)}`;
+  try { fs.renameSync(lockfile, aside); } catch { return; }
+  if (ownerOf(aside) === seen) { try { fs.unlinkSync(aside); } catch {} return; }
+  try { fs.linkSync(aside, lockfile); } catch {}
+  try { fs.unlinkSync(aside); } catch {}
+}
 async function lock(absolute, wait) {
   const lockfile = path.join(path.dirname(absolute), `.${path.basename(absolute)}.lock`), deadline = Date.now() + wait;
   for (;;) {
-    try { return {fd:fs.openSync(lockfile, 'wx', 0o600), lockfile}; } catch (error) { if (error.code !== 'EEXIST') throw error; }
-    try { if (Date.now() - fs.statSync(lockfile).mtimeMs > 60000) { fs.unlinkSync(lockfile); continue; } } catch {}
+    try {
+      const fd = fs.openSync(lockfile, 'wx', 0o600);
+      try { fs.writeSync(fd, String(process.pid)); } catch (error) { fs.closeSync(fd); try { fs.unlinkSync(lockfile); } catch {} throw error; }
+      return {fd, lockfile};
+    } catch (error) { if (error.code !== 'EEXIST') throw error; }
+    reclaim(lockfile);
     if (Date.now() >= deadline) throw Error('config_busy');
     await new Promise(resolve => setTimeout(resolve, 25));
   }
@@ -96,8 +121,9 @@ async function configure(env = process.env, {scope = null, request, lockWait = 1
     return {ok:true};
   } finally {
     fs.closeSync(held.fd);
-    try { fs.unlinkSync(held.lockfile); } catch {}
+    // Only a lockfile still holding this pid is ours to remove.
+    if (ownerOf(held.lockfile) === String(process.pid)) try { fs.unlinkSync(held.lockfile); } catch {}
   }
 }
 if (require.main === module) configure().then(r=>console.log(JSON.stringify(r))).catch(e=>{console.error(e.message);process.exitCode=1;});
-module.exports = {configure, limit};
+module.exports = {configure, limit, lock};

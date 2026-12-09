@@ -2,6 +2,7 @@ const {test} = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const {execFileSync} = require('node:child_process');
+const {spawn, spawnSync} = require('node:child_process');
 const {configure} = require('../extensions/biz/dispatch-config.cjs');
 const {tempProject} = require('./helpers/index.cjs');
 const {Readable} = require('node:stream');
@@ -268,4 +269,49 @@ test('a lock abandoned by a dead process is taken over; the lockfile is released
   project.writeFile(config, 'custom');
   await assert.rejects(configure({...env, FYSO_BIZ_TARGET: 'bot-1', FYSO_BIZ_DEPARTMENTS: 'd1:bot-3'}), {message: 'uncommitted_changes'});
   assert.equal(fs.existsSync(project.path(lockfile)), false);
+});
+
+// Another process owns the lock: a child that creates the lockfile with its own pid and holds it until its stdin closes.
+function holder(file) {
+  const child = spawn(process.execPath, ['-e', `require('fs').writeFileSync(${JSON.stringify(file)}, String(process.pid), {flag:'wx'}); console.log('held'); process.stdin.resume();`], {stdio: ['pipe', 'pipe', 'inherit']});
+  const ready = new Promise((resolve, reject) => { child.stdout.once('data', resolve); child.once('error', reject); });
+  return {child, ready};
+}
+
+test('a save in another process that outlives the old 60 s threshold keeps its lock: no takeover, config_busy, until the owner dies', async t => {
+  const {project, git, env} = committed(t);
+  const head = git('rev-parse', 'HEAD');
+  const owner = holder(project.path(lockfile));
+  t.after(() => owner.child.kill());
+  await owner.ready;
+  const old = new Date(Date.now() - 600000);
+  fs.utimesSync(project.path(lockfile), old, old);
+  await assert.rejects(configure({...env, FYSO_BIZ_TARGET: 'bot-1', FYSO_BIZ_DEPARTMENTS: 'd1:bot-2'}, {lockWait: 200}), {message: 'config_busy'});
+  assert.equal(fs.readFileSync(project.path(lockfile), 'utf8'), String(owner.child.pid), 'the live owner still holds its lock');
+  assert.equal(git('rev-parse', 'HEAD'), head);
+  // Once the owner dies the lock is taken over and the save goes through.
+  const exited = new Promise(resolve => owner.child.once('exit', resolve));
+  owner.child.kill('SIGKILL');
+  await exited;
+  assert.deepEqual(await configure({...env, FYSO_BIZ_TARGET: 'bot-1', FYSO_BIZ_DEPARTMENTS: 'd1:bot-2'}, {lockWait: 1000}), {ok: true});
+  assert.equal(fs.existsSync(project.path(lockfile)), false);
+  assert.deepEqual(JSON.parse(project.readFile(config)).departments, {d1: 'bot-2'});
+});
+
+test('a lockfile whose recorded pid is dead is taken over at once, whatever its age', async t => {
+  const {project, git, env} = committed(t);
+  const dead = spawnSync(process.execPath, ['-e', 'process.stdout.write(String(process.pid))'], {encoding: 'utf8'}).stdout;
+  fs.writeFileSync(project.path(lockfile), dead);
+  assert.deepEqual(await configure({...env, FYSO_BIZ_TARGET: 'bot-1', FYSO_BIZ_DEPARTMENTS: 'd1:bot-2'}, {lockWait: 1000}), {ok: true});
+  assert.equal(fs.existsSync(project.path(lockfile)), false);
+  assert.equal(git('show', '--format=', '--name-only', 'HEAD').trim(), config);
+});
+
+test('a lockfile with a live pid is never taken over by age', async t => {
+  const {project, env} = committed(t);
+  fs.writeFileSync(project.path(lockfile), String(process.ppid));
+  const old = new Date(Date.now() - 600000);
+  fs.utimesSync(project.path(lockfile), old, old);
+  await assert.rejects(configure({...env, FYSO_BIZ_TARGET: 'bot-1', FYSO_BIZ_DEPARTMENTS: 'd1:bot-2'}, {lockWait: 100}), {message: 'config_busy'});
+  assert.equal(fs.readFileSync(project.path(lockfile), 'utf8'), String(process.ppid));
 });
