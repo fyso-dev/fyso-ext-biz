@@ -131,7 +131,16 @@ function withLegacyConnectAgent(report) {
   return {...report, capabilities: [...report.capabilities, 'action:biz:connect-agent']};
 }
 
+/**
+ * Workflows that run with the project's credential and read or write every department's data (or take a department as a
+ * parameter the gateway cannot read). A person limited to some departments (viewer.cjs `scopeOf`) cannot start, answer or
+ * read them (project-policy.cjs) and is not advertised them (profile-session.cjs `GET /profile/access`); they use the
+ * Biz API instead, which checks their departments. `ext-biz-dispatch` is the scheduled handoff of every department's
+ * requests to the bots: it runs from Dagu's own scheduler, not through the gateway, so only a person starting it is refused.
+ */
+const PROJECT_WIDE_WORKFLOWS = ['ext-biz-dispatch-config', 'ext-biz-dispatch', 'ext-biz-context', 'ext-biz-objective', 'ext-biz-checkin', 'ext-biz-team'];
+
 /** The capabilities the panel can match: its exact-match check cannot use wildcard grants. */
 const concrete = capabilities => capabilities.filter(capability => !capability.includes('*'));
 
-module.exports = {matches, allows, expandCapabilities, withLegacyConnectAgent, inventoryOf, concrete};
+module.exports = {PROJECT_WIDE_WORKFLOWS, matches, allows, expandCapabilities, withLegacyConnectAgent, inventoryOf, concrete};

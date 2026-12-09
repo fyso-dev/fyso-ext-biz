@@ -214,6 +214,15 @@ test('Business loads a KPI and shows an error when the gateway and workflow fail
   alert(t('biz.teamErrors.workflow_not_started'));
 });
 
+test.each([403, 500])('Business never starts the unscoped workflow when the route answered %s', async status => {
+  const { Business } = await import('../screens/Business');
+  route('GET', contextUrl, undefined, status);
+  render(<Business onContext={vi.fn()} />);
+  await flush();
+  expect(fakeFetch.mock.calls.map(([url, init]) => `${init?.method ?? 'GET'} ${url}`)).toEqual([`GET ${contextUrl}`]);
+  expect(screen.getByRole('alert')).toBeTruthy();
+});
+
 test('Departments loads sync results and reports a failed workflow', async () => {
   const { Departments } = await import('../screens/Departments');
   const props = { version: 0, onPull: quiet, onPublished: async () => {}, onRestoreName: quiet };
@@ -541,6 +550,125 @@ test('Business starts again from the person\'s own departments when the remember
   render(<Business onContext={quiet} />);
   await flush();
   alert(t('biz.noDepartments'));
+});
+
+const staleSnapshot = (id, kpi) => ({ ...dashboard, department: id, kpis: [{ ...dashboard.kpis[0], id: `stale-${id}`, name: kpi }], objectives: [{ ...dashboard.objectives[0], name: `${kpi} objective` }], requests: [{ id: 'sr', name: `${kpi} request`, status: 'running', krId: '', executor: 'agente' }] });
+const cacheKeys = () => Object.keys(sessionStorage).filter(k => k.startsWith('biz.cache.context'));
+
+test('Business drops everything it shows and remembers when a department is refused', async () => {
+  const { Business } = await import('../screens/Business');
+  const onContext = vi.fn();
+  setupDashboard();
+  render(<Business onContext={onContext} />);
+  await flush();
+  expect(screen.getByText('Leads')).toBeTruthy();
+  expect(cacheKeys().length).toBeGreaterThan(0);
+  // A snapshot of a department that is still listed shows at once while the fresh read runs...
+  sessionStorage.setItem('biz.cache.context:product', JSON.stringify(staleSnapshot('product', 'Stale KPI')));
+  route('GET', '/api/ext/biz/context?department=product', { error: 'department_not_allowed' });
+  route('GET', contextUrl, { error: 'department_not_allowed' });
+  fireEvent.change(screen.getByRole('combobox'), { target: { value: 'product' } });
+  expect(screen.getByText('Stale KPI')).toBeTruthy();
+  await flush();
+  // ...and a refusal leaves no KPI, objective, request or remembered snapshot behind.
+  alert(t('biz.noDepartments'));
+  for (const text of ['Stale KPI', 'Leads', 'Objective', 'Stale KPI objective', 'Open one', 'Stale KPI request']) expect(screen.queryByText(text)).toBeNull();
+  expect(screen.queryByRole('progressbar')).toBeNull();
+  expect(cacheKeys()).toEqual([]);
+  expect(onContext).toHaveBeenLastCalledWith(undefined);
+});
+
+test('Business drops the dashboard when the person\'s own read is refused on refresh', async () => {
+  const { Business } = await import('../screens/Business');
+  const onContext = vi.fn();
+  setupDashboard();
+  render(<Business onContext={onContext} />);
+  await flush();
+  expect(screen.getByText('Open one')).toBeTruthy();
+  route('GET', contextUrl, { error: 'department_not_allowed' });
+  route('GET', '/api/ext/biz/context?department=support', { error: 'department_not_allowed' });
+  fireEvent.click(screen.getByRole('button', { name: t('biz.refresh') }));
+  await flush();
+  alert(t('biz.noDepartments'));
+  for (const text of ['Leads', 'Open one', 'Lever p1']) expect(screen.queryByText(text)).toBeNull();
+  expect(screen.queryByRole('combobox')).toBeNull();
+  expect(cacheKeys()).toEqual([]);
+  expect(onContext).toHaveBeenLastCalledWith(undefined);
+});
+
+test.each([[{ error: 'department_not_allowed' }, 200], [{ error: 'tool_denied' }, 200], [{}, 403], [{}, 401]])('Business drops the dashboard and its remembered copy when the gateway itself refuses a refresh (%j, %i)', async (body, status) => {
+  const { Business } = await import('../screens/Business');
+  const onContext = vi.fn();
+  setupDashboard();
+  render(<Business onContext={onContext} />);
+  await flush();
+  expect(screen.getByText('Leads')).toBeTruthy();
+  expect(cacheKeys().length).toBeGreaterThan(0);
+  route('GET', contextUrl, body, status);
+  route('GET', '/api/ext/biz/context?department=support', body, status);
+  fireEvent.click(screen.getByRole('button', { name: t('biz.refresh') }));
+  await flush();
+  alert(t('biz.noDepartments'));
+  for (const text of ['Leads', 'Open one', 'Lever p1']) expect(screen.queryByText(text)).toBeNull();
+  expect(screen.queryByRole('combobox')).toBeNull();
+  expect(cacheKeys()).toEqual([]);
+  expect(onContext).toHaveBeenLastCalledWith(undefined);
+});
+
+test('Business drops the dashboard when the department read answers tool_denied, and starts again from the person\'s own departments', async () => {
+  const { Business } = await import('../screens/Business');
+  const onContext = vi.fn();
+  setupDashboard();
+  render(<Business onContext={onContext} />);
+  await flush();
+  expect(screen.getByText('Leads')).toBeTruthy();
+  expect(cacheKeys().length).toBeGreaterThan(0);
+  route('GET', '/api/ext/biz/context?department=support', dashboard);
+  route('GET', departmentUrl('support'), { error: 'tool_denied' });
+  route('GET', contextUrl, { error: 'department_not_allowed' });
+  fireEvent.click(screen.getByRole('button', { name: t('biz.refresh') }));
+  await flush(); await flush();
+  alert(t('biz.noDepartments'));
+  for (const text of ['Leads', 'Open one', 'Lever p1']) expect(screen.queryByText(text)).toBeNull();
+  expect(screen.queryByText(t('biz.departmentExtraFailed'))).toBeNull();
+  expect(cacheKeys()).toEqual([]);
+  expect(onContext).toHaveBeenLastCalledWith(undefined);
+});
+
+test('Business recovers once from a refused department read, then keeps a stable notice and queries nothing more', async () => {
+  const { Business } = await import('../screens/Business');
+  const onContext = vi.fn();
+  route('GET', contextUrl, dashboard);
+  route('GET', departmentUrl('support'), { error: 'acceso_denegado' });
+  render(<Business onContext={onContext} />);
+  for (let i = 0; i < 6; i++) await flush();
+  alert(t('biz.departmentNotAllowed'));
+  for (const text of ['Leads', 'Open one', 'Lever p1']) expect(screen.queryByText(text)).toBeNull();
+  expect(cacheKeys()).toEqual([]);
+  expect(onContext).toHaveBeenLastCalledWith(undefined);
+  const urls = () => fakeFetch.mock.calls.map(([url]) => url);
+  expect(urls().filter(url => url === departmentUrl('support')).length).toBe(2);
+  expect(urls().filter(url => url === contextUrl).length).toBeLessThanOrEqual(2);
+  const before = fakeFetch.mock.calls.length;
+  for (let i = 0; i < 6; i++) await flush();
+  expect(fakeFetch.mock.calls.length).toBe(before);
+  alert(t('biz.departmentNotAllowed'));
+});
+
+test('Business does not show a remembered department before this session confirms it', async () => {
+  const { Business } = await import('../screens/Business');
+  const onContext = vi.fn();
+  sessionStorage.setItem('biz.cache.context.department', JSON.stringify('old'));
+  sessionStorage.setItem('biz.cache.context:old', JSON.stringify(staleSnapshot('old', 'Stale KPI')));
+  setupDashboard();
+  route('GET', '/api/ext/biz/context?department=old', dashboard);
+  render(<Business onContext={onContext} />);
+  // Before the first fresh read, nothing of the remembered snapshot is rendered or handed to the host.
+  expect(screen.queryByText('Stale KPI')).toBeNull();
+  expect(onContext).not.toHaveBeenCalled();
+  await flush();
+  expect(screen.queryByText('Stale KPI')).toBeNull();
+  expect(screen.getByText('Leads')).toBeTruthy();
 });
 
 test('Business keeps the dashboard when the levers read fails, and says so', async () => {

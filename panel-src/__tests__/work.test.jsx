@@ -29,7 +29,7 @@ function setup({ departments, work = status(), list = { requests: [], truncated:
 beforeEach(() => vi.resetModules());
 
 test('routing lists one bot per department plus the default and saves department:bot pairs, keeping departments it does not show', async () => {
-  await setup({ work: status({ departments: { d1: { kind: 'bot', target: 'agent' }, hidden: { kind: 'bot', target: 'other' } } }) });
+  await setup({ work: status({ revision: 'rev-1', departments: { d1: { kind: 'bot', target: 'agent' }, hidden: { kind: 'bot', target: 'other' } } }) });
   await flush();
   const routing = screen.getByRole('region', { name: t('biz.workRoutingTitle') });
   expect(within(routing).getByText(t('biz.workRoutingIntro', { identity: 'Fyso project' }))).toBeTruthy();
@@ -38,22 +38,25 @@ test('routing lists one bot per department plus the default and saves department
   expect(within(routing).getByRole('combobox', { name: t('biz.workOtherDepartments') }).value).toBe('agent');
   fireEvent.change(within(routing).getByRole('combobox', { name: 'Producto' }), { target: { value: 'agent' } });
   fireEvent.change(within(routing).getByRole('combobox', { name: t('biz.workOtherDepartments') }), { target: { value: '' } });
-  route('POST', '/test/dagu/ext-biz-dispatch-config', { outputs: { result: JSON.stringify({ ok: true }) } });
+  route('POST', '/api/ext/biz/dispatch/config', { ok: true });
   fireEvent.click(within(routing).getByRole('button', { name: t('biz.workSaveRouting') }));
   await flush();
-  const call = fakeFetch.mock.calls.find(([url]) => url === '/test/dagu/ext-biz-dispatch-config');
-  expect(JSON.parse(call[1].body).FYSO_BIZ_TARGET).toBe('');
-  expect(JSON.parse(call[1].body).FYSO_BIZ_DEPARTMENTS.split(',').sort()).toEqual(['d1:agent', 'd2:agent', 'hidden:other']);
+  const call = fakeFetch.mock.calls.find(([url]) => url === '/api/ext/biz/dispatch/config');
+  expect(JSON.parse(call[1].body)).toEqual({ target: '', departments: { d1: 'agent', d2: 'agent', hidden: 'other' }, revision: 'rev-1' });
   expect(screen.getByText(t('biz.workRoutingSaved'))).toBeTruthy();
 });
 
 test('a failed save of the routing says so and keeps the form', async () => {
   await setup();
   await flush();
-  route('POST', '/test/dagu/ext-biz-dispatch-config', { outputs: { result: JSON.stringify({ error: 'x' }) } });
+  route('POST', '/api/ext/biz/dispatch/config', { error: 'x' });
   fireEvent.click(screen.getByRole('button', { name: t('biz.workSaveRouting') }));
   await flush();
   expect(screen.getAllByRole('alert').some(node => node.textContent.includes(t('biz.workConfigError')))).toBe(true);
+  route('POST', '/api/ext/biz/dispatch/config', { error: 'department_not_allowed' });
+  fireEvent.click(screen.getByRole('button', { name: t('biz.workSaveRouting') }));
+  await flush();
+  expect(screen.getAllByRole('alert').some(node => node.textContent.includes(t('biz.workConfigNotAllowed')))).toBe(true);
 });
 
 test('requests show state, who has them and what they wait for, and a row opens to its progress and evidence', async () => {
@@ -89,7 +92,7 @@ test('a request that does not wait for a person has no link to answer, and a fai
   expect(screen.getByText(t('biz.reqNoEvidence'))).toBeTruthy();
   expect(screen.getByText(t('biz.reqNoProgress'))).toBeTruthy();
   expect(screen.queryByRole('link', { name: `${t('biz.reqAnswer')} ↗` })).toBeNull();
-  route('GET', '/api/ext/biz/request?id=z', { error: 'tool_denied' });
+  route('GET', '/api/ext/biz/request?id=z', { error: 'remote_error' });
   fireEvent.click(screen.getByRole('button', { name: /Sin detalle/ }));
   await flush();
   expect(screen.getAllByRole('alert').some(node => node.textContent.includes(t('biz.reqDetailError')))).toBe(true);
@@ -139,6 +142,41 @@ test('a lever preselected from the lever detail comes with its objective and is 
   await flush();
   const post = fakeFetch.mock.calls.find(([url, init]) => url === '/api/ext/biz/work' && init?.method === 'POST');
   expect(JSON.parse(post[1].body)).toMatchObject({ department: 'd1', objective: 'o1', lever: 'p1' });
+});
+
+const reads = prefix => fakeFetch.mock.calls.filter(([url]) => url.startsWith(`/api/ext/biz/${prefix}`)).length;
+
+test('a preselection whose department was revoked is dropped when access recovers: no objective query and no loop', async () => {
+  route('GET', '/api/ext/biz/work', status());
+  route('GET', '/api/ext/biz/context?department=d1', { error: 'tool_denied' });
+  route('GET', '/api/ext/biz/context?department=', context('d2', [objective]));
+  route('GET', listUrl('d1'), { requests: [], truncated: false });
+  route('GET', listUrl('d2'), { requests: [], truncated: false });
+  route('GET', listUrl(''), { requests: [], truncated: false });
+  const { Work } = await import('../screens/Work');
+  render(<Work anchor={{ department: 'd1', objective: 'o1', lever: 'p1' }} />);
+  await flush(); await flush(); await flush();
+  const form = screen.getByRole('region', { name: t('biz.workNew') });
+  expect(within(form).getByLabelText(t('biz.department')).value).toBe('d2');
+  expect(within(form).getByLabelText(t('biz.workObjective')).value).toBe('');
+  expect(reads('objective')).toBe(0);
+  expect(reads('context')).toBe(2);
+  expect(reads('work')).toBeLessThanOrEqual(2);
+});
+
+test('a preselected objective that is no longer among the department\'s objectives is not applied', async () => {
+  route('GET', '/api/ext/biz/work', status());
+  route('GET', '/api/ext/biz/context?department=d1', context('d1', []));
+  route('GET', listUrl('d1'), { requests: [], truncated: false });
+  route('GET', listUrl(''), { requests: [], truncated: false });
+  const { Work } = await import('../screens/Work');
+  render(<Work anchor={{ department: 'd1', objective: 'o1', lever: 'p1' }} />);
+  await flush(); await flush(); await flush();
+  const form = screen.getByRole('region', { name: t('biz.workNew') });
+  expect(within(form).getByLabelText(t('biz.department')).value).toBe('d1');
+  expect(within(form).getByLabelText(t('biz.workObjective')).value).toBe('');
+  expect(within(form).getByLabelText(t('biz.workAnchor')).value).toBe('');
+  expect(reads('objective')).toBe(0);
 });
 
 test('a new request for this environment keeps its agent; one for the department sends no destination and anchors to a key result or a recurring lever', async () => {
@@ -212,4 +250,148 @@ test('a person with no department gets the notice instead of a department select
   await flush();
   expect(screen.getByRole('alert').textContent).toContain(t('biz.noDepartments'));
   expect(screen.queryByLabelText(t('biz.department'))).toBeNull();
+});
+
+test.each([[{ error: 'department_not_allowed' }, 200], [{ error: 'tool_denied' }, 200], [{}, 403]])('a refused department clears the context, list and cache and reloads only the authorized departments (%j, %i)', async (body, status) => {
+  await setup({ list: { requests: [request('a', 'd1', 'in_progress')], truncated: false } });
+  await flush();
+  sessionStorage.setItem('biz.cache.context:d1', JSON.stringify(context('d1')));
+  expect(screen.getByText('Solicitud a')).toBeTruthy();
+  const form = screen.getByRole('region', { name: t('biz.workNew') });
+  // d2 is no longer the person's; they keep only Producto.
+  route('GET', '/api/ext/biz/context?department=d2', body, status);
+  route('GET', '/api/ext/biz/context?department=', { ...context(), departments: [product] });
+  fireEvent.change(within(form).getByLabelText(t('biz.department')), { target: { value: 'd2' } });
+  await flush(); await flush();
+  expect(screen.queryByText('Solicitud a')).toBeNull();
+  expect(screen.queryByRole('button', { name: 'Ventas' })).toBeNull();
+  const options = within(within(screen.getByRole('region', { name: t('biz.workNew') })).getByLabelText(t('biz.department'))).getAllByRole('option').map(o => o.textContent);
+  expect(options).toEqual([t('biz.selectDepartment'), 'Producto']);
+  expect(within(screen.getByRole('region', { name: t('biz.workNew') })).getByLabelText(t('biz.department')).value).toBe('');
+  expect(Object.keys(sessionStorage).filter(k => k.startsWith('biz.cache.context'))).toEqual([]);
+});
+
+test.each([[{ error: 'tool_denied' }, 200], [{ error: 'acceso_denegado' }, 200], [{ error: 'x' }, 403]])('a refusal on opening a request drops the listed requests and re-reads the authorized departments (%j, %i)', async (body, status) => {
+  await setup({ list: { requests: [request('a', 'd1', 'in_progress')], truncated: false } });
+  await flush();
+  expect(screen.getByText('Solicitud a')).toBeTruthy();
+  route('GET', '/api/ext/biz/request?id=a', body, status);
+  route('GET', '/api/ext/biz/context?department=', { ...context(), departments: [product] });
+  fakeFetch.mockClear();
+  fireEvent.click(screen.getByRole('button', { name: /Solicitud a/ }));
+  await flush(); await flush();
+  expect(screen.queryByText('Solicitud a')).toBeNull();
+  expect(screen.queryByText(t('biz.reqDetailError'))).toBeNull();
+  const urls = fakeFetch.mock.calls.map(([url]) => url);
+  expect(urls).toContain('/api/ext/biz/work');
+  expect(urls).toContain('/api/ext/biz/context?department=');
+  expect(screen.queryByRole('button', { name: 'Ventas' })).toBeNull();
+});
+
+test.each([[{ error: 'tool_denied' }, 200], [{ error: 'x' }, 403]])('a refusal on the requests list read drops the screen and re-reads the authorized departments (%j, %i)', async (body, status) => {
+  await setup({ list: { requests: [request('a', 'd1', 'in_progress')], truncated: false } });
+  await flush();
+  expect(screen.getByText('Solicitud a')).toBeTruthy();
+  route('GET', listUrl(''), body, status);
+  route('GET', '/api/ext/biz/context?department=', { ...context(), departments: [product] });
+  fakeFetch.mockClear();
+  fireEvent.click(within(screen.getByRole('region', { name: t('biz.reqTitle') })).getByRole('button', { name: t('biz.reqAll') }));
+  await flush(); await flush();
+  expect(screen.queryByText('Solicitud a')).toBeNull();
+  expect(screen.queryByText(t('biz.reqError'))).toBeNull();
+  const urls = fakeFetch.mock.calls.map(([url]) => url);
+  expect(urls).toContain('/api/ext/biz/work');
+  expect(urls).toContain('/api/ext/biz/context?department=');
+  expect(screen.queryByRole('button', { name: 'Ventas' })).toBeNull();
+});
+
+test.each([[{ error: 'tool_denied' }, 200], [{ error: 'x' }, 403]])('a refusal on the objective read drops the listed requests and re-reads the authorized departments (%j, %i)', async (body, status) => {
+  await setup({ list: { requests: [request('a', 'd1', 'in_progress')], truncated: false } });
+  await flush();
+  route('GET', '/api/ext/biz/context?department=d1', context('d1', [objective]));
+  const form = screen.getByRole('region', { name: t('biz.workNew') });
+  fireEvent.change(within(form).getByLabelText(t('biz.department')), { target: { value: 'd1' } });
+  await flush();
+  expect(screen.getByText('Solicitud a')).toBeTruthy();
+  route('GET', '/api/ext/biz/objective?id=o1&department=d1', body, status);
+  route('GET', '/api/ext/biz/context?department=', { ...context(), departments: [product] });
+  fakeFetch.mockClear();
+  fireEvent.change(within(form).getByLabelText(t('biz.workObjective')), { target: { value: 'o1' } });
+  await flush(); await flush();
+  expect(screen.queryByText('Solicitud a')).toBeNull();
+  const urls = fakeFetch.mock.calls.map(([url]) => url);
+  expect(urls).toContain('/api/ext/biz/work');
+  expect(urls).toContain('/api/ext/biz/context?department=');
+  expect(screen.queryByRole('button', { name: 'Ventas' })).toBeNull();
+});
+
+test('a work read that resolves after a context refusal does not clear the no-department notice', async () => {
+  let release;
+  route('GET', '/api/ext/biz/context?department=', { error: 'department_not_allowed' });
+  fakeFetch.mockImplementationOnce(() => new Promise(resolve => { release = () => resolve(new Response(JSON.stringify(status()), { status: 200, headers: { 'Content-Type': 'application/json' } })); }));
+  const { Work } = await import('../screens/Work');
+  render(<Work />);
+  await flush();
+  expect(screen.getByRole('alert').textContent).toContain(t('biz.noDepartments'));
+  release();
+  await flush();
+  expect(screen.getByRole('alert').textContent).toContain(t('biz.noDepartments'));
+  expect(screen.queryByText(t('biz.loading'))).toBeNull();
+});
+
+test('a listing that stays refused after the context reloads the same department recovers once, then shows a stable error without querying again', async () => {
+  route('GET', '/api/ext/biz/work', status());
+  route('GET', '/api/ext/biz/context?department=', context('d1'));
+  route('GET', listUrl('d1'), { error: 'tool_denied' });
+  const { Work } = await import('../screens/Work');
+  render(<Work />);
+  await flush(); await flush(); await flush(); await flush();
+  expect(screen.getByRole('alert').textContent).toContain(t('biz.departmentNotAllowed'));
+  expect(screen.queryByRole('region', { name: t('biz.reqTitle') })).toBeNull();
+  expect(fakeFetch.mock.calls.filter(([url]) => url === listUrl('d1')).length).toBe(2);
+  const before = fakeFetch.mock.calls.length;
+  await flush(); await flush();
+  expect(fakeFetch.mock.calls.length).toBe(before);
+});
+
+test('a recovery that lists again does not reset the guard: a second refusal for the same department shows a stable error and queries nothing more', async () => {
+  await setup({ list: { requests: [request('a', 'd1', 'in_progress')], truncated: false } });
+  await flush();
+  route('GET', '/api/ext/biz/request?id=a', { error: 'acceso_denegado' });
+  // First refusal: one automatic recovery, the same department lists again.
+  fakeFetch.mockClear();
+  fireEvent.click(screen.getByRole('button', { name: /Solicitud a/ }));
+  await flush(); await flush(); await flush();
+  expect(screen.getByText('Solicitud a')).toBeTruthy();
+  const urls = fakeFetch.mock.calls.map(([url]) => url);
+  expect(urls).toContain('/api/ext/biz/work');
+  expect(urls).toContain('/api/ext/biz/context?department=');
+  expect(urls.filter(url => url === listUrl('d1')).length).toBe(1);
+  // Second refusal for d1: stable notice, nothing is reloaded.
+  fakeFetch.mockClear();
+  fireEvent.click(screen.getByRole('button', { name: /Solicitud a/ }));
+  await flush(); await flush(); await flush();
+  expect(screen.getByRole('alert').textContent).toContain(t('biz.departmentNotAllowed'));
+  expect(screen.queryByText('Solicitud a')).toBeNull();
+  expect(fakeFetch.mock.calls.map(([url]) => url)).toEqual(['/api/ext/biz/request?id=a']);
+  const before = fakeFetch.mock.calls.length;
+  await flush(); await flush();
+  expect(fakeFetch.mock.calls.length).toBe(before);
+});
+
+test('a department whose detail read is refused over and over recovers exactly once, then stays on the notice', async () => {
+  await setup({ list: { requests: [request('a', 'd1', 'in_progress')], truncated: false } });
+  await flush();
+  route('GET', '/api/ext/biz/request?id=a', { error: 'tool_denied' });
+  fireEvent.click(screen.getByRole('button', { name: /Solicitud a/ }));
+  for (let i = 0; i < 4; i++) await flush();
+  fireEvent.click(screen.getByRole('button', { name: /Solicitud a/ }));
+  for (let i = 0; i < 6; i++) await flush();
+  expect(screen.getByRole('alert').textContent).toContain(t('biz.departmentNotAllowed'));
+  const calls = fakeFetch.mock.calls.map(([url]) => url);
+  expect(calls.filter(url => url === '/api/ext/biz/request?id=a').length).toBe(2);
+  expect(calls.filter(url => url === '/api/ext/biz/work').length).toBe(2);
+  const before = fakeFetch.mock.calls.length;
+  for (let i = 0; i < 4; i++) await flush();
+  expect(fakeFetch.mock.calls.length).toBe(before);
 });

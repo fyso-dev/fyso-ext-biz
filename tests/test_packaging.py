@@ -137,6 +137,8 @@ class Packaging(unittest.TestCase):
                 self.assertIn(forward, authorize)
                 self.assertIn('header_up X-Fyso-Policy-Path {path}', authorize)
                 self.assertIn('@bizStripProfileCookie', authorize)
+                # The department scope reads the profile cookie on the extension's own API routes.
+                self.assertIn('not path /api/panel-access /extensions/biz/oauth/callback /api/ext/biz/*', authorize)
                 self.assertIn(upstream, (project / 'extensions/biz/panel-access.caddy').read_text())
                 # One readiness check for every system: Node, not curl in a shell.
                 self.assertIn('framework/scripts/run-ext.sh biz -- node extensions/biz/ready.cjs',

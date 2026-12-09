@@ -1,6 +1,7 @@
 const {projectAccess, reportOf} = require('./project-access.cjs');
 const {isFrozen} = require('./managed-setup.cjs');
-const {allows} = require('./department-capabilities.cjs');
+const {allows, PROJECT_WIDE_WORKFLOWS} = require('./department-capabilities.cjs');
+const {scopeOf} = require('./viewer.cjs');
 const fs = require('node:fs');
 const path = require('node:path');
 const {addresses} = require('./auth.cjs');
@@ -61,13 +62,14 @@ const exact = new Map([
   ['GET /api/ext/biz/status', 'action:biz:read-status'],
   ['GET /api/ext/biz/teams', 'action:biz:read-teams'],
   ['GET /api/ext/biz/context', 'action:biz:read-context'],
+  ['GET /api/ext/biz/department', 'action:biz:read-context'],
   ['GET /api/ext/biz/objective', 'action:biz:read-objective'],
-  // A department's levers, people and bots: the same reading as the objectives they serve.
-  ['GET /api/ext/biz/department', 'action:biz:read-objective'],
   ['GET /api/ext/biz/work', 'action:biz:read-work'],
   ['GET /api/ext/biz/requests', 'action:biz:read-work'],
   ['GET /api/ext/biz/request', 'action:biz:read-work'],
   ['POST /api/ext/biz/work', 'action:biz:create-work'],
+  // Saving where each department's work goes. It needs what starting the workflow needs; the API checks which departments are the person's.
+  ['POST /api/ext/biz/dispatch/config', 'workflow:ext-biz-dispatch-config:run'],
   ['GET /api/ext/biz/notes', 'action:biz:read-context'],
   // Sharing from the wiki: the pages and the note. The department check (Member or Lead there) is the API's own.
   ['GET /api/ext/biz/wiki', 'action:biz:share-context'],
@@ -89,6 +91,16 @@ const run = new RegExp(`^/api/dagu/dag-runs/${dagName}/[a-zA-Z0-9_-]{1,128}(?:/(
 const catalogStart = '/api/dagu/dags/fyso-ext-catalog/start';
 const catalogRuns = '/api/dagu/dags/fyso-ext-catalog/dag-runs';
 const catalogRun = /^\/api\/dagu\/dag-runs\/fyso-ext-catalog\/[a-zA-Z0-9_-]{1,128}(?:\/outputs)?$/;
+// These workflows run with the project's credential and take a department as a parameter the policy cannot read: the
+// dispatch config one rewrites the whole map and `ext-biz-dispatch` hands every department's requests to the bots; the
+// others read or run every department's data unscoped (`ext-biz-team` lists every team the project credential can see, and
+// its earlier runs' outputs hold that list). A person limited to some departments uses the Biz API instead (api.cjs, e.g.
+// GET /teams, which filters by scope): the policy refuses starting them, answering their tasks and reading their runs.
+// `ext-biz-dispatch` keeps its schedule: Dagu's scheduler starts it inside Dagu, never through this gateway.
+const projectWide = PROJECT_WIDE_WORKFLOWS;
+// Dagu names a workflow by its file too (`<name>.yaml`), so the extension is part of the match, never a way around it.
+// The name ends at a boundary: `ext-biz-dispatch` does not take in `ext-biz-dispatch-config` (nor any longer name).
+const projectWideDag = new RegExp(`^/api/dagu/(?:dags|dag-runs)/(?:${projectWide.join('|')})(?:\\.ya?ml)?(?:/|$)`);
 // Answering a waiting human task (human-requests' Pending page) acts on the run,
 // so it needs the same permission as starting the workflow.
 const humanTask = new RegExp(`^/api/dagu/dag-runs/${dagName}/[a-zA-Z0-9_-]{1,128}/human-tasks/(?:resume|[a-zA-Z0-9_.-]{1,128}/(?:complete|push-back))$`);
@@ -244,6 +256,9 @@ function projectPolicy({env = process.env, profiles, access = projectAccess({env
     }
     try {
       const report = await reportOf(access, session.accessToken);
+      // The Dagu UI's own API is not modeled here: a viewer limited to some departments could start any workflow
+      // through it, or read project-wide results. Checked before the frozen read-only allowance.
+      if (sub === 'dagu' && !env.FYSO_BIZ_ACCESS_PROJECT && scopeOf(report)) return reply(403);
       if (report.frozen === true || isFrozen(env)) return reply(!login && read.has(method) ? 204 : 403);
       const granted = new Set(report.capabilities);
       return reply(granted.has('app:panel') && allows(granted, permission) ? 204 : 403);
@@ -286,6 +301,9 @@ function projectPolicy({env = process.env, profiles, access = projectAccess({env
     if (!permission && !entryOnly) return reply(403);
     try {
       const report = await reportOf(access, session.accessToken);
+      // The viewer is limited to some departments (viewer.cjs: never in project mode): those workflows are unscoped.
+      // Checked before the frozen read-only allowance, so a frozen limited viewer cannot read them either.
+      if (projectWideDag.test(path) && !env.FYSO_BIZ_ACCESS_PROJECT && scopeOf(report)) return reply(403);
       // A frozen project (the person lost access) is read-only, as the `cuidado` preset: Biz says so
       // (`frozen`) or the last sync recorded it, so it holds while Biz cannot be reached.
       // Biz sends `capabilities: []` when frozen, so reads are allowed here without them.

@@ -1,6 +1,6 @@
 const {test} = require('node:test');
 const assert = require('node:assert/strict');
-const {client,collect,endpoint,vision,failureOf,krProgress,normalizeVision,anchorBelongs} = require('../extensions/biz/biz.cjs');
+const {anchorBelongs,client,collect,endpoint,vision,failureOf,krProgress,normalizeVision} = require('../extensions/biz/biz.cjs');
 const text = data=>({content:[{type:'text',text:JSON.stringify(data)}]});
 function fixture({deny=false,sse=false}={}) {
   const calls=[];
@@ -51,6 +51,37 @@ test('optional request failure remains explicit while context succeeds',async()=
 test('nested result limits are explicit instead of silently hiding KRs',async()=>{
   const mcp={initialize:async()=>{},tools:async()=>[{name:'contexto'}],call:async()=>({departamento:{id:'d1'},objetivos:[{id:'o1',keyResults:Array.from({length:101},(_,i)=>({id:String(i)}))}]})};
   const data=await collect(mcp,'d1');assert.equal(data.objectives[0].keyResults.length,100);assert.equal(data.truncated,true);
+});
+
+test('key results come from listar_objetivos, matching the real contexto and listar_objetivos contracts',async()=>{
+  const calls=[];
+  const mcp={initialize:async()=>{},tools:async()=>[{name:'contexto'},{name:'listar_objetivos'}],call:async(name,args)=>{
+    calls.push({name,args});
+    if(name==='contexto')return {departamento:{id:'d1',nombre:'Demo'},kpis:[],objetivos:[{id:'o1',nombre:'Grow',key_results:1}]};
+    return [{id:'o1',nombre:'Grow',estado:'activo',keyResults:[{id:'kr1',kpi_id:'k1',nombre:'Sales',valor_inicial:80,valor_actual:90,meta:100,estado:'activo'}]}];
+  }};
+  const data=await collect(mcp,'d1');
+  assert.deepEqual(calls.find(c=>c.name==='listar_objetivos').args,{departamento_id:'d1'});
+  assert.equal(data.capabilities.keyResults,'available');
+  assert.equal(data.objectives[0].progress,0.5);
+  assert.equal(data.objectives[0].keyResults.length,1);assert.equal(data.objectives[0].keyResults[0].id,'kr1');assert.equal(data.objectives[0].keyResults[0].progress,0.5);
+});
+
+test('anchorBelongs reads a KR from listar_objetivos, since the real contexto only counts key_results',async()=>{
+  const mcp=(shape=a=>a)=>({initialize:async()=>{},call:async(name,args)=>{
+    if(name==='contexto')return {departamento:{id:'d1'},objetivos:[{id:'o1',key_results:1},{id:'o2',key_results:1}]};
+    assert.deepEqual(args,{departamento_id:'d1'});
+    return shape([{id:'o1',keyResults:[{id:'kr1'}]},{id:'o2',departamento_id:'d1',keyResults:[{id:'kr2'}]},{id:'o3',departamento_id:'d9',keyResults:[{id:'kr3'}]}]);
+  }});
+  for(const shape of [a=>a,a=>({objetivos:a})]){
+    assert.equal(await anchorBelongs(mcp(shape),{department:'d1',objective:'o1',kr:'kr1'}),true);
+    assert.equal(await anchorBelongs(mcp(shape),{department:'d1',objective:'o2',kr:'kr2'}),true);
+    assert.equal(await anchorBelongs(mcp(shape),{department:'d1',objective:'o1',kr:'kr2'}),false,'a KR of another objective');
+    assert.equal(await anchorBelongs(mcp(shape),{department:'d1',objective:'o3',kr:'kr3'}),false,'an objective that contexto does not list for the department');
+    assert.equal(await anchorBelongs(mcp(shape),{department:'d1',objective:'o1'}),true);
+  }
+  const missing={initialize:async()=>{},call:async name=>name==='contexto'?{departamento:{id:'d1'},objetivos:[{id:'o1'}]}:[]};
+  assert.equal(await anchorBelongs(missing,{department:'d1',objective:'o1',kr:'kr1'}),false,'an objective listar_objetivos does not return');
 });
 
 test('a panel action failure is coded: its own codes stay, an HTTP error keeps its status, anything else is not "could not reach Biz"',()=>{
@@ -124,14 +155,14 @@ test('key results come from listar_objetivos when contexto only counts them',asy
   const {mcp,calls}=summarized(),data=await collect(mcp,'d1'),[o1,o2]=data.objectives;
   assert.deepEqual(o1.keyResults.map(k=>[k.name,k.initial,k.value,k.target,k.progress]),[['A',80,90,100,0.5],['B',6,4,2,0.5]]);
   assert.equal(o1.progress,0.5);assert.equal(o2.progress,0);
-  assert.deepEqual(calls.find(c=>c[0]==='listar_objetivos'),['listar_objetivos',{departamento_id:'d1',estado:'activo'}]);
+  assert.deepEqual(calls.find(c=>c[0]==='listar_objetivos'),['listar_objetivos',{departamento_id:'d1'}]);
   assert.deepEqual(data.warnings,[]);
 });
 test('a failed listar_objetivos keeps the context and warns',async()=>{
   const {mcp}=summarized(),call=mcp.call;
   mcp.call=async(name,args)=>{ if(name==='listar_objetivos') throw Error('tool_denied'); return call(name,args); };
   const data=await collect(mcp,'d1');
-  assert.deepEqual(data.objectives[0].keyResults,[]);assert.deepEqual(data.warnings,['objectives']);
+  assert.deepEqual(data.objectives[0].keyResults,[]);assert.deepEqual(data.warnings,['keyResults']);
 });
 test('a key result is anchored only on an objective that has it, whichever shape contexto answers with',async()=>{
   assert.equal(await anchorBelongs(summarized().mcp,{department:'d1',objective:'o1',kr:'a'}),true);

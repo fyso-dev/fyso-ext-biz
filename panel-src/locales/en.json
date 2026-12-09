@@ -280,6 +280,8 @@
     "syncVersion": "Version {{version}} in Biz",
     "workNoBot": "Disabled",
     "workConfigError": "Could not save the routing. Check for unsaved changes to its file.",
+    "workConfigChanged": "Someone else changed the routing while you were saving. Reload and try again.",
+    "workConfigNotAllowed": "You can only change the routing of departments where you are a Leader or Member, and the default bot is changed by an administrator.",
     "workCreate": "Create request",
     "workDestination": "Assigned to {{identity}}.",
     "workRoutingTitle": "Who receives the work",

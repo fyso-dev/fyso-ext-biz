@@ -14,6 +14,19 @@ const SHARE_REFUSALS = ['acceso_denegado', 'departamento_inexistente', 'parece_s
 
 const wikiRoot = (env = process.env) => path.resolve(env.FYSO_ROOT || process.cwd(), WIKI_DIR);
 
+/** The wiki folder, or null unless `project` and `project/wiki` are real directories (not links) under the project root. */
+function checkedWikiRoot(env = process.env) {
+  const base = path.resolve(env.FYSO_ROOT || process.cwd());
+  try {
+    let current = base;
+    for (const part of WIKI_DIR.split('/')) {
+      current = path.join(current, part);
+      if (!fs.lstatSync(current).isDirectory()) return null;
+    }
+    return current;
+  } catch { return null; }
+}
+
 /** A relative page path inside the wiki, or null: no traversal, no hidden or non-markdown file. */
 function safeRelative(value) {
   if (typeof value !== 'string' || !value || value.length > 300 || /[\0\\]/.test(value) || path.isAbsolute(value) || /^[a-z]:/i.test(value)) return null;
@@ -22,9 +35,10 @@ function safeRelative(value) {
   return /\.md$/i.test(value) ? parts.join('/') : null;
 }
 
-/** The markdown pages of the wiki, confined to its folder. Symbolic links are never followed. */
+/** The markdown pages of the wiki, confined to its folder. Symbolic links are never followed, the wiki root and `project` included. */
 function listPages(env = process.env) {
-  const root = wikiRoot(env), pages = [];
+  const root = checkedWikiRoot(env), pages = [];
+  if (!root) return pages;
   const walk = (dir, depth) => {
     let entries;
     try { entries = fs.readdirSync(dir, {withFileTypes: true}); } catch { return; }
@@ -40,12 +54,12 @@ function listPages(env = process.env) {
   return pages;
 }
 
-/** The content of one page, or null when it is not a regular markdown file inside the wiki. */
+/** The content of one page, or null when it is not a regular markdown file inside an unlinked wiki folder. */
 function readPage(relative, env = process.env) {
-  const safe = safeRelative(relative);
-  if (!safe) return null;
+  const safe = safeRelative(relative), checked = safe && checkedWikiRoot(env);
+  if (!checked) return null;
   try {
-    const root = fs.realpathSync(wikiRoot(env)), file = path.join(root, ...safe.split('/'));
+    const root = fs.realpathSync(checked), file = path.join(root, ...safe.split('/'));
     if (fs.lstatSync(file).isSymbolicLink()) return null;
     const real = fs.realpathSync(file), inside = path.relative(root, real);
     if (!inside || inside.startsWith('..') || path.isAbsolute(inside)) return null;
@@ -98,8 +112,12 @@ function parseShare(data) {
   return {path: data.path, department: data.department, type: data.type, title, text, why};
 }
 
-/** Notes of a department plus the organization's, newest first, with who wrote them and from which request. */
-async function listNotes(mcp, {department = '', query = '', type = ''}, tools) {
+/**
+ * Notes of a department plus the organization's, newest first, with who wrote them and from which request.
+ * `departments`: with no department chosen, the names of the only departments whose notes may be listed (the
+ * organization's always are); nothing else is kept, so no other department's detail is loaded. `null`: every one.
+ */
+async function listNotes(mcp, {department = '', query = '', type = '', departments = null}, tools) {
   const names = new Set(tools.map(tool => tool.name));
   if (!names.has('buscar_contexto')) throw Error('context_not_supported');
   const search = query.trim().slice(0, 500);
@@ -115,7 +133,7 @@ async function listNotes(mcp, {department = '', query = '', type = ''}, tools) {
   for (let page = 1; page <= LIST_PAGES && notes.length < LIST_LIMIT; page++) {
     const result = await mcp.call('buscar_contexto', {...(search && {consulta: search}), ...(department && {departamento_id: department}), pagina: page});
     if (!Array.isArray(result?.notas)) throw Error('invalid_response');
-    const mine = scope => scope === null || scope === undefined || !department || scope === name;
+    const mine = scope => scope === null || scope === undefined || (department ? scope === name : !departments || departments.has(scope));
     for (const note of result.notas) if (note && typeof note.id === 'string' && mine(note.departamento) && (!type || note.tipo === type)) notes.push(note);
     if (page === 1) {
       for (const piece of Array.isArray(result.fragmentos) ? result.fragmentos : []) {

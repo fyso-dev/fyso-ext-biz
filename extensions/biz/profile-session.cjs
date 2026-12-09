@@ -5,7 +5,8 @@ const {addresses, dataDir, loopbackRedirect, origin, store} = require('./auth.cj
 const {profileStore} = require('./profile-store.cjs');
 const {projectAccess, reportOf} = require('./project-access.cjs');
 const {isFrozen} = require('./managed-setup.cjs');
-const {allows, concrete} = require('./department-capabilities.cjs');
+const {allows, concrete, PROJECT_WIDE_WORKFLOWS} = require('./department-capabilities.cjs');
+const {scopeOf} = require('./viewer.cjs');
 
 const LOGIN_TTL = 10 * 60 * 1000;
 // A session Biz gave no refresh token lasts as long as its access token, at most this.
@@ -569,11 +570,19 @@ function profileSessions({env = process.env, auth = store({env}), access = proje
         // Keep the framework's exact-match response and resolve Teams' known workflow IDs
         // with the gateway matcher, including wildcard grants in legacy project mode.
         const capabilities = new Set(concrete(report.capabilities));
+        // The project-wide workflows (`ext-biz-team`, `ext-biz-dispatch`, ...) act on every department, so the policy refuses
+        // them to a person limited to some departments (project-policy.cjs `projectWide`); they are not advertised either,
+        // not even the concrete ids an expanded `workflow:*:*` grant lists.
+        const scoped = !env.FYSO_BIZ_ACCESS_PROJECT && Boolean(scopeOf(report));
         for (const workflow of ['ext-biz-team', 'fyso-bots-plan', 'fyso-bots-apply']) {
           const permission = `workflow:${workflow}:run`;
           if (report.frozen !== true && !isFrozen(env) && capabilities.has('app:panel') &&
+              !(scoped && workflow === 'ext-biz-team') &&
               allows(report.capabilities, permission)) capabilities.add(permission);
           else capabilities.delete(permission);
+        }
+        if (scoped) {
+          for (const name of PROJECT_WIDE_WORKFLOWS) for (const operation of ['run', 'read', 'read-outputs']) capabilities.delete(`workflow:${name}:${operation}`);
         }
         res.writeHead(200, {'Cache-Control': 'no-store', 'Content-Type': 'application/json'});
         const remoteCredentialPath = secure && allows(report.capabilities, 'app:mcp')
@@ -624,13 +633,17 @@ function profileSessions({env = process.env, auth = store({env}), access = proje
     return found && touch(await fresh(found));
   }
 
-  /** The access report of a web user's latest live profile session (departments and roles), or null without one. */
-  async function report(user) {
-    const session = await forUser(user);
+  /**
+   * The access report of the session THIS request's profile cookie opens (`current`: the same session the policy
+   * authorized the request with, and only when it belongs to the request's `Remote-User`), or null without one.
+   * Never the user's "latest" session: with several profiles for one web user that could be another identity.
+   */
+  async function reportFor(req) {
+    const session = await current(req);
     return session ? reportOf(access, session.accessToken) : null;
   }
 
-  return {handle, current, forUser, remote, revoke, report};
+  return {handle, current, forUser, remote, revoke, reportFor};
 }
 
 module.exports = {profileSessions};

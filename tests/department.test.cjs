@@ -23,16 +23,18 @@ function fakeBiz({people = false, framework = false} = {}) {
     if (method === 'notifications/initialized') return new Response(null, {status:202});
     let result;
     if (method === 'initialize') result = {protocolVersion:'2025-03-26'};
-    if (method === 'tools/list') result = {tools:[{name:'contexto'}, {name:'vision_objetivo', annotations:{readOnlyHint:true}}, {name:'solicitudes_disponibles'}, {name:'crear_solicitud'},
+    if (method === 'tools/list') result = {tools:[{name:'contexto'}, {name:'listar_objetivos'}, {name:'vision_objetivo', annotations:{readOnlyHint:true}}, {name:'solicitudes_disponibles'}, {name:'crear_solicitud'},
       ...(people ? [{name:'listar_personas_departamento'}] : []), ...(framework ? [{name:'departamentos_framework'}] : [])]};
     if (method === 'tools/call') {
       const {name, arguments:args} = params; calls.push([name, args]);
       if (name === 'contexto') {
         const dept = [A, B].find(d => d.id === args.departamento_id);
         result = text(dept ? {organizacion:'Acme', departamento:{id:dept.id, nombre:dept.name}, departamentos_disponibles:[A, B].filter(d => d !== dept).map(d => ({id:d.id, nombre:d.name})), kpis:[],
-          objetivos:[{id:`o-${dept.id}`, nombre:`Obj ${dept.name}`, keyResults:[{id:`kr-${dept.id}`, nombre:'KR', valor_inicial:80, valor_actual:90, meta:100}]}]}
+          objetivos:[{id:`o-${dept.id}`, nombre:`Obj ${dept.name}`, key_results:1}]}
           : {organizacion:'Acme', departamentos_disponibles:[{id:A.id, nombre:A.name}, {id:B.id, nombre:B.name}]});
       }
+      // The real contexto only counts key results; they come from listar_objetivos.
+      if (name === 'listar_objetivos') result = text([{id:`o-${args.departamento_id}`, departamento_id:args.departamento_id, nombre:'Obj', keyResults:[{id:`kr-${args.departamento_id}`, nombre:'KR', valor_inicial:80, valor_actual:90, meta:100}]}]);
       if (name === 'vision_objetivo') result = text({objetivo:{id:args.objetivo_id, nombre:'Obj'}, palancas:[{...lever, id:`p-${args.objetivo_id}`}], decisionesAbiertas:[]});
       if (name === 'solicitudes_disponibles') result = text({agente:'Project', solicitudes:[
         {id:'r-A', titulo:'De Ventas', agenteDestino:'Project', departamentoId:A.id}, {id:'r-B', titulo:'De Producto', agenteDestino:'Project', departamentoId:B.id}]});
@@ -71,16 +73,64 @@ test('the viewer scope: Leader and Member write, read-only does not, custom role
   assert.equal(scopeOf({admin:false, departments:[]}).departments.size, 0);
 });
 
-test('viewerScope resolves the gateway user, fails closed for a person it cannot read and never scopes local callers or other modes', async () => {
+test('viewerScope resolves the session of the request, fails closed for a person it cannot read and never scopes local callers or other modes', async () => {
   const report = {admin:false, departments:[{...A, role:role('miembro'), teams:[]}]};
-  const profiles = {report:async user => user === 'ana' ? report : user === 'broken' ? Promise.reject(Error('down')) : null};
+  const seen = [];
+  // `reportFor(req)`: the report of the session the request's cookie opens for that Remote-User (profile-session.cjs).
+  const profiles = {reportFor:async req => { seen.push(req); const user = req.headers['remote-user']; return user === 'ana' ? report : user === 'broken' ? Promise.reject(Error('down')) : null; }};
   const managed = viewerScope({env:{FYSO_BIZ_ACCESS_ORGANIZATION:'acme'}, profiles});
-  assert.deepEqual([...(await managed({headers:{'remote-user':'ana'}})).departments.keys()], ['dA']);
+  const ana = {headers:{'remote-user':'ana', cookie:'c'}};
+  assert.deepEqual([...(await managed(ana)).departments.keys()], ['dA']);
+  assert.equal(seen[0], ana, 'the whole request is handed over: the cookie names the session');
   assert.equal((await managed({headers:{'remote-user':'nobody'}})).departments.size, 0, 'no session: nothing');
   assert.equal((await managed({headers:{'remote-user':'broken'}})).departments.size, 0, 'unreadable access: nothing');
+  assert.equal((await viewerScope({env:{FYSO_BIZ_ACCESS_ORGANIZATION:'acme'}, profiles:{}})({headers:{'remote-user':'ana'}})).departments.size, 0, 'a profile store that cannot resolve a request: nothing');
   assert.equal(await managed({headers:{}}), null, 'a local caller on the private socket');
   assert.equal(await viewerScope({env:{}, profiles})({headers:{'remote-user':'ana'}}), null, 'managed access off');
   assert.equal(await viewerScope({env:{FYSO_BIZ_ACCESS_ORGANIZATION:'acme', FYSO_BIZ_ACCESS_PROJECT:'p'}, profiles})({headers:{'remote-user':'ana'}}), null, 'legacy project mode');
+});
+
+test('with several profile sessions for one web user the scope is the one of the session that authorized the request, never the latest', async () => {
+  const {profileSessions} = require('../extensions/biz/profile-session.cjs');
+  let now = 1000;
+  const reports = {'token-1000':{capabilities:['app:panel'], admin:false, departments:[{...A, role:role('miembro'), teams:[]}], policy:null},
+    'token-2000':{capabilities:['app:panel'], admin:false, departments:[{...B, role:role('lider'), teams:[]}], policy:null},
+    'token-3000':{capabilities:['app:panel'], admin:true, departments:[], policy:null}};
+  const organization = {...environment(), FYSO_BIZ_ACCESS_ORGANIZATION:'acme', FYSO_WEB_DOMAIN:'demo.test', FYSO_WEB_SCHEME:'https', FYSO_BIZ_URL:'https://biz.test'};
+  const profiles = profileSessions({env:organization, now:() => now,
+    auth:{async beginProfile() { return {state:`s${now}`, url:'https://biz.test/oauth/authorize?state=x'}; }, async finishProfile() { return {accessToken:`token-${now}`, expiresAt:now + 600000}; }},
+    access:{identity:async () => ({}), invalidate() {}, report:async token => reports[token]}, managedSetup:{}});
+  const call = async (path, user, {method = 'GET', cookie} = {}) => {
+    const out = {}; const res = {writeHead(status, headers) { Object.assign(out, {status, headers}); return this; }, end(body) { out.body = body; }};
+    await profiles.handle({url:path, method, headers:{'remote-user':user, cookie}}, res); return out;
+  };
+  const login = async user => {
+    const begun = await call('/profile/login', user, {method:'POST'});
+    const binding = /__Host-fyso_biz_profile_state=([^;]+)/.exec(begun.headers['Set-Cookie'])[1];
+    const done = await call(`/profile/callback?state=s${now}&code=c`, user, {cookie:`__Host-fyso_biz_profile_state=${binding}`});
+    return /(__Host-fyso_biz_profile=[^;]+)/.exec([].concat(done.headers['Set-Cookie']).join(';'))[1];
+  };
+  const first = await login('ana'); now = 2000; const second = await login('ana'); now = 3000; const third = await login('ana');
+  const viewer = viewerScope({env:organization, profiles});
+  const as = (user, cookie) => viewer({headers:{'remote-user':user, cookie}});
+  assert.deepEqual([...(await as('ana', first)).departments.keys()], ['dA'], 'the oldest session, though two newer ones exist');
+  assert.deepEqual([...(await as('ana', second)).departments.keys()], ['dB']);
+  assert.equal(await as('ana', third), null, 'the latest one is an administrator: unscoped, only for its own cookie');
+  // The same rule through the department routes: each cookie reads and writes only its own session's departments.
+  const routes = cookie => api({env:environment(), transport:fakeBiz().transport, viewer:req => viewer({...req, headers:{'remote-user':'ana', cookie}})});
+  assert.equal((await request(routes(first), 'GET', '/context?department=dA')).department, 'dA');
+  assert.deepEqual(await request(routes(first), 'GET', '/context?department=dB'), {error:'department_not_allowed'});
+  assert.deepEqual(await request(routes(first), 'POST', '/work', {title:'T', instructions:'I', department:'dB'}), {error:'department_not_allowed'});
+  assert.deepEqual(await request(routes(second), 'POST', '/work', {title:'T', instructions:'I', department:'dA'}), {error:'department_not_allowed'});
+  // Not resolvable for that user: nothing at all (never the latest session, never everything).
+  for (const [label, user, cookie] of [['no cookie', 'ana', undefined], ['an unknown cookie', 'ana', '__Host-fyso_biz_profile=unknown'], ['the cookie of another user', 'bob', first]]) {
+    const scope = await as(user, cookie);
+    assert.equal(scope.departments.size, 0, label);
+    const unresolved = api({env:environment(), transport:fakeBiz().transport, viewer:req => viewer({...req, headers:{'remote-user':user, cookie}})});
+    assert.deepEqual(await request(unresolved, 'GET', '/context?department=dA'), {error:'department_not_allowed'}, label);
+    assert.deepEqual(await request(unresolved, 'POST', '/work', {title:'T', instructions:'I', department:'dA'}), {error:'department_not_allowed'}, label);
+    assert.deepEqual(await request(unresolved, 'POST', '/dispatch/config', {target:'', departments:{}, revision:''}), {error:'department_not_allowed'}, label);
+  }
 });
 
 test('context: a department of the person is served with their role; a department they do not have is refused', async () => {
@@ -174,14 +224,15 @@ test('the lever plan carries what Biz returns: trigger, recurrence, next round, 
   assert.deepEqual([bare.trigger, bare.recurrence, bare.nextRound, bare.pendingChange, bare.assignee], ['', null, null, null, '']);
 });
 
-test('profile sessions report nothing for a web user without a live session', async () => {
+test('profile sessions report nothing for a request without a live session of its user', async () => {
   const {profileSessions} = require('../extensions/biz/profile-session.cjs');
   const profiles = profileSessions({env:{...environment(), FYSO_BIZ_ACCESS_ORGANIZATION:'acme'}, access:{report:async () => { throw Error('not asked'); }}, managedSetup:{}});
-  assert.equal(await profiles.report('nobody'), null);
+  assert.equal(await profiles.reportFor({headers:{'remote-user':'nobody'}}), null);
+  assert.equal(await profiles.reportFor({headers:{'remote-user':'nobody', cookie:'fyso_biz_profile=x'}}), null);
 });
 
 test('a non-admin with no departments reads and writes nothing and Biz is not contacted; admins and reports without the field stay unscoped', async () => {
-  const profiles = {report:async user => ({ana:{admin:false, departments:[]}, root:{admin:true, departments:[]}, old:{admin:false}}[user] ?? null)};
+  const profiles = {reportFor:async req => ({ana:{admin:false, departments:[]}, root:{admin:true, departments:[]}, old:{admin:false}}[req.headers['remote-user']] ?? null)};
   const viewer = viewerScope({env:{FYSO_BIZ_ACCESS_ORGANIZATION:'acme'}, profiles});
   const as = user => async req => viewer({...req, headers:{'remote-user':user}});
   const reads = ['/context?department=', '/context?department=dA', '/department?department=dA', '/objective?id=o-dA&department=dA', '/work', '/requests', '/notes?department=dA', '/wiki'];

@@ -280,6 +280,8 @@
     "syncVersion": "Versión {{version}} en Biz",
     "workNoBot": "Desactivado",
     "workConfigError": "No se pudo guardar el reparto. Revisá si el archivo tiene cambios sin guardar.",
+    "workConfigChanged": "Alguien más cambió el ruteo mientras guardabas. Recargá y volvé a intentar.",
+    "workConfigNotAllowed": "Solo podés cambiar el reparto de los departamentos donde sos Líder o Miembro; el bot por defecto lo cambia un administrador.",
     "workCreate": "Crear Solicitud",
     "workDestination": "Se asignará a {{identity}}.",
     "workRoutingTitle": "Quién recibe el trabajo",

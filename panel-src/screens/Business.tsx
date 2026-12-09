@@ -3,7 +3,7 @@ import { useTranslation } from "@fyso/panel";
 import { External, RelTime, useDaguAction, useStore } from "@fyso/panel";
 import type { BizDepartmentView, BizSnapshot } from "../api/biz";
 import { Empty, Loading, Notice } from "../components/ui";
-import { read, remember, remembered } from "../api/read";
+import { forget, read, refused, remember, remembered } from "../api/read";
 import { LeverDetail, type LeverAnchor } from "./Lever";
 import { CLOSED_REQUEST, LEVER_TONE, REQUEST_TONE, TONE } from "./tones";
 
@@ -14,45 +14,71 @@ const initials = (name:string) => name.split(/\s+/).filter(Boolean).slice(0, 2).
 /**
  * A department's dashboard, read-only: KPIs, objectives with progress, levers (each opens its detail), open requests, the
  * department's local bots and, when Biz offers them, its people. The extension serves only the departments the signed-in
- * person has (`department_not_allowed` otherwise); a read-only role sees everything and no write action.
+ * person has (`department_not_allowed` otherwise, or `tool_denied` on a read the person's scope no longer covers: both are a refusal); a read-only role sees everything and no write action.
+ * A refused department read recovers automatically once per department (forget everything, start again from the person's own
+ * departments); a second refusal for the same department stops with a stable notice and no further query, so a scope that keeps
+ * refusing never loops through context and department reads.
  */
 export function Business({onContext, bizUrl, onOpenWork, onAdvance}:{onContext:(data:BizSnapshot|undefined)=>void; bizUrl?:string; onOpenWork?:()=>void; onAdvance?:(anchor:LeverAnchor)=>void}) {
   const {t, i18n} = useTranslation();
   const s = useStore();
   // Older frameworks have no direct route: the context then comes from the extension's workflow.
   const action = useDaguAction<BizSnapshot>(s.backend, "ext-biz-context", "result");
-  const initial = remembered<BizSnapshot>(`context:${remembered<string>(LAST) ?? ""}`);
-  const [data, setData] = useState<BizSnapshot|undefined>(initial);
-  const [departments, setDepartments] = useState<BizSnapshot["departments"]>(initial?.departments ?? []);
+  // Nothing remembered shows before the first fresh read of this mount: the scope may have changed since it was stored.
+  const [data, setData] = useState<BizSnapshot|undefined>();
+  const [departments, setDepartments] = useState<BizSnapshot["departments"]>([]);
   const [loading, setLoading] = useState(false);
   const [failed, setFailed] = useState<string>();
   const [extra, setExtra] = useState<BizDepartmentView>();
   const [extraFailed, setExtraFailed] = useState(false);
   const [lever, setLever] = useState<string>();
   const epoch = useRef(0), extraEpoch = useRef(0);
+  // The departments the latest fresh read confirmed for the person: only those may show a remembered snapshot.
+  const confirmed = useRef(new Set<string>());
+  // The departments whose refused detail read already had its one automatic recovery: a second refusal stops, it does not reload.
+  const recovered = useRef(new Set<string>());
 
+  // A refusal means the person's scope is not what the screen shows: forget everything visible and remembered.
+  const deny = () => {
+    epoch.current++; extraEpoch.current++; confirmed.current = new Set();
+    forget("context");
+    setData(undefined); setDepartments([]); setExtra(undefined); setExtraFailed(false); setLever(undefined); setFailed(undefined); setLoading(false);
+    onContext(undefined);
+  };
   const loadExtra = async (id:string) => {
     const current = ++extraEpoch.current;
     setExtra(undefined); setExtraFailed(false);
     const result = await read<BizDepartmentView>(`department?department=${encodeURIComponent(id)}`, async()=>undefined);
     if (current !== extraEpoch.current) return;
+    if (refused(result)) {
+      const again = recovered.current.has(id);
+      recovered.current.add(id);
+      deny();
+      if (again) setFailed("biz.departmentNotAllowed"); else void refresh("");
+      return;
+    }
     if (!result || result.error || !Array.isArray(result.levers)) { setExtraFailed(true); return; }
     setExtra(result);
   };
   const refresh = async (id:string) => {
     const current = ++epoch.current;
     setFailed(undefined); setLever(undefined); extraEpoch.current++;
-    // Show what this department looked like last time while the fresh read runs.
-    const cached = remembered<BizSnapshot>(`context:${id}`);
+    // Show what this department looked like last time while the fresh read runs, only if it is still the person's.
+    const cached = confirmed.current.has(id) ? remembered<BizSnapshot>(`context:${id}`) : undefined;
     if (cached) { setData(cached); onContext(cached); }
     setLoading(true);
     // Biz opens the only department itself, in the same read.
     const result = await read<BizSnapshot>(`context?department=${encodeURIComponent(id)}`, ()=>action.start({FYSO_BIZ_DEPARTMENT:id}));
     if (current !== epoch.current) return;
     setLoading(false);
-    // A department remembered from an earlier visit may no longer be the person's: start again from their own.
-    if (result?.error === "department_not_allowed" && id) { remember(LAST, ""); setData(undefined); void refresh(""); return; }
-    if (!result || !Array.isArray(result.departments)) { setFailed(result?.error === "department_not_allowed" ? "biz.noDepartments" : result ? "biz.connectionError" : "biz.teamErrors.workflow_not_started"); return; }
+    // A department remembered from an earlier visit may no longer be the person's: show nothing of it and start again from their own.
+    if (refused(result)) {
+      deny();
+      if (id) void refresh(""); else setFailed("biz.noDepartments");
+      return;
+    }
+    if (!result || !Array.isArray(result.departments)) { setFailed(result ? "biz.connectionError" : "biz.teamErrors.workflow_not_started"); return; }
+    confirmed.current = new Set(result.departments.map(d=>d.id));
     setDepartments(result.departments);
     setData(result); onContext(result);
     remember(`context:${id}`, result); remember(LAST, id);
@@ -60,7 +86,7 @@ export function Business({onContext, bizUrl, onOpenWork, onAdvance}:{onContext:(
     if (result.department) void loadExtra(result.department);
   };
   // eslint-disable-next-line react-hooks/exhaustive-deps
-  useEffect(()=>{ if (initial) onContext(initial); void refresh(remembered<string>(LAST) ?? ""); return ()=>{epoch.current++;extraEpoch.current++;}; }, []);
+  useEffect(()=>{ void refresh(remembered<string>(LAST) ?? ""); return ()=>{epoch.current++;extraEpoch.current++;}; }, []);
 
   const format = (v:number|null) => v === null ? "—" : new Intl.NumberFormat(i18n.language).format(v);
   const status = (value:string) => t(`biz.states.${value}`, {defaultValue:value || t("biz.unknown")});

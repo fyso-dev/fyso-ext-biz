@@ -120,7 +120,9 @@ function krProgress(initial, current, target) {
 }
 const named = item => ({id:string(item.id), name:string(item.nombre || item.titulo)});
 const state = item => ({...named(item), status:string(item.estado)});
-async function collect(mcp, department = '') {
+// `departments`: a Set of department ids the viewer reads, or null for every one the connection reaches. With no
+// department selected the requests are narrowed to them before they are counted, so `truncated` and the limit are the viewer's.
+async function collect(mcp, department = '', {departments: readable = null} = {}) {
   await mcp.initialize();
   const tools = await mcp.tools(), names = new Set(tools.map(t=>t.name));
   if (!names.has('contexto')) throw Error('context_not_supported');
@@ -146,22 +148,21 @@ async function collect(mcp, department = '') {
   const requests = await optional('requests','listar_solicitudes');
   capabilities.levers = tools.some(t=>t.name === 'vision_objetivo' && t.annotations?.readOnlyHint === true) ? 'available' : 'unavailable';
   capabilities.alignment = names.has('vision_objetivo') ? 'available' : 'unavailable';
-  const rawRequests = [...list(requests?.local),...list(requests?.cloud)].filter(r=> !selected || (r.departamentoId || r.departamento_id) === selected);
-  const kpis = list(context.kpis);
-  // Biz's `contexto` summarizes an objective with the number of its key results; `listar_objetivos` carries the key results
-  // themselves (initial, current and target values), which the progress is computed from.
-  let objectives = list(context.objetivos);
-  if (selected && objectives.some(o => !Array.isArray(o.keyResults)) && names.has('listar_objetivos')) {
-    const full = new Map(list(await optional('objectives', 'listar_objetivos', {departamento_id:selected, estado:'activo'})).map(o => [o?.id, o]));
-    objectives = objectives.map(o => Array.isArray(o.keyResults) ? o : {...o, keyResults:list(full.get(o.id)?.keyResults)});
-  }
+  const rawRequests = [...list(requests?.local),...list(requests?.cloud)].filter(r=> {
+    const owner = r.departamentoId || r.departamento_id;
+    return selected ? owner === selected : !readable || readable.has(owner);
+  });
+  const kpis = list(context.kpis), objectives = list(context.objetivos);
+  const detail = await optional('keyResults','listar_objetivos',selected ? {departamento_id:selected} : {});
+  const krById = new Map(list(detail).map(d=>[d?.id,list(d?.keyResults)]));
+  const krsOf = o => krById.has(o.id) ? krById.get(o.id) : list(o.keyResults);
   return {
     collectedAt:new Date().toISOString(), organization:string(context.organizacion), url:mcp.origin, departments, department:selected,
     capabilities, warnings, toolCount:tools.length,
-    truncated:[kpis,objectives,rawRequests].some(items=>items.length>LIMIT) || objectives.some(o=>list(o.keyResults).length>LIMIT),
+    truncated:[kpis,objectives,rawRequests].some(items=>items.length>LIMIT) || objectives.some(o=>krsOf(o).length>LIMIT),
     kpis:kpis.slice(0,LIMIT).map(k=>({...state(k),value:number(k.valor_actual), unit:string(k.unidad), target:number(k.umbral), targetMax:number(k.umbral_max), operator:string(k.operador), window:number(k.ventana_dias), measuredAt:string(k.medido_en)})),
     objectives:objectives.slice(0,LIMIT).map(o=>{
-      const all = list(o.keyResults).map(kr=>({...state(kr),kpiId:string(kr.kpi_id),initial:number(kr.valor_inicial),value:number(kr.valor_actual),target:number(kr.meta)}))
+      const all = krsOf(o).map(kr=>({...state(kr),kpiId:string(kr.kpi_id),initial:number(kr.valor_inicial),value:number(kr.valor_actual),target:number(kr.meta)}))
         .map(kr=>({...kr,progress:krProgress(kr.initial,kr.value,kr.target)}));
       return {...state(o), progress:all.length ? all.reduce((sum,kr)=>sum+kr.progress,0)/all.length : 0, keyResults:all.slice(0,LIMIT)};
     }),
@@ -276,10 +277,10 @@ async function anchorBelongs(mcp, {department:id, objective, kr, lever}) {
   const found = list((await mcp.call('contexto', {departamento_id:id})).objetivos).find(o=>o.id === objective);
   if (!found) return false;
   if (kr) {
-    // `contexto` only counts the key results of an objective; `listar_objetivos` lists them.
-    const keyResults = Array.isArray(found.keyResults) ? found.keyResults
-      : list(list(await mcp.call('listar_objetivos', {departamento_id:id, estado:'activo'})).find(o=>o?.id === objective)?.keyResults);
-    return keyResults.some(k=>k.id === kr);
+    // The real `contexto` gives `key_results` as a count, not a list: the KRs come from `listar_objetivos` (as in `collect`).
+    const answer = await mcp.call('listar_objetivos', {departamento_id:id});
+    const detail = list(answer?.objetivos ?? answer).find(o=>o?.id === objective && (!o.departamento_id || o.departamento_id === id));
+    return list(detail?.keyResults).some(k=>k.id === kr);
   }
   if (lever) return list((await mcp.call('vision_objetivo', {objetivo_id:objective})).palancas).some(p=>p.id === lever);
   return true;
@@ -384,9 +385,9 @@ function statusOf(env = process.env) {
   return {...state, url:auth.origin(env.FYSO_BIZ_URL || ''), login};
 }
 // With no department asked and only one available, open it in the same call.
-async function context(mcp, department = '') {
-  const first = await collect(mcp, department);
-  return !department && !first.department && first.departments.length === 1 ? collect(mcp, first.departments[0].id) : first;
+async function context(mcp, department = '', options = {}) {
+  const first = await collect(mcp, department, options);
+  return !department && !first.department && first.departments.length === 1 ? collect(mcp, first.departments[0].id, options) : first;
 }
 // Teams carry the connection, so the page needs one read to show either.
 async function overview(env = process.env, open = async () => { const c = await token(env); return client(env.FYSO_BIZ_URL || '', c.token, fetch, {oauth:c.oauth}); }) {

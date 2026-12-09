@@ -24,5 +24,9 @@ request_body @bizCatalogStart {
 }
 request_header @bizCatalogStart Content-Type application/json
 
-@bizStripProfileCookie not path /api/panel-access /api/ext/biz/profile/login /extensions/biz/oauth/callback /api/ext/biz/profile/status /api/ext/biz/profile/logout /api/ext/biz/profile/mcp-token /api/ext/biz/profile/feedback /api/ext/biz/profile/setup/*
+# The profile cookie is this extension's own credential. The policy above has already read it (forward_auth runs
+# first); past this point it stays only on the routes of the extension itself: the person's session routes and the
+# panel API (/api/ext/biz/*), whose department scope (viewer.cjs) is resolved from that same session. Every other
+# upstream (Dagu, OMB, other extensions, apps, files) never receives it.
+@bizStripProfileCookie not path /api/panel-access /extensions/biz/oauth/callback /api/ext/biz/*
 request_header @bizStripProfileCookie Cookie "(^|;[ \t]*)(__Host-)?fyso_biz_profile(_state)?=[^;]*" ""
