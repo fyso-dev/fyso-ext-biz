@@ -127,9 +127,15 @@ async function collect(mcp, department = '', {departments: readable = null} = {}
   const tools = await mcp.tools(), names = new Set(tools.map(t=>t.name));
   if (!names.has('contexto')) throw Error('context_not_supported');
   const context = await mcp.call('contexto', department ? {departamento_id:department} : {});
-  const departments = list(context.departamentos_disponibles).map(named);
-  if (context.departamento) departments.push(named(context.departamento));
   const selected = context.departamento?.id || '';
+  // Biz lists the available departments only while none is chosen. With one chosen, ask for the list again so the person can
+  // move to another department instead of finding the picker replaced by the one they are in.
+  let available = list(context.departamentos_disponibles);
+  if (selected && !available.length) {
+    try { available = list((await mcp.call('contexto', {})).departamentos_disponibles); } catch { /* the chosen department stays */ }
+  }
+  const departments = available.map(named);
+  if (context.departamento && !departments.some(d => d.id === selected)) departments.push(named(context.departamento));
   if (department && selected !== department) throw Error('department_mismatch');
   const warnings = [], capabilities = {};
   // Optional reads stay separate from core context. A denied tool never empties

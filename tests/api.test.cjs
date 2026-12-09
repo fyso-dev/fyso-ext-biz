@@ -391,6 +391,8 @@ test('notes: with no department a viewer lists only their departments\' and the 
   const listed = await call(api({env:withEnv(), transport, viewer:viewer12()}), 'GET', '/notes');
   assert.deepEqual(listed.body.notes.map(n => n.id), ['n1', 'n3', 'n4']);
   assert.deepEqual(listed.body.documents.map(d => d.id), ['x2']);
+  // Nothing of the barred department (Finanzas) reaches the response, whichever collection it sits in.
+  assert.ok(!/Finanzas|Note n2|secret|"x1"/.test(JSON.stringify(listed.body)));
   assert.deepEqual(calls.filter(([name]) => name === 'ver_nota').map(([, args]) => args.nota_id).sort(), ['n1', 'n3', 'n4']);
   // Not scoped: every note, as before.
   calls.length = 0;
@@ -416,6 +418,8 @@ test('context: with no department selected the requests of the summary are the v
   assert.deepEqual(mine.departments.map(d => d.id), ['d1', 'd2']);
   assert.deepEqual(mine.requests.map(r => r.id), ['a', 'b']);
   assert.equal(mine.truncated, false);
+  assert.ok(!JSON.stringify(mine).includes('Request z'), 'no title of a barred department leaves in the summary');
+  assert.ok(!mine.departments.some(d => d.id === 'd3'));
   const all = (await call(api({env:withEnv(), transport}), 'GET', '/context')).body;
   assert.equal(all.requests.length, 100);
   assert.equal(all.truncated, true);

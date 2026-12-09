@@ -50,6 +50,23 @@ Phases (`run.sh`): stack up (or reused) and health (OAuth metadata on the local 
 
 `tests/zz-sign-in-with-biz.spec.ts` (after the sweep): a member opens the panel in a fresh browser and reaches it, with their departments, through Biz only (no gateway password form, no panel sign-in page). The browser follows local framework authorization redirects automatically and clicks consent when Biz shows it. After fake-fyso removes the member from the organization, the test checks that Biz rejects the login and the project stays inaccessible. Cleanup restores the membership. The sweep's own steps sign in with the local password at `auth.<domain>/login`, as the emergency key does.
 
+### Biz core concepts
+
+The `concepts` Playwright project runs after the sweep, on the projects the sweep left connected (and before `teams`, which registers more agent grants for the same people). It reads the department, OKR, lever, request and shared-context data the local Biz seed carries (`fyso-business` `infra/local/seed/organizacion.json`: Ventas, Operaciones and Soporte; the admin is `propietario`, the member `miembro`, Member in Ventas and read-only in Operaciones). A bot's turn is never run: the specs call the extension's own `dispatch` and `checkin` code with a deterministic stand-in for OpenMausBot, or call the same MCP proxy a bot loads, so no engine is involved.
+
+| Spec | Covers |
+| --- | --- |
+| `okr-progress.spec.ts` | A1: key result progress in the panel (50% for 80 to 100 at 90, and for a key result that goes down), for the admin and the member |
+| `levers.spec.ts` | A2/E2: Work offers only approved recurring levers; a forced single-trigger or unapproved anchor gets Biz's own error; lever detail (state, pending change, learnings, decide-in-Biz link, next round) |
+| `departments.spec.ts` | C1: the delivered team briefs list the departments; C3: the member sees Ventas fully and Operaciones read-only, and the extension API refuses writes and any Soporte read; E1: department dashboard; a person with no department sees nothing |
+| `dispatch.spec.ts` | requests addressed to the admin's framework reach the bot of their department; the member's framework never receives them; another person's agent is refused as a destination |
+| `cross-department.spec.ts` | B3/C4: a request for another department with no destination; who can take it; the read-only member cannot ask for work there |
+| `shared-context.spec.ts` | D1-D3: a bot finds only its departments' notes, notes a learning on close, replaces it instead of duplicating, never archives; sharing a wiki page from the Context tab |
+| `checkin.spec.ts` | F1: `ext-biz-checkin` hands each due check-in to its department's bot once; the bot proposes and nothing is completed |
+| `sweep.spec.ts` | the Department, Work and Context pages open for both people |
+
+Behaviour that depends on Biz features not shipped yet is `test.fixme` with the issue: fyso-dev/fyso-business#661 (personal-token destinations), #662 (department filter of the available requests), #663 (a request with no destination goes only to Members and Leaders of its department), #664 (`listar_personas_departamento`). They show as `FIXME` in the results table and do not fail the run, whereas a `SKIP` (missing credentials) still does with `--teams`.
+
 ## Status
 
 The earlier preflight and setup sweep passed its 16 cases against a fresh organization. The current default also includes two Biz-only sign-in cases (18 in total). With `--teams` Playwright discovers 30 cases. The runner reports the execution result separately from test discovery.

@@ -141,6 +141,49 @@ test('overview carries the initial value and computes KR and objective progress 
   assert.equal(o1.progress,1/3);assert.equal(o2.progress,0);
   assert.ok(!('levers' in data));
 });
+// Biz's `contexto` counts the key results of an objective (`key_results: 2`); `listar_objetivos` carries them.
+const summarized = () => {
+  const calls=[];
+  return {calls,mcp:{initialize:async()=>{},tools:async()=>[{name:'contexto'},{name:'listar_objetivos'}],call:async(name,args)=>{
+    calls.push([name,args]);
+    if(name==='contexto') return {departamento:{id:'d1',nombre:'Ventas'},kpis:[],objetivos:[{id:'o1',nombre:'Grow',key_results:2},{id:'o2',nombre:'Empty',key_results:0}]};
+    if(name==='listar_objetivos') return [{id:'o1',keyResults:[{id:'a',nombre:'A',kpi_id:'k',valor_inicial:80,valor_actual:90,meta:100,estado:'activo'},{id:'b',nombre:'B',kpi_id:'k',valor_inicial:6,valor_actual:4,meta:2,estado:'activo'}]},{id:'o2',keyResults:[]}];
+    throw Error('unexpected '+name);
+  }}};
+};
+test('key results come from listar_objetivos when contexto only counts them',async()=>{
+  const {mcp,calls}=summarized(),data=await collect(mcp,'d1'),[o1,o2]=data.objectives;
+  assert.deepEqual(o1.keyResults.map(k=>[k.name,k.initial,k.value,k.target,k.progress]),[['A',80,90,100,0.5],['B',6,4,2,0.5]]);
+  assert.equal(o1.progress,0.5);assert.equal(o2.progress,0);
+  assert.deepEqual(calls.find(c=>c[0]==='listar_objetivos'),['listar_objetivos',{departamento_id:'d1'}]);
+  assert.deepEqual(data.warnings,[]);
+});
+test('a failed listar_objetivos keeps the context and warns',async()=>{
+  const {mcp}=summarized(),call=mcp.call;
+  mcp.call=async(name,args)=>{ if(name==='listar_objetivos') throw Error('tool_denied'); return call(name,args); };
+  const data=await collect(mcp,'d1');
+  assert.deepEqual(data.objectives[0].keyResults,[]);assert.deepEqual(data.warnings,['keyResults']);
+});
+test('a key result is anchored only on an objective that has it, whichever shape contexto answers with',async()=>{
+  assert.equal(await anchorBelongs(summarized().mcp,{department:'d1',objective:'o1',kr:'a'}),true);
+  assert.equal(await anchorBelongs(summarized().mcp,{department:'d1',objective:'o1',kr:'zzz'}),false);
+  assert.equal(await anchorBelongs(summarized().mcp,{department:'d1',objective:'o2',kr:'a'}),false);
+  const inline={initialize:async()=>{},call:async()=>({objetivos:[{id:'o1',keyResults:[{id:'a'}]}]})};
+  assert.equal(await anchorBelongs(inline,{department:'d1',objective:'o1',kr:'a'}),true);
+});
+test('a chosen department keeps the others pickable: Biz lists them only while none is chosen',async()=>{
+  const calls=[];
+  const mcp={initialize:async()=>{},tools:async()=>[{name:'contexto'}],call:async(name,args)=>{
+    calls.push(args);
+    return args.departamento_id ? {departamento:{id:'d2',nombre:'Operaciones'},kpis:[],objetivos:[]}
+      : {departamentos_disponibles:[{id:'d1',nombre:'Ventas'},{id:'d2',nombre:'Operaciones'}]};
+  }};
+  const data=await collect(mcp,'d2');
+  assert.deepEqual(data.departments.map(d=>d.id),['d1','d2']);assert.equal(data.department,'d2');
+  // When that second read fails the chosen department is still shown.
+  const broken={...mcp,call:async(name,args)=>{ if(!args.departamento_id) throw Error('tool_denied'); return mcp.call(name,args); }};
+  assert.deepEqual((await collect(broken,'d2')).departments.map(d=>d.id),['d2']);
+});
 test('vision exposes the lever trigger: single, recurring or unknown',()=>{
   const plan=normalizeVision({objetivo:{id:'o1',nombre:'G'},palancas:[{id:'a',disparo:{tipo:'unico'}},{id:'b',disparo:{tipo:'recurrente',repeticion:{tipo:'diaria'}}},{id:'c'}]});
   assert.deepEqual(plan.levers.map(l=>l.trigger),['single','recurring','']);

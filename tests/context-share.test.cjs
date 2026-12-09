@@ -222,6 +222,14 @@ test('with no per-person access (viewer unknown) the connection scope is the onl
   assert.equal(result.body.id, 'new1');
 });
 
+test('a Member or Lead can create work whatever level the role gives objectives; read-only people cannot', () => {
+  const base = {capabilities:['app:panel'], admin:false, frozen:false};
+  const can = role => expandCapabilities({...base, departments:[{id:'d1', name:'V', role:{id:role, levels:{objetivos:1}}}]}).capabilities.includes('action:biz:create-work');
+  assert.equal(can('miembro'), true);
+  assert.equal(can('lider'), true);
+  assert.equal(can('lectura'), false);
+});
+
 test('Members, Leads and administrators get the share capability and read-only people do not', () => {
   const base = {capabilities:['app:panel'], admin:false, frozen:false};
   const has = report => expandCapabilities({...base, ...report}).capabilities.includes('action:biz:share-context');

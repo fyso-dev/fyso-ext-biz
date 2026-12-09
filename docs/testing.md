@@ -54,7 +54,7 @@ export E2E_FRAMEWORK_REPO=<path to agentic-framework>
 scripts/e2e-local/run.sh --fresh
 ```
 
-The default suite contains 18 tests. Look for Playwright’s pass count and the final `OVERALL: PASS`.
+The default suite has 68 tests: 63 pass and 5 are `test.fixme` for Biz features not shipped yet (reported as `FIXME`). Look for Playwright’s pass count and the final `OVERALL: PASS`.
 
 - `--fresh` restarts the stack so the organization has no published setup. Use it for a result you intend to rely on.
 - `--reuse` uses a stack that is already up and never stops it.
