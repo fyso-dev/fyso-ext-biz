@@ -70,8 +70,8 @@ function environment(t, extra = {}) {
   return {FYSO_DATA: data, FYSO_BIZ_URL: 'https://biz.example', FYSO_BIZ_ACCESS_ORGANIZATION: 'acme', FYSO_WEB_DOMAIN: 'project.test', ...extra};
 }
 
-function fixture(t, {env = environment(t), biz = fakeBiz(), clock = {at: 1_000_000}} = {}) {
-  const native = nativeSessions({env, transport: biz.fetch, now: () => clock.at});
+function fixture(t, {env = environment(t), biz = fakeBiz(), clock = {at: 1_000_000}, transport = biz.fetch} = {}) {
+  const native = nativeSessions({env, transport, now: () => clock.at});
   return {env, biz, clock, native};
 }
 
@@ -84,6 +84,20 @@ async function call(native, method, url, {body, headers = {}} = {}) {
   return result;
 }
 const signIn = (native, code = 'code-ana') => call(native, 'POST', '/native/token', {body: {code, code_verifier: VERIFIER, redirect_uri: REDIRECT}});
+const ticks = async (n = 5) => { for (let i = 0; i < n; i++) await new Promise(resolve => setImmediate(resolve)); };
+const isRefreshGrant = (input, options = {}) => new URL(input).pathname === '/oauth/token' && String(options.body).includes('grant_type=refresh_token');
+/** A transport that holds Biz refresh grants until `release()`; `reached` resolves when the first one arrives. */
+function gatedBiz(biz) {
+  const gate = {};
+  const open = new Promise(resolve => { gate.release = resolve; });
+  let notify;
+  gate.reached = new Promise(resolve => { notify = resolve; });
+  gate.transport = async (input, options) => {
+    if (isRefreshGrant(input, options)) { notify(); await open; }
+    return biz.fetch(input, options);
+  };
+  return gate;
+}
 const bearer = token => ({authorization: `Bearer ${token}`});
 const check = (native, token) => call(native, 'GET', '/native/check', {headers: token ? bearer(token) : {}});
 
@@ -269,4 +283,86 @@ test('the project access check authorizes a bearer with the person own Biz token
   await new Promise(resolve => spied({headers: {'remote-user': 'ana@acme.test', authorization: `Bearer ${access}`, 'x-fyso-policy-host': 'panel.project.test',
     'x-forwarded-method': 'GET', 'x-fyso-policy-path': '/api/omb/bots'}}, {writeHead() { return this; }, end: resolve}));
   assert.deepEqual([...new Set(reports)], ['Bearer biz-at-1']);
+});
+
+test('logout while Biz renews the grant ends the session and revokes the rotated grant', async t => {
+  const biz = fakeBiz({accessTtl: 30}), gate = gatedBiz(biz);
+  const {native, env} = fixture(t, {biz, transport: gate.transport});
+  const {access_token: access} = (await signIn(native)).body;
+  const dir = path.join(env.FYSO_DATA, 'ext', 'biz', 'native');
+  assert.equal(fs.readdirSync(dir).length, 1);
+  // The Biz token is about to expire, so this request renews it; Biz holds the answer.
+  const renewal = native.current({headers: bearer(access)});
+  await gate.reached;
+  const loggedOut = call(native, 'POST', '/native/logout', {headers: bearer(access)});
+  await ticks();
+  gate.release();
+  assert.equal(await renewal, null);
+  assert.equal((await loggedOut).status, 204);
+  await ticks();
+  assert.equal(await native.current({headers: bearer(access)}), null);
+  assert.equal((await check(native, access)).status, 401);
+  assert.deepEqual(fs.readdirSync(dir), []);
+  // Biz rotated biz-rt-1 into biz-rt-2: that is the grant still alive, and the only one revoked.
+  assert.deepEqual(biz.revoked, ['biz-rt-2']);
+});
+
+test('logout while Biz renews for a refresh grant issues nothing', async t => {
+  const biz = fakeBiz(), gate = gatedBiz(biz);
+  const {native, env, clock} = fixture(t, {biz, transport: gate.transport});
+  const {access_token: access, refresh_token: refresh} = (await signIn(native)).body;
+  const dir = path.join(env.FYSO_DATA, 'ext', 'biz', 'native');
+  clock.at += 3_560_000;   // the Biz token has 40 seconds left; the bearer is still valid
+  const spent = call(native, 'POST', '/native/token', {body: {grant_type: 'refresh_token', refresh_token: refresh}});
+  await gate.reached;
+  const loggedOut = call(native, 'POST', '/native/logout', {headers: bearer(access)});
+  await ticks();
+  gate.release();
+  const result = await spent;
+  assert.equal(result.status, 400);
+  assert.deepEqual(result.body, {error: 'invalid_grant'});
+  assert.equal((await loggedOut).status, 204);
+  await ticks();
+  assert.equal((await check(native, access)).status, 401);
+  assert.deepEqual(fs.readdirSync(dir), []);
+  assert.deepEqual(biz.revoked, ['biz-rt-2']);
+});
+
+test('a refresh token is spent by one request: a concurrent one with the same token is refused', async t => {
+  const biz = fakeBiz(), gate = gatedBiz(biz);
+  const {native, clock} = fixture(t, {biz, transport: gate.transport});
+  const {refresh_token: refresh} = (await signIn(native)).body;
+  clock.at += 3_560_000;   // the Biz token needs a renewal, which holds the first request
+  const spend = () => call(native, 'POST', '/native/token', {body: {grant_type: 'refresh_token', refresh_token: refresh}});
+  const both = [spend(), spend()];
+  await gate.reached;
+  await ticks();
+  gate.release();
+  const results = await Promise.all(both);
+  assert.deepEqual(results.map(result => result.status).sort(), [200, 400]);
+  assert.deepEqual(results.find(result => result.status === 400).body, {error: 'invalid_grant'});
+  assert.equal((await spend()).status, 400);   // and afterwards it is spent for good
+});
+
+test('a refresh that fails on Biz leaves the token usable for a retry', async t => {
+  const biz = fakeBiz();
+  let down = true;
+  const transport = async (input, options) => {
+    if (down && isRefreshGrant(input, options)) throw Error('offline');
+    return biz.fetch(input, options);
+  };
+  const {native, clock} = fixture(t, {biz, transport});
+  const {refresh_token: refresh} = (await signIn(native)).body;
+  clock.at += 3_560_000;
+  const spend = () => call(native, 'POST', '/native/token', {body: {grant_type: 'refresh_token', refresh_token: refresh}});
+  assert.equal((await spend()).status, 502);
+  down = false;
+  assert.equal((await spend()).status, 200);
+});
+
+test('logout refuses an access token past its lifetime', async t => {
+  const {native, clock} = fixture(t);
+  const {access_token: access} = (await signIn(native)).body;
+  clock.at += 3600 * 1000 + 1;
+  assert.equal((await call(native, 'POST', '/native/logout', {headers: bearer(access)})).status, 401);
 });

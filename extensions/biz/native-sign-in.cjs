@@ -62,10 +62,12 @@ function nativeSessions({env = process.env, auth, access, now = Date.now, transp
   const sessions = profileStore({dir, now});
   const cache = new Map();      // index -> session (the file is the truth; this saves a decrypt per request)
   const renewing = new Map();   // index -> Promise: one Biz refresh at a time, Biz rotates refresh tokens
-  const refreshing = new Map(); // refresh digest -> Promise
+  const refreshing = new Set(); // refresh digests being spent: a second request with the same one is refused
+  const ended = new Set();      // indexes of sessions dropped here: an in-flight renewal must not bring them back
   const tokenLimit = limiter(30, 60_000, now), logoutLimit = limiter(60, 60_000, now);
 
   function drop(session) {
+    ended.add(session.index);
     cache.delete(session.index);
     sessions.remove(session.index);
     access.invalidate?.(session.accessToken);
@@ -81,19 +83,21 @@ function nativeSessions({env = process.env, auth, access, now = Date.now, transp
       try {
         if (JSON.parse(fs.readFileSync(path.join(dir, name), 'utf8')).endsAt > now()) continue;
       } catch { /* unreadable: nobody can open it */ }
+      ended.add(match[1]);
       cache.delete(match[1]);
       sessions.remove(match[1]);
     }
   }
 
-  /** The session of an opaque access token, or null: unknown, ended or (unless `expired`) past its access lifetime. */
-  function lookup(token, {expired = false} = {}) {
+  /** The session of an opaque access token, or null: unknown, ended or past its access lifetime. */
+  function lookup(token) {
     if (!enabled || typeof token !== 'string' || !OPAQUE.test(token)) return null;
     const index = sessions.cookieIndex(token);
+    if (ended.has(index)) return null;
     const session = cache.get(index) ?? sessions.fromCookie(token);
     if (!session) return null;
     if (session.endsAt <= now()) { drop(session); return null; }
-    if (!expired && !(session.bearerExpiresAt > now())) return null;
+    if (!(session.bearerExpiresAt > now())) return null;
     cache.set(index, session);
     return session;
   }
@@ -125,6 +129,12 @@ function nativeSessions({env = process.env, auth, access, now = Date.now, transp
       // A refusal is final: the person no longer has this grant. Anything else may pass.
       if (error.message === 'access_denied') { drop(session); return null; }
       throw error;
+    }
+    if (ended.has(session.index)) {
+      // Signed out while Biz was rotating the grant: end the new one too and write nothing, or the session would come back.
+      auth.revokeProfile?.({clientId: session.clientId, refreshToken: grant.refreshToken || session.refreshToken}).catch(() => {});
+      access.invalidate?.(grant.accessToken);
+      return null;
     }
     const previous = session.accessToken;
     Object.assign(session, {accessToken: grant.accessToken, accessExpiresAt: grant.expiresAt, accessLifetime: grant.lifetime,
@@ -167,38 +177,41 @@ function nativeSessions({env = process.env, auth, access, now = Date.now, transp
   }
 
   /** Spend an opaque refresh token: a new pair, the old one gone. The Biz grant must still be alive. */
-  function refresh(token) {
-    if (typeof token !== 'string' || !OPAQUE.test(token)) return Promise.reject(fail(400, 'invalid_request'));
+  async function refresh(token) {
+    if (typeof token !== 'string' || !OPAQUE.test(token)) throw fail(400, 'invalid_request');
     const digest = sha256(token);
-    let pending = refreshing.get(digest);
-    if (!pending) {
-      pending = (async () => {
-        const session = enabled ? sessions.fromRemote(digest) : null;
-        if (!session || session.endsAt <= now()) { if (session) drop(session); throw fail(400, 'invalid_grant'); }
-        let live;
-        try { live = await fresh(cache.get(session.index) ?? session); } catch { throw fail(502, 'server_error'); }
-        if (!live) throw fail(400, 'invalid_grant');
-        // The opaque refresh token is single-use: the first spend replaces the session, a replay finds nothing.
-        const {index, accessToken, refreshToken} = live;
-        const {access_token, refresh_token, token_type, expires_in} = issue({user: live.user, subject: live.subject, organization: live.organization,
-          ...(live.name && {name: live.name}), ...(live.email && {email: live.email}), clientId: live.clientId, accessToken, refreshToken,
-          accessExpiresAt: live.accessExpiresAt, accessLifetime: live.accessLifetime});
-        cache.delete(index);
-        sessions.remove(index);
-        return {access_token, refresh_token, token_type, expires_in};
-      })().finally(() => refreshing.delete(digest));
-      refreshing.set(digest, pending);
-    }
-    return pending;
+    // One spend at a time: a concurrent request with the same token is a replay. A failed attempt releases it for a retry.
+    if (refreshing.has(digest)) throw fail(400, 'invalid_grant');
+    refreshing.add(digest);
+    try {
+      const session = enabled ? sessions.fromRemote(digest) : null;
+      if (!session || ended.has(session.index) || session.endsAt <= now()) { if (session) drop(session); throw fail(400, 'invalid_grant'); }
+      let live;
+      try { live = await fresh(cache.get(session.index) ?? session); } catch { throw fail(502, 'server_error'); }
+      if (!live || ended.has(live.index)) throw fail(400, 'invalid_grant');
+      // The opaque refresh token is single-use: the first spend replaces the session, a replay finds nothing.
+      const {index, accessToken, refreshToken} = live;
+      const {access_token, refresh_token, token_type, expires_in} = issue({user: live.user, subject: live.subject, organization: live.organization,
+        ...(live.name && {name: live.name}), ...(live.email && {email: live.email}), clientId: live.clientId, accessToken, refreshToken,
+        accessExpiresAt: live.accessExpiresAt, accessLifetime: live.accessLifetime});
+      cache.delete(index);
+      sessions.remove(index);
+      return {access_token, refresh_token, token_type, expires_in};
+    } finally { refreshing.delete(digest); }
   }
 
   async function logout(req) {
     if (!logoutLimit()) throw fail(429, 'rate_limited');
     const token = bearerOf(req);
-    const session = token && lookup(token, {expired: true});
+    const session = token && lookup(token);
     if (!session) throw fail(401, 'invalid_token');
+    const renewal = renewing.get(session.index);
     drop(session);
-    // Best effort: the person's Biz grant ends with the sign-in it served.
+    // Best effort: the person's Biz grant ends with the sign-in it served. A renewal in flight rotates that grant: let it settle
+    // so the live one is revoked (renew revokes what it obtained once it sees the session ended; a failed renewal left ours).
+    if (renewal) {
+      try { return void await renewal; } catch { /* the grant was not rotated: revoke it below */ }
+    }
     if (session.refreshToken) auth.revokeProfile?.({clientId: session.clientId, refreshToken: session.refreshToken}).catch(() => {});
   }
 
