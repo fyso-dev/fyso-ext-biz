@@ -380,7 +380,8 @@ test('host and path authorization by principal', async t => {
     ['panel', 'POST', '/api/dagu/dags/invoice/start',     [204, 403, 403, 403, 403, 403]],
     ['omb', 'GET', '/',                                 [204, 403, 403, 204, 204, 403]],
     ['omb', 'POST', '/api/chat',                        [204, 403, 403, 403, 403, 403]],
-    ['dagu', 'GET', '/',                                [204, 403, 403, 204, 204, 403]],
+    // Frozen people have no departments, so they are limited: the Dagu UI reads project-wide results.
+    ['dagu', 'GET', '/',                                [204, 403, 403, 403, 403, 403]],
     ['docs', 'HEAD', '/guide',                          [204, 204, 403, 204, 204, 403]],
     // The agent's connection is the administrator's: members reach the Biz page but not the agent login.
     ['biz', 'GET', '/login',                            [204, 403, 403, 403, 403, 403]],
@@ -494,4 +495,40 @@ test('the Dagu host is closed to a person limited to some departments, whatever 
   const project = projectPolicy({env: {...env, FYSO_BIZ_ACCESS_PROJECT: 'project-id'}, access: {report: async () => ({capabilities: ['app:panel', 'app:dagu'], admin: false, departments: [], policy: null, reauthorizeRequired: false})},
     root: process.cwd(), profiles: {current: () => null, forUser: () => ({accessToken: 'p'})}});
   assert.equal(await check(project, '/', {...request, user: 'limited'}), 204, 'project mode does not scope');
+});
+
+test('a frozen project does not let a person limited to some departments read project-wide results, on the panel or the Dagu host', async t => {
+  const member = {id: 'd1', name: 'Ventas', role: {id: 'miembro', levels: {objetivos: 2, agentes: 2}}, teams: []};
+  const base = {capabilities: [], admin: false, policy: null, reauthorizeRequired: false};
+  const reports = {
+    'no department': {...base, departments: []},
+    'another department only': {...base, departments: [member]},
+  };
+  const unscoped = {
+    'administrator': {...base, admin: true, departments: []},
+    'a Biz that does not scope': {...base, departments: undefined},
+  };
+  const panelRoute = '/api/dagu/dag-runs/ext-biz-context/run_1/outputs';
+  const environment = {...env, FYSO_BIZ_ACCESS_PROJECT: undefined, FYSO_HTTP_PORT: '8080'};
+  const handlerFor = (report, extraEnv = environment) => projectPolicy({env: extraEnv, root: projectRoot(),
+    profiles: {current: () => ({accessToken: 'person'}), forUser: () => ({accessToken: 'person'})},
+    access: {report: async () => report}});
+  const reads = async (handler, label, expected, domain = env.FYSO_WEB_DOMAIN) => {
+    assert.equal(await check(handler, panelRoute, {host: `panel.${domain}`}), expected, `${label}: panel read`);
+    assert.equal(await check(handler, '/', {host: `dagu.${domain}`}), expected, `${label}: dagu host read`);
+    assert.equal(await check(handler, '/api/v2/dag-runs', {host: `dagu.${domain}`}), expected, `${label}: dagu host API read`);
+  };
+  // Frozen by Biz.
+  for (const [label, report] of Object.entries(reports)) await reads(handlerFor({...report, frozen: true}), `frozen by Biz, ${label}`, 403);
+  for (const [label, report] of Object.entries(unscoped)) await reads(handlerFor({...report, frozen: true}), `frozen by Biz, ${label}`, 204);
+  // Project mode does not scope, so a frozen read stays allowed.
+  await reads(handlerFor({...reports['no department'], frozen: true}, env), 'frozen by Biz, project mode', 204);
+  // Frozen by the last sync (Biz does not say so).
+  const {project, env: harnessEnv} = policyHarness(t);
+  project.writeState({connected: true, frozen: true});
+  const synced = {...harnessEnv, FYSO_BIZ_ACCESS_PROJECT: undefined};
+  for (const [label, report] of Object.entries(reports)) await reads(handlerFor(report, synced), `frozen by sync, ${label}`, 403, synced.FYSO_WEB_DOMAIN);
+  for (const [label, report] of Object.entries(unscoped)) await reads(handlerFor(report, synced), `frozen by sync, ${label}`, 204, synced.FYSO_WEB_DOMAIN);
+  // Writes stay refused while frozen.
+  assert.equal(await check(handlerFor({...unscoped.administrator, frozen: true}), '/api/dagu/dags/ext-biz-context/start', {method: 'POST'}), 403);
 });

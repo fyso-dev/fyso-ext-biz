@@ -207,3 +207,65 @@ test('a save is rejected when the file changed while the bots were being checked
   assert.equal(project.readFile(config), other);
   assert.equal(git('rev-parse', 'HEAD'), head);
 });
+
+// A second writer (the Dagu workflow is its own process) holds the lockfile while it commits a new route.
+const lockfile = 'project/.biz-dispatch.json.lock';
+function committed(t) {
+  const {project, git, env} = fixture(t);
+  project.writeFile(config, JSON.stringify({enabled: true, default: 'bot-1'}, null, 2) + '\n');
+  git('add', config);
+  git('commit', '-qm', 'before');
+  t.mock.method(globalThis, 'fetch', async () => Response.json({bots: [{id: 'bot-1'}, {id: 'bot-2'}, {id: 'bot-3'}]}));
+  return {project, git, env};
+}
+const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
+
+test('a save waits for a lock held by another writer and then refuses instead of overwriting its commit', async t => {
+  const {project, git, env} = committed(t);
+  const confirmed = JSON.stringify({enabled: true, default: 'bot-1', departments: {d1: 'bot-2'}}, null, 2) + '\n';
+  fs.writeFileSync(project.path(lockfile), '');
+  const saving = configure({...env, FYSO_BIZ_TARGET: 'bot-1', FYSO_BIZ_DEPARTMENTS: 'd1:bot-3'});
+  // The other writer commits after this call checked the file, while it still holds the lock; only then releases it.
+  await sleep(150);
+  project.writeFile(config, confirmed);
+  git('add', config);
+  git('commit', '-qm', 'workflow');
+  const head = git('rev-parse', 'HEAD');
+  fs.unlinkSync(project.path(lockfile));
+  await assert.rejects(saving, {message: 'config_changed'});
+  assert.equal(project.readFile(config), confirmed);
+  assert.equal(git('rev-parse', 'HEAD'), head);
+});
+
+test('two concurrent saves from the same file: one wins, the other never reverts it and does not return ok', async t => {
+  const {project, git, env} = committed(t);
+  const save = bot => configure({...env, FYSO_BIZ_TARGET: 'bot-1', FYSO_BIZ_DEPARTMENTS: `d1:${bot}`});
+  const results = await Promise.allSettled([save('bot-2'), save('bot-3')]);
+  assert.deepEqual(results.map(r => r.status === 'fulfilled' ? r.value : r.reason.message), [{ok: true}, 'config_changed']);
+  assert.deepEqual(JSON.parse(project.readFile(config)).departments, {d1: 'bot-2'});
+  assert.equal(git('log', '--format=%s').trim().split('\n').filter(s => s === 'biz: configure request dispatch').length, 1);
+});
+
+test('a lock that stays held makes the save fail as config_busy without touching the file or the other writer\'s lock', async t => {
+  const {project, git, env} = committed(t);
+  const head = git('rev-parse', 'HEAD');
+  fs.writeFileSync(project.path(lockfile), '');
+  await assert.rejects(configure({...env, FYSO_BIZ_TARGET: 'bot-1', FYSO_BIZ_DEPARTMENTS: 'd1:bot-2'}, {lockWait: 100}), {message: 'config_busy'});
+  assert.ok(fs.existsSync(project.path(lockfile)), 'the other writer still holds its lock');
+  assert.equal(git('rev-parse', 'HEAD'), head);
+  assert.deepEqual(JSON.parse(project.readFile(config)), {enabled: true, default: 'bot-1'});
+});
+
+test('a lock abandoned by a dead process is taken over; the lockfile is released and never dirties or enters the commit', async t => {
+  const {project, git, env} = committed(t);
+  fs.writeFileSync(project.path(lockfile), '');
+  const old = new Date(Date.now() - 120000);
+  fs.utimesSync(project.path(lockfile), old, old);
+  assert.deepEqual(await configure({...env, FYSO_BIZ_TARGET: 'bot-1', FYSO_BIZ_DEPARTMENTS: 'd1:bot-2'}, {lockWait: 100}), {ok: true});
+  assert.equal(fs.existsSync(project.path(lockfile)), false);
+  assert.equal(git('show', '--format=', '--name-only', 'HEAD').trim(), config);
+  // A refused save releases it too.
+  project.writeFile(config, 'custom');
+  await assert.rejects(configure({...env, FYSO_BIZ_TARGET: 'bot-1', FYSO_BIZ_DEPARTMENTS: 'd1:bot-3'}), {message: 'uncommitted_changes'});
+  assert.equal(fs.existsSync(project.path(lockfile)), false);
+});

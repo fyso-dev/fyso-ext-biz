@@ -42,8 +42,22 @@ function limit(request, previous, scope) {
   }
   return {target:request.target, departments, kept};
 }
+/**
+ * The panel and the Dagu workflow save from different processes, so an in-process queue is not enough: an exclusive
+ * lockfile (O_EXCL) next to the config serialises the check, write and commit. A lock older than a minute was left by a
+ * process that died and is taken over. The lockfile is a different path than the config, so it never dirties or enters its commit.
+ */
+async function lock(absolute, wait) {
+  const lockfile = path.join(path.dirname(absolute), `.${path.basename(absolute)}.lock`), deadline = Date.now() + wait;
+  for (;;) {
+    try { return {fd:fs.openSync(lockfile, 'wx', 0o600), lockfile}; } catch (error) { if (error.code !== 'EEXIST') throw error; }
+    try { if (Date.now() - fs.statSync(lockfile).mtimeMs > 60000) { fs.unlinkSync(lockfile); continue; } } catch {}
+    if (Date.now() >= deadline) throw Error('config_busy');
+    await new Promise(resolve => setTimeout(resolve, 25));
+  }
+}
 /** `request`: `{target, departments: {<id>: <bot>}}`, or read from the Dagu parameters. `scope`: the viewer's (see `limit`). */
-async function configure(env = process.env, {scope = null, request} = {}) {
+async function configure(env = process.env, {scope = null, request, lockWait = 10000} = {}) {
   const root = env.FYSO_ROOT, port = env.FYSO_OMB_PORT;
   const asked = request ?? {target:env.FYSO_BIZ_TARGET || '', departments:departmentsOf(env.FYSO_BIZ_DEPARTMENTS)};
   const target = asked.target || '';
@@ -64,19 +78,26 @@ async function configure(env = process.env, {scope = null, request} = {}) {
     const known = response.ok ? (await response.json()).bots : [];
     if (!response.ok || bots.some(bot => !known.some(item => item.id === bot))) throw Error('invalid_bot');
   }
-  // Another writer (the workflow runs in its own process) may have committed while the bots were checked: do not overwrite it.
-  if (textOf(absolute) !== before) throw Error('config_changed');
-  const git = args => execFileSync('git', args, {cwd:root, encoding:'utf8', stdio:['ignore','pipe','pipe']});
-  if (git(['status','--porcelain','--',file]).trim()) throw Error('uncommitted_changes');
-  if (fs.existsSync(absolute) && !fs.lstatSync(absolute).isFile()) throw Error('invalid_config_file');
-  const fallback = keepRoom ? {kind:'room', target} : target, all = {...departments, ...kept}, mapped = Object.keys(all).length > 0;
-  const value = fallback || mapped ? {enabled:true, ...(fallback && {default:fallback}), ...(mapped && {departments:all})} : {enabled:false};
-  const contents = JSON.stringify(value, null, 2) + '\n';
-  if (fs.existsSync(absolute) && fs.readFileSync(absolute,'utf8') === contents) return {ok:true};
-  fs.writeFileSync(absolute, contents, {flag:'w', mode:0o600});
-  git(['add','--',file]);
-  git(['commit','--only','-m','biz: configure request dispatch','--',file]);
-  return {ok:true};
+  // Held from the last check to the commit: another writer (the workflow runs in its own process) cannot commit in between and be overwritten.
+  const held = await lock(absolute, lockWait);
+  try {
+    // It may also have committed while the bots were checked, before the lock was ours: do not overwrite it.
+    if (textOf(absolute) !== before) throw Error('config_changed');
+    const git = args => execFileSync('git', args, {cwd:root, encoding:'utf8', stdio:['ignore','pipe','pipe']});
+    if (git(['status','--porcelain','--',file]).trim()) throw Error('uncommitted_changes');
+    if (fs.existsSync(absolute) && !fs.lstatSync(absolute).isFile()) throw Error('invalid_config_file');
+    const fallback = keepRoom ? {kind:'room', target} : target, all = {...departments, ...kept}, mapped = Object.keys(all).length > 0;
+    const value = fallback || mapped ? {enabled:true, ...(fallback && {default:fallback}), ...(mapped && {departments:all})} : {enabled:false};
+    const contents = JSON.stringify(value, null, 2) + '\n';
+    if (fs.existsSync(absolute) && fs.readFileSync(absolute,'utf8') === contents) return {ok:true};
+    fs.writeFileSync(absolute, contents, {flag:'w', mode:0o600});
+    git(['add','--',file]);
+    git(['commit','--only','-m','biz: configure request dispatch','--',file]);
+    return {ok:true};
+  } finally {
+    fs.closeSync(held.fd);
+    try { fs.unlinkSync(held.lockfile); } catch {}
+  }
 }
 if (require.main === module) configure().then(r=>console.log(JSON.stringify(r))).catch(e=>{console.error(e.message);process.exitCode=1;});
 module.exports = {configure, limit};

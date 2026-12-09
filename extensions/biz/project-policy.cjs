@@ -251,9 +251,10 @@ function projectPolicy({env = process.env, profiles, access = projectAccess({env
     }
     try {
       const report = await reportOf(access, session.accessToken);
-      if (report.frozen === true || isFrozen(env)) return reply(!login && read.has(method) ? 204 : 403);
-      // The Dagu UI's own API is not modeled here: a viewer limited to some departments could start any workflow through it.
+      // The Dagu UI's own API is not modeled here: a viewer limited to some departments could start any workflow
+      // through it, or read project-wide results. Checked before the frozen read-only allowance.
       if (sub === 'dagu' && !env.FYSO_BIZ_ACCESS_PROJECT && scopeOf(report)) return reply(403);
+      if (report.frozen === true || isFrozen(env)) return reply(!login && read.has(method) ? 204 : 403);
       const granted = new Set(report.capabilities);
       return reply(granted.has('app:panel') && allows(granted, permission) ? 204 : 403);
     } catch {
@@ -295,13 +296,14 @@ function projectPolicy({env = process.env, profiles, access = projectAccess({env
     if (!permission && !entryOnly) return reply(403);
     try {
       const report = await reportOf(access, session.accessToken);
+      // The viewer is limited to some departments (viewer.cjs: never in project mode): those workflows are unscoped.
+      // Checked before the frozen read-only allowance, so a frozen limited viewer cannot read them either.
+      if (projectWideDag.test(path) && !env.FYSO_BIZ_ACCESS_PROJECT && scopeOf(report)) return reply(403);
       // A frozen project (the person lost access) is read-only, as the `cuidado` preset: Biz says so
       // (`frozen`) or the last sync recorded it, so it holds while Biz cannot be reached.
       // Biz sends `capabilities: []` when frozen, so reads are allowed here without them.
       if (report.frozen === true || isFrozen(env)) return reply(read.has(method) ? 204 : 403);
       const granted = new Set(report.capabilities);
-      // The viewer is limited to some departments (viewer.cjs: never in project mode): those workflows are unscoped.
-      if (projectWideDag.test(path) && !env.FYSO_BIZ_ACCESS_PROJECT && scopeOf(report)) return reply(403);
       const required = report.policy && !entryOnly ? frameworkRequirement(method, path) : null;
       return reply(granted.has('app:panel') && (entryOnly || allows(granted, permission)) && (!required || allows(granted, required)) ? 204 : 403);
     } catch {

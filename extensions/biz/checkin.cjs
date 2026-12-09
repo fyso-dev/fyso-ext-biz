@@ -7,8 +7,8 @@
 // is not in the MCP proxy allow-list, and completing is a person's decision in Biz.
 //
 // The bot is the department's entry of `project/biz-dispatch.json` (`departments`: id -> bot), then its `default`, then the
-// legacy single target, all read by dispatch.cjs `config` (the one reader of that file). A department with no bot
-// is skipped and the reason recorded. The handoff is the dispatch one: `omb run --bot` on this project's
+// legacy single target, all read by dispatch.cjs `config` (the one reader of that file). Only a `bot` destination
+// counts: a room (legacy or default) is never used. A department with no bot is skipped and the reason recorded. The handoff is the dispatch one: `omb run --bot` on this project's
 // explicit OpenMausBot port, reserved durably before it is sent, so each check-in is asked for at most once.
 const fs = require('node:fs'), path = require('node:path'), {createHash} = require('node:crypto');
 const biz = require('./biz.cjs'), dispatch = require('./dispatch.cjs'), auth = require('./auth.cjs');
@@ -67,7 +67,8 @@ async function checkin({env = process.env, mcp, deliver = dispatch.send, now = (
   let sent = 0, uncertain = 0, due = 0, attempted = 0;
   for (const department of await departmentsOf(mcp, only)) {
     const target = config.departments[department.id] ?? config.default;
-    if (!target) { skipped.push({department: department.id, reason: 'no_bot'}); continue; }
+    // A check-in is only ever asked of a bot: a room destination (legacy or default) is not a bot.
+    if (target?.kind !== 'bot') { skipped.push({department: department.id, reason: 'no_bot'}); continue; }
     const answer = await mcp.call('listar_objetivos', {departamento_id: department.id, estado: 'activo'});
     const objectives = list(answer?.objetivos ?? answer)
       .filter(o => ID.test(o?.id ?? '') && (!o.departamento_id || o.departamento_id === department.id)).slice(0, MAX_OBJECTIVES);
