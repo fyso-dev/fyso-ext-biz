@@ -16,12 +16,17 @@ export function Work({anchor}:{anchor?:{department:string; objective:string; lev
   const [preset, setPreset] = useState(anchor);
   const [data, setData] = useState<WorkStatus>(), [context, setContext] = useState<BizSnapshot>();
   const [department, setDepartment] = useState(''), [ready, setReady] = useState(false), [error, setError] = useState(''), [refresh, setRefresh] = useState(0), [scope, setScope] = useState(0);
-  const contextEpoch = useRef(0), workEpoch = useRef(0);
+  const contextEpoch = useRef(0), workEpoch = useRef(0), recovering = useRef(false);
   // A refusal means the person's scope is not what the screen shows: drop the context and remount the list, open detail and form and what is remembered.
   // The preselection goes too: it was chosen under the old scope, and reapplying it on the recovered department would be refused again, in a loop.
   const deny = () => { setPreset(undefined); contextEpoch.current++; workEpoch.current++; setScope(n => n + 1); forget('context'); setData(undefined); setContext(undefined); setDepartment(''); setReady(false); };
-  // A refused read: forget what is shown and read again the departments the person still has.
-  const denied = () => { deny(); void load(); void loadContext(''); };
+  // A refused read: forget what is shown and read again the departments the person still has. One automatic recovery at a time: a
+  // refusal that comes back before the list has loaded again (the same scope is refused again) stops with a stable error, not a loop.
+  const denied = () => {
+    deny();
+    if (recovering.current) { recovering.current = false; setError('departmentNotAllowed'); return; }
+    recovering.current = true; void load(); void loadContext('');
+  };
   const load = async () => {
     const current = workEpoch.current;
     const value = await read<WorkStatus>('work', async () => undefined);
@@ -47,7 +52,7 @@ export function Work({anchor}:{anchor?:{department:string; objective:string; lev
     {skipped > 0 && <Notice tone="warn">{t('biz.workSkipped', {count: skipped})}</Notice>}
     {uncertain > 0 && <Notice tone="warn">{t('biz.workUncertainNotice', {count: uncertain})}</Notice>}
     <Routing status={data} departments={readable} reload={load} />
-    <Requests key={`requests-${scope}`} departments={readable} entries={entries} refresh={refresh} onDenied={denied} />
+    <Requests key={`requests-${scope}`} departments={readable} entries={entries} refresh={refresh} onDenied={denied} onLoaded={() => { recovering.current = false; }} />
     <NewRequest key={`new-${scope}`} context={context} departments={readable} preset={preset} onDenied={denied} identity={data.identity} department={department} ready={ready}
       onDepartment={id => { setDepartment(id); if (id) void loadContext(id); else setReady(false); }}
       onCreated={async () => { setRefresh(n => n + 1); await load(); }} />

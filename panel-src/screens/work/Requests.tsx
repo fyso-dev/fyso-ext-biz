@@ -7,7 +7,7 @@ const PILL:Record<RequestState,string> = {pending:'pill-unk', in_progress:'pill-
 const STATE_KEY:Record<RequestState,string> = {pending:'biz.reqState.pending', in_progress:'biz.reqState.in_progress', question:'biz.reqState.question', done:'biz.reqState.done', failed:'biz.reqState.failed'};
 
 /** Requests of a department with their progress; a row opens to its steps, evidence and, when it waits, the page in Biz to answer. */
-export function Requests({departments, entries, refresh, onDenied}:{departments:{id:string; name:string}[]; entries:DispatchEntry[]; refresh:number; onDenied:() => void}) {
+export function Requests({departments, entries, refresh, onDenied, onLoaded}:{departments:{id:string; name:string}[]; entries:DispatchEntry[]; refresh:number; onDenied:() => void; onLoaded?:() => void}) {
   const {t} = useTranslation();
   const [department, setDepartment] = useState(departments[0]?.id ?? '');
   const [list, setList] = useState<BizRequests>(), [failed, setFailed] = useState(false);
@@ -20,7 +20,7 @@ export function Requests({departments, entries, refresh, onDenied}:{departments:
     void read<BizRequests>(`requests?department=${encodeURIComponent(department)}`, async () => undefined).then(value => {
       if (current !== epoch.current) return;
       if (refused(value)) { onDenied(); return; }
-      if (!value || value.error || !Array.isArray(value.requests)) setFailed(true); else setList(value);
+      if (!value || value.error || !Array.isArray(value.requests)) setFailed(true); else { setList(value); onLoaded?.(); }
     });
     return () => { epoch.current++; };
   }, [department, refresh]);

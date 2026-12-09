@@ -6,7 +6,8 @@ let direct: boolean | undefined;
 
 // `null`: the route answered with an error, so the workflow (which runs unscoped) must not stand in for it.
 // A 401/403 is a denial: callers get the same `department_not_allowed` body the extension itself answers with.
-// The extension answers a read the viewer's scope no longer covers with 200 + `tool_denied`; `refused` treats both as a scope refusal.
+// The extension answers a read the viewer's scope no longer covers with 200 + `tool_denied`, or `acceso_denegado` when Biz itself refuses;
+// `refused` treats all of them as a scope refusal.
 async function viaGateway<T>(path:string, init?:RequestInit):Promise<T|undefined|null> {
   if (direct === false) return undefined;
   try {
@@ -26,10 +27,10 @@ async function viaGateway<T>(path:string, init?:RequestInit):Promise<T|undefined
   }
 }
 
-/** True when a read answer says the viewer's scope no longer covers it: `department_not_allowed` (or 401/403) or `tool_denied`. */
+/** True when a read answer says the viewer's scope no longer covers it: `department_not_allowed` (or 401/403), `tool_denied` or `acceso_denegado`. */
 export const refused = (value:unknown):boolean => {
   const error = (value as {error?:unknown}|null|undefined)?.error;
-  return error === "department_not_allowed" || error === "tool_denied";
+  return error === "department_not_allowed" || error === "tool_denied" || error === "acceso_denegado";
 };
 
 /** Read from the extension, or from its Dagu workflow when the route is unavailable. */
