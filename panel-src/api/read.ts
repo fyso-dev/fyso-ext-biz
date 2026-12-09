@@ -38,6 +38,7 @@ export function remembered<T>(key:string):T|undefined {
 export function remember(key:string, value:unknown) {
   try { sessionStorage.setItem(KEY + key, JSON.stringify(value)); } catch { /* optional */ }
 }
-export function forget() {
-  try { Object.keys(sessionStorage).filter(k=>k.startsWith(KEY)).forEach(k=>sessionStorage.removeItem(k)); } catch { /* optional */ }
+/** Drop every remembered answer, or only those whose key starts with `prefix`. */
+export function forget(prefix = "") {
+  try { Object.keys(sessionStorage).filter(k=>k.startsWith(KEY + prefix)).forEach(k=>sessionStorage.removeItem(k)); } catch { /* optional */ }
 }

@@ -552,6 +552,66 @@ test('Business starts again from the person\'s own departments when the remember
   alert(t('biz.noDepartments'));
 });
 
+const staleSnapshot = (id, kpi) => ({ ...dashboard, department: id, kpis: [{ ...dashboard.kpis[0], id: `stale-${id}`, name: kpi }], objectives: [{ ...dashboard.objectives[0], name: `${kpi} objective` }], requests: [{ id: 'sr', name: `${kpi} request`, status: 'running', krId: '', executor: 'agente' }] });
+const cacheKeys = () => Object.keys(sessionStorage).filter(k => k.startsWith('biz.cache.context'));
+
+test('Business drops everything it shows and remembers when a department is refused', async () => {
+  const { Business } = await import('../screens/Business');
+  const onContext = vi.fn();
+  setupDashboard();
+  render(<Business onContext={onContext} />);
+  await flush();
+  expect(screen.getByText('Leads')).toBeTruthy();
+  expect(cacheKeys().length).toBeGreaterThan(0);
+  // A snapshot of a department that is still listed shows at once while the fresh read runs...
+  sessionStorage.setItem('biz.cache.context:product', JSON.stringify(staleSnapshot('product', 'Stale KPI')));
+  route('GET', '/api/ext/biz/context?department=product', { error: 'department_not_allowed' });
+  route('GET', contextUrl, { error: 'department_not_allowed' });
+  fireEvent.change(screen.getByRole('combobox'), { target: { value: 'product' } });
+  expect(screen.getByText('Stale KPI')).toBeTruthy();
+  await flush();
+  // ...and a refusal leaves no KPI, objective, request or remembered snapshot behind.
+  alert(t('biz.noDepartments'));
+  for (const text of ['Stale KPI', 'Leads', 'Objective', 'Stale KPI objective', 'Open one', 'Stale KPI request']) expect(screen.queryByText(text)).toBeNull();
+  expect(screen.queryByRole('progressbar')).toBeNull();
+  expect(cacheKeys()).toEqual([]);
+  expect(onContext).toHaveBeenLastCalledWith(undefined);
+});
+
+test('Business drops the dashboard when the person\'s own read is refused on refresh', async () => {
+  const { Business } = await import('../screens/Business');
+  const onContext = vi.fn();
+  setupDashboard();
+  render(<Business onContext={onContext} />);
+  await flush();
+  expect(screen.getByText('Open one')).toBeTruthy();
+  route('GET', contextUrl, { error: 'department_not_allowed' });
+  route('GET', '/api/ext/biz/context?department=support', { error: 'department_not_allowed' });
+  fireEvent.click(screen.getByRole('button', { name: t('biz.refresh') }));
+  await flush();
+  alert(t('biz.noDepartments'));
+  for (const text of ['Leads', 'Open one', 'Lever p1']) expect(screen.queryByText(text)).toBeNull();
+  expect(screen.queryByRole('combobox')).toBeNull();
+  expect(cacheKeys()).toEqual([]);
+  expect(onContext).toHaveBeenLastCalledWith(undefined);
+});
+
+test('Business does not show a remembered department before this session confirms it', async () => {
+  const { Business } = await import('../screens/Business');
+  const onContext = vi.fn();
+  sessionStorage.setItem('biz.cache.context.department', JSON.stringify('old'));
+  sessionStorage.setItem('biz.cache.context:old', JSON.stringify(staleSnapshot('old', 'Stale KPI')));
+  setupDashboard();
+  route('GET', '/api/ext/biz/context?department=old', dashboard);
+  render(<Business onContext={onContext} />);
+  // Before the first fresh read, nothing of the remembered snapshot is rendered or handed to the host.
+  expect(screen.queryByText('Stale KPI')).toBeNull();
+  expect(onContext).not.toHaveBeenCalled();
+  await flush();
+  expect(screen.queryByText('Stale KPI')).toBeNull();
+  expect(screen.getByText('Leads')).toBeTruthy();
+});
+
 test('Business keeps the dashboard when the levers read fails, and says so', async () => {
   const { Business } = await import('../screens/Business');
   route('GET', contextUrl, dashboard);

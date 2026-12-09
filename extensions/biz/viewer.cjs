@@ -28,8 +28,12 @@ function scopeOf(report) {
 const NOTHING = () => ({departments: new Map()});
 
 /**
- * `async req => scope | null` for api.cjs. `profiles.report(user)` is the profile sessions' access report for the
- * gateway user (`Remote-User`); the profile cookie never reaches the extension routes.
+ * `async req => scope | null` for api.cjs. The scope comes from the SAME profile session that authorized the request:
+ * `profiles.reportFor(req)` opens the session the request's profile cookie names (the one the gateway policy checked,
+ * `profiles.current`), only when it belongs to the request's `Remote-User`. The Caddy snippet lets that cookie reach
+ * /api/ext/biz/* for exactly this. Never the user's "latest" session: several profiles of one web user could be
+ * several identities. A request with `Remote-User` whose session cannot be resolved (no cookie, another user's, ended,
+ * Biz unreadable) gets an empty scope, never `null`.
  */
 function viewerScope({env = process.env, profiles} = {}) {
   return async function viewer(req) {
@@ -37,7 +41,7 @@ function viewerScope({env = process.env, profiles} = {}) {
     const user = req.headers?.['remote-user'];
     if (typeof user !== 'string' || !user) return null;
     try {
-      const report = await profiles.report(user);
+      const report = await profiles.reportFor(req);
       return report ? scopeOf(report) : NOTHING();
     } catch { return NOTHING(); }
   };

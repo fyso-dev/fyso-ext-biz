@@ -74,9 +74,10 @@ test('binds the one-time OAuth callback and session to the authenticated browser
   const session = sessionCookie.split(';')[0];
   assert.equal((await profiles.current(request('/', 'ana', {cookie: session}))).subject, 'person-1');
   assert.equal((await profiles.current(request('/', 'luis', {cookie: session}))), null);
-  // `report` is the access report of a gateway user's live session (the extension routes get `Remote-User`, never the cookie).
-  assert.deepEqual((await profiles.report('ana')).departments, []);
-  assert.equal(await profiles.report('luis'), null);
+  // `reportFor` is the access report of the session this request's cookie opens, for the same gateway user only.
+  assert.deepEqual((await profiles.reportFor(request('/', 'ana', {cookie: session}))).departments, []);
+  assert.equal(await profiles.reportFor(request('/', 'luis', {cookie: session})), null, 'another user');
+  assert.equal(await profiles.reportFor(request('/', 'ana')), null, 'no cookie');
   const report = await invoke(profiles, request('/profile/access', 'ana', {cookie: session}));
   assert.deepEqual(JSON.parse(report.body), {
     capabilities: ['app:panel', 'app:mcp'], remoteCredentialPath: '/api/ext/biz/profile/mcp-token',
@@ -395,6 +396,70 @@ test('forUser finds the latest live session of a web user, for hosts that never 
   assert.equal((await profiles.forUser('')), null);
   now = 2000 + 61_000;
   assert.equal((await profiles.forUser('ana')), null);
+});
+
+test('reportFor reads the session of the request\'s own cookie, never the latest live session of the same web user', async () => {
+  let now = 1000;
+  const reports = {'token-1000': {capabilities: ['app:panel'], admin: false, departments: [{id: 'dA', name: 'Ventas', role: {id: 'miembro'}, teams: []}], policy: null},
+    'token-2000': {capabilities: ['app:panel'], admin: true, departments: [], policy: null}};
+  const profiles = profileSessions({
+    env, now: () => now,
+    auth: {
+      async beginProfile() { return {state: `s${now}`, url: 'https://biz.test/oauth/authorize?state=x'}; },
+      async finishProfile() { return {accessToken: `token-${now}`, expiresAt: now + 600_000}; },
+    },
+    access: {identity: async () => ({}), invalidate() {}, report: async token => reports[token]},
+  });
+  const login = async user => {
+    const begun = await invoke(profiles, request('/profile/login', user, {method: 'POST'}));
+    const binding = /fyso_biz_profile_state=([^;]+)/.exec(begun.headers['Set-Cookie'])[1];
+    const done = await invoke(profiles, request(`/profile/callback?state=s${now}&code=c`, user, {cookie: `__Host-fyso_biz_profile_state=${binding}`}));
+    return /(__Host-fyso_biz_profile=[^;]+)/.exec(done.headers['Set-Cookie'].join(';'))[1];
+  };
+  const first = await login('ana');
+  now = 2000;
+  const second = await login('ana');
+  // The user's latest session is the second one (an administrator), but each cookie reads its own.
+  assert.equal((await profiles.forUser('ana')).accessToken, 'token-2000');
+  assert.deepEqual((await profiles.reportFor(request('/', 'ana', {cookie: first}))).departments.map(d => d.id), ['dA']);
+  assert.equal((await profiles.reportFor(request('/', 'ana', {cookie: second}))).admin, true);
+  // No cookie, an unknown one, or the cookie of another web user: nothing, never the latest session.
+  assert.equal(await profiles.reportFor(request('/', 'ana')), null);
+  assert.equal(await profiles.reportFor(request('/', 'ana', {cookie: '__Host-fyso_biz_profile=unknown'})), null);
+  assert.equal(await profiles.reportFor(request('/', 'bob', {cookie: first})), null);
+  assert.equal(await profiles.reportFor({headers: {cookie: first}}), null, 'no Remote-User');
+});
+
+test('GET /profile/access does not advertise any project-wide workflow to a person limited to some departments', async () => {
+  const member = {id: 'd1', name: 'Ventas', role: {id: 'miembro', levels: {objetivos: 2, agentes: 2}}, teams: []};
+  const everything = ['ext-biz-dispatch-config', 'ext-biz-dispatch', 'ext-biz-context', 'ext-biz-objective', 'ext-biz-checkin', 'ext-biz-team']
+    .flatMap(name => ['run', 'read', 'read-outputs'].map(operation => `workflow:${name}:${operation}`));
+  const grants = async (environment, report) => {
+    const profiles = profileSessions({
+      env: environment,
+      auth: {
+        async beginProfile() { return {state: 's', url: 'https://biz.test/oauth/authorize?state=s'}; },
+        async finishProfile() { return {accessToken: 'private-token', expiresAt: 7000}; },
+      },
+      now: () => 1000,
+      access: {invalidate() {}, async report() { return report; }, async identity() { return {subject: 'person-1'}; }},
+    });
+    const login = await invoke(profiles, request('/profile/login', 'ana', {method: 'POST'}));
+    const binding = login.headers['Set-Cookie'].split(';')[0];
+    const connected = await invoke(profiles, request('/profile/callback?state=s&code=c', 'ana', {cookie: binding}));
+    const session = connected.headers['Set-Cookie'][1].split(';')[0];
+    return JSON.parse((await invoke(profiles, request('/profile/access', 'ana', {cookie: session}))).body).capabilities;
+  };
+  const report = overrides => ({capabilities: ['app:panel', 'workflow:other:run', ...everything], admin: false, departments: [member], policy: null, reauthorizeRequired: false, ...overrides});
+  const organization = {...env, FYSO_BIZ_ACCESS_PROJECT: undefined};
+  const limited = await grants(organization, report());
+  assert.deepEqual(limited.filter(capability => everything.includes(capability)), [], 'a limited person is advertised none of them');
+  assert.ok(limited.includes('workflow:other:run'), 'other workflows are unchanged');
+  assert.deepEqual((await grants(organization, report({departments: []}))).filter(capability => everything.includes(capability)), [], 'no departments');
+  for (const [label, environment, overrides] of [['an administrator', organization, {admin: true}], ['a Biz that does not scope', organization, {departments: undefined}], ['project mode', env, {}]]) {
+    const granted = await grants(environment, report(overrides));
+    assert.ok(granted.includes('workflow:ext-biz-dispatch:run'), `${label} keeps ext-biz-dispatch`);
+  }
 });
 
 test('signing in again after a paused sync clears the pause and starts a sync; a normal sign-in does neither', async () => {

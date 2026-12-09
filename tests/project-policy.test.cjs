@@ -88,9 +88,15 @@ test('the publish preview is a profile-session route: POST only, nothing else is
   assert.equal(await check(handler, '/api/ext/biz/profile/setup/publish-preview'), 403);
   assert.equal(await check(handler, '/api/ext/biz/profile/setup/publish-preview', {method: 'POST', host: 'dagu.project.test'}), 403);
   assert.equal(await check(handler, '/api/ext/biz/profile/setup/publish-previews', {method: 'POST'}), 403);
-  // The Caddy snippet strips the profile cookie from every setup route, this one included.
+});
+
+test('the Caddy snippet lets the profile cookie reach the extension\'s own routes (the API\'s department scope reads it) and no other upstream', () => {
   const caddy = fs.readFileSync(path.join(__dirname, '../extensions/biz/{{ \'authorize.caddy\' if biz_access_organization else \'\' }}.slotjinja'), 'utf8');
-  assert.match(caddy, /\/api\/ext\/biz\/profile\/setup\/\*/);
+  // The policy (forward_auth) reads the cookie first; only then is it stripped, from everything but these paths.
+  assert.ok(caddy.indexOf('forward_auth') < caddy.indexOf('@bizStripProfileCookie'));
+  const kept = /^@bizStripProfileCookie not path (.+)$/m.exec(caddy)[1].split(/\s+/);
+  assert.deepEqual(kept, ['/api/panel-access', '/extensions/biz/oauth/callback', '/api/ext/biz/*']);
+  assert.match(caddy, /^request_header @bizStripProfileCookie Cookie /m);
 });
 
 test('returns an unavailable decision without granting access', async () => {
@@ -460,11 +466,11 @@ test('a person limited to some departments cannot start, answer or read the proj
     const handler = projectPolicy({env: environment, profiles: {current: () => ({accessToken: 'person'})}, access: {report: async () => reportOf}});
     return check(handler, route, {method});
   };
-  for (const name of ['ext-biz-dispatch-config', 'ext-biz-context', 'ext-biz-objective', 'ext-biz-checkin', 'ext-biz-team']) {
+  for (const name of ['ext-biz-dispatch-config', 'ext-biz-dispatch', 'ext-biz-context', 'ext-biz-objective', 'ext-biz-checkin', 'ext-biz-team', 'ext-biz-dispatch.yaml', 'ext-biz-team.yml']) {
     const routes = [
       ['POST', `/api/dagu/dags/${name}/start`], ['POST', `/api/dagu/dags/${name}/enqueue`],
       ['POST', `/api/dagu/dag-runs/${name}/run_1/human-tasks/resume`], ['POST', `/api/dagu/dag-runs/${name}/run_1/human-tasks/ask/complete`],
-      ['GET', `/api/dagu/dags/${name}/dag-runs`], ['GET', `/api/dagu/dag-runs/${name}/run_1`], ['GET', `/api/dagu/dag-runs/${name}/run_1/outputs`],
+      ['GET', `/api/dagu/dags/${name}`], ['GET', `/api/dagu/dags/${name}/dag-runs`], ['GET', `/api/dagu/dag-runs/${name}/run_1`], ['GET', `/api/dagu/dag-runs/${name}/run_1/outputs`],
     ];
     for (const [method, route] of routes) {
       assert.equal(await check_(report(), route, method), 403, `limited: ${method} ${route}`);
@@ -474,7 +480,10 @@ test('a person limited to some departments cannot start, answer or read the proj
       assert.equal(await check_(report(), route, method, env), 204, `project mode: ${method} ${route}`);
     }
   }
-  // Unrelated workflows stay as they were for a limited person.
+  // Unrelated workflows stay as they were for a limited person; a longer name is its own workflow, not the project-wide one.
+  for (const name of ['invoice', 'ext-biz-dispatch-other', 'ext-biz-brand', 'ext-biz-sync']) {
+    assert.equal(await check_(report(), `/api/dagu/dags/${name}/start`, 'POST'), 204, name);
+  }
   assert.equal(await check_(report(), '/api/dagu/dags/invoice/start', 'POST'), 204);
   assert.equal(await check_(report(), '/api/dagu/dag-runs/invoice/run_1/outputs', 'GET'), 204);
 });

@@ -1,6 +1,6 @@
 const {projectAccess, reportOf} = require('./project-access.cjs');
 const {isFrozen} = require('./managed-setup.cjs');
-const {allows} = require('./department-capabilities.cjs');
+const {allows, PROJECT_WIDE_WORKFLOWS} = require('./department-capabilities.cjs');
 const {scopeOf} = require('./viewer.cjs');
 const fs = require('node:fs');
 const path = require('node:path');
@@ -92,12 +92,15 @@ const catalogStart = '/api/dagu/dags/fyso-ext-catalog/start';
 const catalogRuns = '/api/dagu/dags/fyso-ext-catalog/dag-runs';
 const catalogRun = /^\/api\/dagu\/dag-runs\/fyso-ext-catalog\/[a-zA-Z0-9_-]{1,128}(?:\/outputs)?$/;
 // These workflows run with the project's credential and take a department as a parameter the policy cannot read: the
-// dispatch one rewrites the whole map, the others read or run every department's data unscoped (`ext-biz-team` lists every
-// team the project credential can see, and its earlier runs' outputs hold that list). A person limited to some
-// departments uses the Biz API instead (api.cjs, e.g. GET /teams, which filters by scope): the policy refuses starting
-// them, answering their tasks and reading their runs.
-const projectWide = ['ext-biz-dispatch-config', 'ext-biz-context', 'ext-biz-objective', 'ext-biz-checkin', 'ext-biz-team'];
-const projectWideDag = new RegExp(`^/api/dagu/(?:dags|dag-runs)/(?:${projectWide.join('|')})(?:/|$)`);
+// dispatch config one rewrites the whole map and `ext-biz-dispatch` hands every department's requests to the bots; the
+// others read or run every department's data unscoped (`ext-biz-team` lists every team the project credential can see, and
+// its earlier runs' outputs hold that list). A person limited to some departments uses the Biz API instead (api.cjs, e.g.
+// GET /teams, which filters by scope): the policy refuses starting them, answering their tasks and reading their runs.
+// `ext-biz-dispatch` keeps its schedule: Dagu's scheduler starts it inside Dagu, never through this gateway.
+const projectWide = PROJECT_WIDE_WORKFLOWS;
+// Dagu names a workflow by its file too (`<name>.yaml`), so the extension is part of the match, never a way around it.
+// The name ends at a boundary: `ext-biz-dispatch` does not take in `ext-biz-dispatch-config` (nor any longer name).
+const projectWideDag = new RegExp(`^/api/dagu/(?:dags|dag-runs)/(?:${projectWide.join('|')})(?:\\.ya?ml)?(?:/|$)`);
 // Answering a waiting human task (human-requests' Pending page) acts on the run,
 // so it needs the same permission as starting the workflow.
 const humanTask = new RegExp(`^/api/dagu/dag-runs/${dagName}/[a-zA-Z0-9_-]{1,128}/human-tasks/(?:resume|[a-zA-Z0-9_.-]{1,128}/(?:complete|push-back))$`);
