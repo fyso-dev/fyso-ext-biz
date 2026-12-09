@@ -900,6 +900,21 @@ test('the sign-in page and its button carry a valid return_to to the callback, a
   }
 });
 
+test('the sign-in CSP form-action adds only the validated origin the callback returns to, never a wildcard', async () => {
+  const profiles = loginSessions();
+  const formAction = async returnTo => (await invoke(profiles, request(`/profile/sign-in${returnTo === undefined ? '' : `?return_to=${encodeURIComponent(returnTo)}`}`, 'ana')))
+    .headers['Content-Security-Policy'].match(/form-action ([^;]+);/)[1];
+  // Another host of the project: its exact origin (scheme and port included), once.
+  assert.equal(await formAction('https://biz.demo.test/login'), "'self' https://biz.test https://biz.demo.test");
+  assert.equal(await formAction('https://biz.demo.test/a/b?c=d#e'), "'self' https://biz.test https://biz.demo.test");
+  // The panel's own origin (a path or its absolute address), no return_to, or one that is refused: nothing is added.
+  for (const same of ['/#/extensions/biz/overview', 'https://panel.demo.test/x', undefined, 'https://evil.test/login', '//evil.test/', 'https://biz.demo.test.evil.test/', 'http://biz.demo.test/login', 'https://user@biz.demo.test/', '/api/ext/biz/profile/login']) {
+    assert.equal(await formAction(same), "'self' https://biz.test", String(same));
+  }
+  // When Biz itself is the return target its origin is not repeated.
+  assert.equal(await formAction('https://biz.test/x'), "'self' https://biz.test");
+});
+
 test('callback diagnostics distinguish exchange and profile failures, and a new login succeeds', async t => {
   const h = harness(t, {grant: false});
   const events = [];

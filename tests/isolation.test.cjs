@@ -39,7 +39,7 @@ const processAllowlist = {
     "execFileSync('bash', ['extensions/biz/connect.sh'], {cwd: repo, env: {PATH: `${bin}:${process.env.PATH}`, ...ENV}})",
     "require('node:child_process').spawnSync(process.execPath, [path.join(__dirname, '../extensions/biz/managed-teams.cjs')], {",
   ],
-  'reauthorize-recovery.test.cjs': [
+  'helpers/reauthorize.cjs': [
     // The extension's own command in a Node process of its own, against the fake Biz on loopback.
     "const {execFile} = require('node:child_process');",
     "execFile(process.execPath, [BIZ_CLI, ...args], {env: {PATH: process.env.PATH, ...(env ?? project.env)}, encoding: 'utf8'},",
@@ -59,7 +59,7 @@ const networkAllowlist = {
     // the fake Biz's own loopback server (127.0.0.1, an ephemeral port)
     "fetch(`${biz.url}/.well-known/oauth-authorization-server`)",
   ],
-  'reauthorize-recovery.test.cjs': [
+  'helpers/reauthorize.cjs': [
     // the project's own login gateway on 127.0.0.1 (an ephemeral port): the person's browser going to /login and back to /callback
     "fetch(`${base}/login`, {redirect: 'manual'})",
     "fetch(`${base}/callback${back.search}`, {redirect: 'manual', headers: {cookie: start.headers.get('set-cookie').split(';')[0]}})",

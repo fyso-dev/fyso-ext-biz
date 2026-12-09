@@ -85,10 +85,14 @@ function signInPage(req, res, bizOrigin, {status = 200, error, returnTo = null} 
   const language = /^en\b/i.test(req.headers['accept-language'] || '') ? 'en' : 'es';
   const {title, description, button} = messages[language];
   const reason = Object.hasOwn(errors.en, error) ? errors[language][error] : '';
+  // The form's navigation is 303 to Biz, then to the callback, then to `returnTo`; Chrome applies form-action to every hop, so when
+  // `returnTo` is an address on another origin (already validated by the caller) that exact origin is allowed too.
+  const formAction = new Set(["'self'", bizOrigin]);
+  if (returnTo && /^https?:\/\//i.test(returnTo)) formAction.add(new URL(returnTo).origin);
   res.writeHead(status, {
     'Cache-Control': 'no-store',
     'Content-Type': 'text/html; charset=utf-8',
-    'Content-Security-Policy': `default-src 'none'; style-src 'sha256-${SIGN_IN_CSS_HASH}'; img-src data:; form-action 'self' ${bizOrigin}; frame-ancestors 'none'; base-uri 'none'`,
+    'Content-Security-Policy': `default-src 'none'; style-src 'sha256-${SIGN_IN_CSS_HASH}'; img-src data:; form-action ${[...formAction].join(' ')}; frame-ancestors 'none'; base-uri 'none'`,
   });
   const logo = mark();
   const action = returnTo ? `/api/ext/biz/profile/login?${new URLSearchParams({return_to: returnTo})}` : '/api/ext/biz/profile/login';
@@ -547,7 +551,8 @@ function profileSessions({env = process.env, auth = store({env}), access = proje
         // policy sent with `auto=1` (the navigation path of a framework whose route cannot carry /login): the page
         // would only ask them to choose Fyso Business again.
         if (error === null && (fromBiz(req) || url.searchParams.get('auto') === '1')) { await automaticLogin(req, res, url, user); break; }
-        // The login answers 303 to Biz; Chrome applies form-action to that redirect, so the Biz origin must be allowed (never a wildcard).
+        // The login answers 303 to Biz, and the callback to the return target; Chrome applies form-action to every redirect, so the Biz
+        // origin and the validated return origin (when it is not the panel's own) must be allowed (never a wildcard).
         signInPage(req, res, origin(env.FYSO_BIZ_URL || ''), {error, returnTo: returnTarget(url.searchParams.get('return_to'))});
         break;
       }

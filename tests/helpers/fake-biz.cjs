@@ -398,10 +398,16 @@ function fakeBiz({url = 'https://biz.test', organization = 'acme', scenario = 'm
 /**
  * The same fake behind a real loopback HTTP server, for what runs as its own process (`node extensions/biz/biz.cjs`, whose `fetch` is
  * the global one). Resolves a fakeBiz whose `url` is `http://127.0.0.1:<port>` (HTTP is valid for the Biz origin only on loopback)
- * with `close()` added; the isolation preload allows loopback connections.
+ * with `close()` added; the isolation preload allows loopback connections. `GET /oauth/authorize` answers the approval's 303 for a browser.
  */
 async function serve(options = {}) {
   const server = nodeHttp.createServer(async (req, res) => {
+    // The authorization page for a person Biz already knows: it approves at once and sends the browser back (see `biz.consent`), as a browser follows it.
+    if (req.method === 'GET' && req.url.startsWith('/oauth/authorize?')) {
+      const back = biz.consent(`${biz.url}${req.url}`);
+      res.writeHead(back ? 303 : 400, back ? {Location: back} : {'Content-Type': 'application/json'});
+      return res.end(back ? '' : JSON.stringify({error: 'invalid_request'}));
+    }
     const chunks = [];
     for await (const chunk of req) chunks.push(chunk);
     try {
