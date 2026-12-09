@@ -15,11 +15,13 @@ export function Work({anchor}:{anchor?:{department:string; objective:string; lev
   const {t} = useTranslation();
   const [data, setData] = useState<WorkStatus>(), [context, setContext] = useState<BizSnapshot>();
   const [department, setDepartment] = useState(''), [ready, setReady] = useState(false), [error, setError] = useState(''), [refresh, setRefresh] = useState(0), [scope, setScope] = useState(0);
-  const contextEpoch = useRef(0);
+  const contextEpoch = useRef(0), workEpoch = useRef(0);
   // A refusal means the person's scope is not what the screen shows: drop the context and remount the list, open detail and form and what is remembered.
-  const deny = () => { contextEpoch.current++; setScope(n => n + 1); forget('context'); setData(undefined); setContext(undefined); setDepartment(''); setReady(false); };
+  const deny = () => { contextEpoch.current++; workEpoch.current++; setScope(n => n + 1); forget('context'); setData(undefined); setContext(undefined); setDepartment(''); setReady(false); };
   const load = async () => {
+    const current = workEpoch.current;
     const value = await read<WorkStatus>('work', async () => undefined);
+    if (current !== workEpoch.current) return;
     if (value?.error === 'department_not_allowed') { deny(); setError('noDepartments'); return; }
     if (!value || value.error) setError('workError'); else { setError(''); setData(value); }
   };
@@ -32,7 +34,7 @@ export function Work({anchor}:{anchor?:{department:string; objective:string; lev
     if (!value || !Array.isArray(value.departments)) { setError('workError'); return; }
     setContext(value); setDepartment(value.department || id); setReady(true);
   };
-  useEffect(() => { void load(); void loadContext(anchor?.department ?? ''); return () => { contextEpoch.current++; }; }, []);
+  useEffect(() => { void load(); void loadContext(anchor?.department ?? ''); return () => { contextEpoch.current++; workEpoch.current++; }; }, []);
   if (!data || !context) return error ? <Notice tone="down">{t(`biz.${error}`)}</Notice> : <Loading text={t('biz.loading')} />;
   const readable = [...new Map(context.departments.map(d => [d.id, d])).values()];
   const entries = data.entries ?? [], uncertain = entries.filter(e => e.state === 'uncertain').length, skipped = data.skipped?.length ?? 0;
@@ -41,7 +43,7 @@ export function Work({anchor}:{anchor?:{department:string; objective:string; lev
     {skipped > 0 && <Notice tone="warn">{t('biz.workSkipped', {count: skipped})}</Notice>}
     {uncertain > 0 && <Notice tone="warn">{t('biz.workUncertainNotice', {count: uncertain})}</Notice>}
     <Routing status={data} departments={readable} reload={load} />
-    <Requests key={`requests-${scope}`} departments={readable} entries={entries} refresh={refresh} />
+    <Requests key={`requests-${scope}`} departments={readable} entries={entries} refresh={refresh} onDenied={() => { deny(); void load(); void loadContext(''); }} />
     <NewRequest key={`new-${scope}`} context={context} departments={readable} preset={anchor} identity={data.identity} department={department} ready={ready}
       onDepartment={id => { setDepartment(id); if (id) void loadContext(id); else setReady(false); }}
       onCreated={async () => { setRefresh(n => n + 1); await load(); }} />

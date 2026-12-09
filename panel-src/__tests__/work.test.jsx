@@ -235,3 +235,34 @@ test.each([[{ error: 'department_not_allowed' }, 200], [{}, 403]])('a refused de
   expect(within(screen.getByRole('region', { name: t('biz.workNew') })).getByLabelText(t('biz.department')).value).toBe('');
   expect(Object.keys(sessionStorage).filter(k => k.startsWith('biz.cache.context'))).toEqual([]);
 });
+
+test('a refusal on opening a request drops the listed requests and re-reads the authorized departments', async () => {
+  await setup({ list: { requests: [request('a', 'd1', 'in_progress')], truncated: false } });
+  await flush();
+  expect(screen.getByText('Solicitud a')).toBeTruthy();
+  route('GET', '/api/ext/biz/request?id=a', { error: 'x' }, 403);
+  route('GET', '/api/ext/biz/context?department=', { ...context(), departments: [product] });
+  fakeFetch.mockClear();
+  fireEvent.click(screen.getByRole('button', { name: /Solicitud a/ }));
+  await flush(); await flush();
+  expect(screen.queryByText('Solicitud a')).toBeNull();
+  expect(screen.queryByText(t('biz.reqDetailError'))).toBeNull();
+  const urls = fakeFetch.mock.calls.map(([url]) => url);
+  expect(urls).toContain('/api/ext/biz/work');
+  expect(urls).toContain('/api/ext/biz/context?department=');
+  expect(screen.queryByRole('button', { name: 'Ventas' })).toBeNull();
+});
+
+test('a work read that resolves after a context refusal does not clear the no-department notice', async () => {
+  let release;
+  route('GET', '/api/ext/biz/context?department=', { error: 'department_not_allowed' });
+  fakeFetch.mockImplementationOnce(() => new Promise(resolve => { release = () => resolve(new Response(JSON.stringify(status()), { status: 200, headers: { 'Content-Type': 'application/json' } })); }));
+  const { Work } = await import('../screens/Work');
+  render(<Work />);
+  await flush();
+  expect(screen.getByRole('alert').textContent).toContain(t('biz.noDepartments'));
+  release();
+  await flush();
+  expect(screen.getByRole('alert').textContent).toContain(t('biz.noDepartments'));
+  expect(screen.queryByText(t('biz.loading'))).toBeNull();
+});
