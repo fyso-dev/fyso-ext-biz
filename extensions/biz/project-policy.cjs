@@ -257,6 +257,12 @@ function projectPolicy({env = process.env, profiles, access = projectAccess({env
     try {
       const report = await reportOf(access, session.accessToken);
       if (report.frozen === true || isFrozen(env)) return reply(!login && read.has(method) ? 204 : 403);
+      // The agent's grant expires with the person's own panel session, and Biz asks both to authorize again. A bare 403 here
+      // would leave nowhere to go: the panel's sign-in (manual, as for the panel itself) renews the session, then this opens.
+      if (login && report.reauthorizeRequired && method === 'GET' && path === '/login') {
+        try { return res.writeHead(303, {'Cache-Control': 'no-store', Location: new URL(signInOf(root, undefined, 'reauthorize_required'), new URL(addresses(env).page)).href}).end(); }
+        catch { /* no public address */ }
+      }
       const granted = new Set(report.capabilities);
       return reply(granted.has('app:panel') && allows(granted, permission) ? 204 : 403);
     } catch {

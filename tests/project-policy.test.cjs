@@ -413,7 +413,8 @@ test('host and path authorization by principal', async t => {
     ['dagu', 'GET', '/',                                [204, 403, 403, 204, 204, 403]],
     ['docs', 'HEAD', '/guide',                          [204, 204, 403, 204, 204, 403]],
     // The agent's connection is the administrator's: members reach the Biz page but not the agent login.
-    ['biz', 'GET', '/login',                            [204, 403, 403, 403, 403, 403]],
+    // A session Biz asks to authorize again is sent to the panel's sign-in, the only way to the agent login.
+    ['biz', 'GET', '/login',                            [204, 403, 403, 403, 403, 303]],
     ['biz', 'GET', '/callback',                         [204, 403, 403, 403, 403, 403]],
     ['biz', 'GET', '/',                                 [403, 403, 403, 403, 403, 403]],
     ['biz', 'GET', '/health',                           [403, 403, 403, 403, 403, 403]],

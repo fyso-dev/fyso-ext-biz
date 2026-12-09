@@ -124,6 +124,12 @@ function tempProject(t, {seed = true, organization = 'acme', bizUrl = 'https://b
       fs.mkdirSync(bizDir, {recursive: true, mode: 0o700});
       fs.writeFileSync(path.join(bizDir, 'profile-oauth.json'), JSON.stringify({origin: new URL(bizUrl).origin, clientId, accessToken, refreshToken, expiresAt, connectedAt}), {mode: 0o600});
     },
+    /** The saved agent grant (`oauth.json`) that `biz:check` and `biz:context` use (`store.accessToken()`); the access token is valid for an hour by default. */
+    writeAgentGrant({accessToken = 'agent-token', refreshToken = 'agent-refresh', expiresAt = Date.now() + 3_600_000, clientId = 'client-1', connectedAt = new Date().toISOString()} = {}) {
+      fs.mkdirSync(bizDir, {recursive: true, mode: 0o700});
+      fs.writeFileSync(path.join(bizDir, 'oauth.json'), JSON.stringify({origin: new URL(bizUrl).origin, clientId, accessToken, refreshToken, expiresAt, connectedAt}), {mode: 0o600});
+    },
+    readAgentGrant() { try { return JSON.parse(fs.readFileSync(path.join(bizDir, 'oauth.json'), 'utf8')); } catch { return null; } },
     readProfileGrant() { try { return JSON.parse(fs.readFileSync(path.join(bizDir, 'profile-oauth.json'), 'utf8')); } catch { return null; } },
   };
 

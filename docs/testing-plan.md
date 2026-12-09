@@ -56,6 +56,7 @@ In `fyso-ext-biz/tests/helpers/`:
 10. Repeated identical notices.
 11. A pause with no way out (no reauthorize action).
 12. v2 shown while Biz had v3 (CLI publish).
+13. An agent grant Biz asked to reauthorize had no way back: the command named no address and the address answered a bare 403.
 
 ## Tier 2 and 3: local Fyso Biz in Docker
 
