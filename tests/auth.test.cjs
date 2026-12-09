@@ -17,7 +17,7 @@ function server({refresh = true} = {}) {
     if (url.endsWith('/oauth/register')) return reply({client_id: 'client-1'});
     if (url.endsWith('/oauth/token')) {
       const form = new URLSearchParams(options.body);
-      if (form.get('grant_type') === 'refresh_token' && !refresh) return new Response('{}', {status: 400});
+      if (form.get('grant_type') === 'refresh_token' && !refresh) return Response.json({error: 'invalid_grant'}, {status: 400});
       n++;
       return reply({access_token: `access-${n}`, refresh_token: `refresh-${n}`, token_type: 'bearer', expires_in: 3600, form: Object.fromEntries(form)});
     }
@@ -184,7 +184,7 @@ test('profile OAuth failures report the failing step without saving a grant', as
   assert.deepEqual(h.store.profileStatus(), {connected: false});
 });
 
-test('a panel session renews its profile grant: a refusal is final, 429 and 5xx are outages', async t => {
+test('a panel session renews its profile grant unless Biz explicitly refuses the credential', async t => {
   const e = env();
   t.after(() => fs.rmSync(e.FYSO_DATA, {recursive: true, force: true}));
   let answer = null;
@@ -199,8 +199,16 @@ test('a panel session renews its profile grant: a refusal is final, 429 and 5xx 
   const grant = await auth.finishProfile(profile, 'code');
   // Hidden from readers of the token, available to the session that renews it.
   assert.deepEqual([grant.refreshToken, grant.clientId, grant.lifetime], ['refresh-1', 'client-1', 3600000]);
-  for (const [status, error] of [[429, 'remote_unavailable'], [503, 'remote_unavailable'], [400, 'access_denied'], [401, 'access_denied']]) {
-    answer = {status, body: {error: status === 400 ? 'invalid_grant' : 'x'}};
+  for (const [status, code, error] of [
+    [404, 'not_found', 'remote_unavailable'],
+    [408, 'timeout', 'remote_unavailable'],
+    [429, 'rate_limited', 'remote_unavailable'],
+    [503, 'unavailable', 'remote_unavailable'],
+    [400, 'invalid_grant', 'access_denied'],
+    [401, 'invalid_client', 'access_denied'],
+    [401, 'unexpected', 'remote_unavailable'],
+  ]) {
+    answer = {status, body: {error: code}};
     await assert.rejects(auth.refreshProfile(grant), {message: error});
   }
   answer = null;

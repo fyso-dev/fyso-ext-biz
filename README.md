@@ -134,6 +134,10 @@ The build reuses that framework's pinned TypeScript/Vite tools and SDK types. It
 
 [Detailed integration behavior](docs/integration.md) · [Initial validation evidence](artifacts/delivery-evidence/initial-integration/README.md).
 
+### Canary branch
+
+`main` is the stable line. `canary` is the rolling integration branch: `main` plus work in progress merged into it by hand, never merged back into `main`; each change reaches `main` only through its own pull request. Environments created by the Fyso Canary desktop app install and update this extension from it (agentic-framework D114). `main` carries only the automation GitHub must find on the default branch: `.github/workflows/canary-sync.yml` (daily at 06:00 UTC, on every push to `main` and on dispatch) checks out `canary`, merges `main` into it with `scripts/canary-sync.sh` from `canary` (`--no-ff`; when only the built panel `extensions/biz/panel` conflicts, it is rebuilt with `scripts/build.cjs` against agentic-framework's `canary`), pushes it, and dispatches `tests.yml` on `canary`, plus `e2e-local.yml` on scheduled and manual runs. Any other conflict pushes nothing and opens or updates the issue "canary: conflict merging main" (label `canary`); resolve it by hand on `canary`. The dispatched runs use `canary`'s workflow files, which open "canary: tests failing" or "canary: e2e failing" when they fail. Each issue closes on the next run without the problem.
+
 ## License
 
 Copyright (C) 2026 Fyso.

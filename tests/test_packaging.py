@@ -2,6 +2,8 @@
 import json
 import os
 from pathlib import Path
+import re
+import secrets
 import shutil
 import subprocess
 import tempfile
@@ -43,10 +45,11 @@ class Packaging(unittest.TestCase):
             if caddy:
                 fixture = project / 'Caddyfile'
                 fixture.write_text('(fyso_login) {\n\theader X-Fixture enabled\n}\nimport extensions/biz/Caddyfile\n')
+                # A mise shim can load the generated config before launching Caddy.
                 adapted = subprocess.run([caddy, 'adapt', '--adapter', 'caddyfile', '--config', str(fixture)],
                     cwd=project, capture_output=True, text=True, timeout=30,
                     env={**os.environ, 'FYSO_WEB_DOMAIN': 'fixture.example', 'FYSO_HTTP_PORT': '6100',
-                         'FYSO_EXT_BIZ_PORT': '6110'})
+                         'FYSO_EXT_BIZ_PORT': '6110', 'MISE_TRUSTED_CONFIG_PATHS': str(project.resolve())})
                 self.assertEqual(adapted.returncode, 0, adapted.stderr)
                 servers = json.loads(adapted.stdout)['apps']['http']['servers']
                 hosts = {host for server in servers.values() for route in server['routes']
@@ -228,6 +231,105 @@ class Packaging(unittest.TestCase):
                 run(['git', 'tag', 'v0.1.1'], source)
                 run(copier + ['update', '--trust', '--defaults', '--answers-file', '.copier-answers.ext-biz.yml', '--vcs-ref', 'v0.1.1', *extra], project)
                 self.assertIn('release fixture', (project / 'extensions/biz/panel/index.html').read_text())
+
+    def gitleaks(self, directory):
+        """The framework's publish scan (`gitleaks dir --no-banner --redact`) with the pinned gitleaks."""
+        if not shutil.which('mise'):
+            self.skipTest('mise is required for the pinned gitleaks')
+        command = ['mise', 'exec', '--', 'gitleaks']
+        version = subprocess.run(command + ['version'], cwd=ROOT, capture_output=True, text=True, timeout=120)
+        self.assertEqual(version.stdout.strip(), '8.30.1', version.stderr)
+        with tempfile.TemporaryDirectory(prefix='biz-gitleaks-') as temporary:
+            report = Path(temporary) / 'report.json'
+            result = subprocess.run(command + ['dir', '--no-banner', '--redact', '--report-format', 'json',
+                '--report-path', str(report), str(directory)], cwd=ROOT, capture_output=True, text=True, timeout=120)
+            self.assertIn(result.returncode, (0, 1), result.stderr)
+            findings = json.loads(report.read_text())
+        return result.returncode, [(str(Path(f['File']).resolve().relative_to(directory.resolve())), f['StartLine'], f['RuleID'])
+                                   for f in findings]
+
+    def assert_public_organization(self, project, organization):
+        answers = project / '.copier-answers.ext-biz.yml'
+        parsed = subprocess.run(['uvx', '--from', 'copier==9.19.1', 'python', '-I', '-c',
+            'import json, sys, yaml; print(json.dumps(yaml.safe_load(open(sys.argv[1]))))', str(answers)],
+            capture_output=True, text=True, timeout=120)
+        self.assertEqual(parsed.returncode, 0, parsed.stderr)
+        self.assertEqual(json.loads(parsed.stdout)['biz_access_organization'], organization)
+        env = tomllib.loads((project / '.config/mise/conf.d/ext-biz.toml').read_text())['env']
+        self.assertEqual(env['FYSO_BIZ_ACCESS_ORGANIZATION'], organization)
+        self.assertEqual(env['FYSO_DIST_BIZ_ORGANIZATION'], organization)
+
+    # A valid slug that gitleaks' generic-api-key rule flags next to an `access` key without the inline allow.
+    PUBLIC_ORGANIZATION = 'northwind-traders-x7q2'
+    ORGANIZATION_FILES = ('.copier-answers.ext-biz.yml', '.config/mise/conf.d/ext-biz.toml')
+
+    def test_the_public_organization_passes_the_publish_secret_scan(self):
+        with tempfile.TemporaryDirectory(prefix='biz-org-scan-') as temporary:
+            project = Path(temporary)
+            self.host(project)
+            (project / 'framework/panel/access-api.json').write_text('{"version":1}\n')
+            result = self.copy(project, '--data', f'biz_access_organization={self.PUBLIC_ORGANIZATION}')
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assert_public_organization(project, self.PUBLIC_ORGANIZATION)
+            self.assertEqual(self.gitleaks(project), (0, []))
+            # The default rules still scan both files: a credential on another line is reported in its file.
+            for name, line in zip(self.ORGANIZATION_FILES,
+                                  ('fixture_api_token: {}\n', 'FIXTURE_API_TOKEN = "{}"\n')):
+                with self.subTest(file=name):
+                    path = project / name
+                    original = path.read_text()
+                    try:
+                        path.write_text(original + line.format(secrets.token_urlsafe(30)))
+                        status, findings = self.gitleaks(project)
+                        self.assertEqual(status, 1)
+                        self.assertEqual(findings, [(name, original.count('\n') + 1, 'generic-api-key')])
+                    finally:
+                        path.write_text(original)
+
+    def test_a_native_update_keeps_the_organization_and_clears_the_scan(self):
+        with tempfile.TemporaryDirectory(prefix='biz-org-update-') as temporary:
+            base = Path(temporary)
+            source = base / 'source'
+            shutil.copytree(ROOT, source, ignore=shutil.ignore_patterns('.git', '.data', '__pycache__', 'node_modules'))
+            # The previous release: both files without the organization allow.
+            (source / '.copier-answers.ext-biz.yml.slotjinja').write_text('{{ _copier_answers | to_nice_yaml -}}\n')
+            config = source / '.config/mise/conf.d/ext-biz.toml.slotjinja'
+            fixed = config.read_text()
+            previous = re.sub(r'\{#[^\n]*-#\}\n', '', fixed).replace('{% if biz_access_organization %} # gitleaks:allow{% endif %}', '')
+            self.assertNotIn('gitleaks:allow', previous)
+            config.write_text(previous)
+            project = base / 'project'
+            self.host(project)
+            (project / 'framework/panel/access-api.json').write_text('{"version":1}\n')
+            def run(args, cwd):
+                result = subprocess.run(args, cwd=cwd, capture_output=True, text=True, timeout=120)
+                self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+            def commit(directory):
+                run(['git', 'add', '.'], directory)
+                run(['git', '-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.invalid', 'commit', '-qm', 'fixture'], directory)
+            run(['git', 'init', '-q'], source)
+            commit(source)
+            run(['git', 'tag', 'v0.1.0'], source)
+            copier = ['uvx', '--from', 'copier==9.19.1', 'copier']
+            run(copier + ['copy', '--trust', '--defaults', '--vcs-ref', 'v0.1.0',
+                '--data', f'biz_access_organization={self.PUBLIC_ORGANIZATION}', str(source), str(project)], base)
+            run(['git', 'init', '-q'], project)
+            commit(project)
+            status, findings = self.gitleaks(project)
+            self.assertEqual(status, 1)
+            self.assertEqual(sorted({(name, rule) for name, _, rule in findings}),
+                             sorted((name, 'generic-api-key') for name in self.ORGANIZATION_FILES))
+            shutil.copy2(ROOT / '.copier-answers.ext-biz.yml.slotjinja', source / '.copier-answers.ext-biz.yml.slotjinja')
+            config.write_text(fixed)
+            entry = source / 'extensions/biz/panel/index.html'
+            entry.write_text(entry.read_text() + '<!-- release fixture -->\n')
+            commit(source)
+            run(['git', 'tag', 'v0.1.1'], source)
+            run(copier + ['update', '--trust', '--defaults', '--answers-file', '.copier-answers.ext-biz.yml', '--vcs-ref', 'v0.1.1'], project)
+            self.assertIn('release fixture', (project / 'extensions/biz/panel/index.html').read_text())
+            self.assertIn('_commit: v0.1.1\n', (project / '.copier-answers.ext-biz.yml').read_text())
+            self.assert_public_organization(project, self.PUBLIC_ORGANIZATION)
+            self.assertEqual(self.gitleaks(project), (0, []))
 
     def test_panel_publication_uses_the_existing_biz_installation(self):
         with tempfile.TemporaryDirectory(prefix='biz-publish-') as temporary:

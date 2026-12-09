@@ -39,8 +39,13 @@ function profileStore({dir, now = Date.now}) {
 
   function read(index) {
     if (!dir) return null;
-    try { return JSON.parse(fs.readFileSync(file(index), 'utf8')); } catch (error) {
-      if (error.code !== 'ENOENT') remove(index);
+    let contents;
+    try { contents = fs.readFileSync(file(index), 'utf8'); } catch {
+      // Leave the encrypted record intact so the next request can retry a transient read failure.
+      return null;
+    }
+    try { return JSON.parse(contents); } catch {
+      remove(index);
       return null;
     }
   }

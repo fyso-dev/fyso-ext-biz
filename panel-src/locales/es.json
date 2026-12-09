@@ -423,6 +423,8 @@
       },
       "framework": "Framework {{version}}",
       "added": "Agregados ({{count}})",
+      "movedBots": "Agentes movidos a un equipo ({{count}})",
+      "movedBot": "{{name}} → {{team}}",
       "modified": "Modificados ({{count}})",
       "removed": "Quitados ({{count}})",
       "confirm": "Publicar en Fyso Biz",
