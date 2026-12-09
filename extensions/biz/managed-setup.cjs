@@ -757,12 +757,14 @@ function setup({env = process.env, root = process.cwd(), access, store, run = de
    */
   function reauthorized(grant) {
     const state = readState(env);
-    if (!state.connected || state.frozen) return false;
-    // An extension update left its team sync waiting for this grant: the new one is kept too, and the delivery resumes.
+    if (state.frozen) return false;
+    // An extension update left its team sync waiting for this grant: the new one is kept too (even if the setup is not
+    // connected yet, or the sync would reuse the old grant and stay pending), and the delivery resumes.
     const waiting = pendingTeams.read(env)?.grant === 'profile';
-    if (!state.paused && !waiting) return false;
+    const paused = state.connected && state.paused;
+    if (!paused && !waiting) return false;
     store.saveProfile(grant);
-    if (!state.paused) return false;
+    if (!paused) return false;
     save({paused: null});
     notify('reconnected', 'Biz connection renewed; syncing again.');
     return true;

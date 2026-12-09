@@ -1055,6 +1055,30 @@ test('a team sync an extension update left waiting for authorization: the status
   assert.deepEqual(saved, ['signed-in']);
 });
 
+test('a team sync waiting for the profile grant keeps the new grant even when the setup is not connected yet; a frozen project still keeps nothing', async t => {
+  const pending = require('../extensions/biz/managed-teams-pending.cjs');
+  const h = sharedHarness(t, {project: {env: {FYSO_WEB_DOMAIN: 'project.test'}}});
+  const saved = [];
+  h.store.saveProfile = grant => saved.push(grant.accessToken);
+  assert.notEqual(h.project.readState().connected, true);
+  // Not connected and nothing waiting: nothing is kept.
+  assert.equal(h.managed.reauthorized({accessToken: 'idle'}), false);
+  assert.deepEqual(saved, []);
+  // Not connected, waiting for the agent grant: still nothing to keep.
+  pending.record('agent', {env: h.env, now: () => 0});
+  assert.equal(h.managed.reauthorized({accessToken: 'agent-wait'}), false);
+  assert.deepEqual(saved, []);
+  // Not connected, waiting for the profile grant: the new one replaces the old one; no pause, so the sync does not start.
+  pending.record('profile', {env: h.env});
+  assert.equal(h.managed.reauthorized({accessToken: 'signed-in'}), false);
+  assert.deepEqual(saved, ['signed-in']);
+  assert.equal(h.managed.status().notices.some(notice => notice.kind === 'reconnected'), false);
+  // Frozen, waiting for the profile grant: nothing is kept.
+  h.project.patchState({frozen: true});
+  assert.equal(h.managed.reauthorized({accessToken: 'frozen'}), false);
+  assert.deepEqual(saved, ['signed-in']);
+});
+
 test('the setup sync that delivers the teams settles the wait; one that does not leaves it', async t => {
   const pending = require('../extensions/biz/managed-teams-pending.cjs');
   const teams = require('../extensions/biz/managed-teams.cjs'), biz = require('../extensions/biz/biz.cjs');

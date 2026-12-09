@@ -12,13 +12,17 @@ const ORG = 'acme';
 const HOOK = path.join(__dirname, '../extensions/biz/managed-teams.cjs');
 const DATA_FILES = ['project/biz-teams.json', 'project/bots/managed.json', 'project/bots/team.yaml'];
 
+/** The Biz team's export: its package (one agent named after the team) at version 3. */
+const exported = ({equipo_id: id, nombre}) => ({equipo: {id, version: 3}, paquete: {formato: 'omb-team/1', departamento: nombre, firma: `${nombre}-v3`, team: `bots:\n  - name: ${nombre}Bot\n`, skills: []}});
+
 /**
  * A local Fyso Biz: the OAuth metadata and token endpoints, the MCP route (`/mcp`) and the access report.
  * `accepted` holds the agent access tokens Biz still honours and `acceptedProfile` the profile ones; every
  * other bearer is answered 401. `refresh` decides how the token endpoint answers a refresh_token grant.
  */
-async function fakeBiz({accepted = [], acceptedProfile = [], refresh = 'ok', trustRenewed = true, unauthorized = 'reauthorize_required', initialize = null, organization = ORG, flagged = [], teams = false, refuseExport = []} = {}) {
-  const state = {refuseExport: new Set(refuseExport), teams, accepted: new Set(accepted), acceptedProfile: new Set(acceptedProfile), refresh, trustRenewed, unauthorized, initialize, organization, flagged: new Set(flagged), log: [], issued: 0};
+async function fakeBiz({accepted = [], acceptedProfile = [], refresh = 'ok', trustRenewed = true, unauthorized = 'reauthorize_required', initialize = null, organization = ORG, flagged = [], teams = false, refuseExport = [], refuseTeams = [], packages = false} = {}) {
+  // `teams` lists the departments' teams (`true`: just e2); `refuseTeams` narrows `refuseExport` to those teams; `packages` makes every export carry a package.
+  const state = {refuseExport: new Set(refuseExport), refuseTeams: new Set(refuseTeams), teams: teams === true ? [{equipo_id: 'e2', nombre: 'Ventas'}] : teams, accepted: new Set(accepted), acceptedProfile: new Set(acceptedProfile), refresh, trustRenewed, unauthorized, initialize, organization, flagged: new Set(flagged), log: [], issued: 0};
   const count = what => state.log.filter(entry => entry.what === what).length;
   const server = http.createServer((req, res) => {
     let raw = '';
@@ -58,13 +62,14 @@ async function fakeBiz({accepted = [], acceptedProfile = [], refresh = 'ok', tru
         if (message.method === 'initialize' && state.initialize) return send(state.initialize.status, state.initialize.body);
         if (message.method === 'notifications/initialized') return send(202);
         // A team's own request can be refused after `initialize` went through.
-        if (message.params?.name === 'exportar_equipo' && state.refuseExport.has(bearer)) return send(401, {error: state.unauthorized});
+        const team = message.params?.arguments?.equipo_id;
+        if (message.params?.name === 'exportar_equipo' && state.refuseExport.has(bearer) && (!state.refuseTeams.size || state.refuseTeams.has(team))) return send(401, {error: state.unauthorized});
         const result = {
           initialize: {protocolVersion: '2025-03-26', capabilities: {}},
           'tools/list': {tools: [{name: 'departamentos_framework'}, {name: 'listar_equipos'}]},
           'tools/call': {structuredContent: message.params?.name === 'listar_equipos' ? {equipos: []}
-            : message.params?.name === 'exportar_equipo' ? {}
-              : {organizacion: state.organization, departamentos: state.teams ? [{departamento_id: 'd1', nombre: 'Ventas', equipos: [{equipo_id: 'e2', nombre: 'Ventas'}]}] : []}},
+            : message.params?.name === 'exportar_equipo' ? (packages ? exported(state.teams.find(t => t.equipo_id === team)) : {})
+              : {organizacion: state.organization, departamentos: state.teams ? [{departamento_id: 'd1', nombre: 'Ventas', equipos: state.teams}] : []}},
         }[message.method];
         return result ? send(200, {jsonrpc: '2.0', id: message.id, result}) : send(404);
       }
@@ -297,6 +302,59 @@ test('a 401 reauthorize_required on exportar_equipo after initialize renews the 
   assert.equal(stuck.pending().grant, 'agent');
 });
 
+// The framework side of a real pull and apply, reduced: a download writes the team's agent file and proposes the team file; apply writes it.
+const AGENTS = root => path.join(root, 'project/agents');
+const teamsTpl = root => {
+  const declared = () => JSON.parse(fs.readFileSync(path.join(root, 'project/bots/team.yaml'), 'utf8'));
+  return {
+    departments: () => declared().teams.map(t => t.name),
+    exportDepartment: async name => ({package: {}, digest: declared().teams.find(t => t.name === name)?.firma}),
+    validate: () => {},
+    digest: pkg => pkg.firma,
+    importPackage: async pkg => {
+      const current = fs.readFileSync(path.join(root, 'project/bots/team.yaml'), 'utf8'), {teams, bots} = declared(), name = pkg.departamento;
+      fs.mkdirSync(AGENTS(root), {recursive: true});
+      fs.writeFileSync(path.join(AGENTS(root), `${name}.md`), pkg.team);
+      return {currentTeamYaml: current, commit: 'files', proposedTeamYaml: JSON.stringify({
+        teams: [...teams.filter(t => t.name !== name), {name, firma: pkg.firma}], bots: [...bots.filter(b => b.team !== name), {name: `${name}Bot`, team: name}]})};
+    },
+  };
+};
+const teamsActions = root => async (op, params) => {
+  if (op === 'plan') return {removalRevision: ''};
+  fs.writeFileSync(path.join(root, 'project/bots/team.yaml'), Buffer.from(params.TEAM_B64, 'base64'));
+  return {commit: 'applied'};
+};
+const runTwoTeams = work => runHook(work, {deliverTeams: options => require('../extensions/biz/managed-teams.cjs').deliver({...options, git: cleanGit,
+  tpl: teamsTpl(work.root), actions: teamsActions(work.root)})});
+const TWO = [{equipo_id: 'e1', nombre: 'Ventas'}, {equipo_id: 'e2', nombre: 'Soporte'}];
+
+test('two teams: Biz refusing the grant on the second one leaves the first one, its agents and its ownership untouched', async t => {
+  // The agent grant is refused on the second team's export only; its renewal is refused too, so only a new consent recovers it.
+  const refused = await fakeBiz({accepted: ['stale'], acceptedProfile: ['profile-stale'], teams: TWO, packages: true, refuseExport: ['stale'], refuseTeams: ['e2'], refresh: 'refused'});
+  t.after(() => refused.close());
+  const work = workspace(t, refused);
+  const before = work.digest();
+  const output = await runTwoTeams(work);
+  assert.equal(output.code, 0, output.lines.join('\n'));
+  assert.doesNotMatch(output.lines.join('\n'), /managed teams failed|apply_failed/);
+  assert.equal(work.pending().grant, 'agent');
+  assert.equal(output.result.pending.grant, 'agent');
+  assert.deepEqual(work.digest(), before, 'the first team did not change the agents, the team file, the ownership or the pulled versions');
+  assert.equal(fs.existsSync(AGENTS(work.root)), false, 'no agent file of either team was written');
+  assert.equal(refused.log.filter(entry => entry.what === 'tools/call').length, 4, 'departments, versions and both exports were asked before anything was applied');
+
+  // Renewal works: the same delivery goes through with both teams, once the grant is renewed.
+  const renewed = await fakeBiz({accepted: ['stale'], acceptedProfile: ['profile-stale'], teams: TWO, packages: true, refuseExport: ['stale'], refuseTeams: ['e2']});
+  t.after(() => renewed.close());
+  const ok = workspace(t, renewed);
+  const done = await runTwoTeams(ok);
+  assert.equal(done.code, 0, done.lines.join('\n'));
+  assert.equal(ok.pending(), null);
+  assert.deepEqual(done.result.teams.map(team => [team.equipoId, team.department, team.applied]), [['e1', 'Ventas', true], ['e2', 'Soporte', true]]);
+  assert.deepEqual(fs.readdirSync(AGENTS(ok.root)).sort(), ['Soporte.md', 'Ventas.md']);
+});
+
 test('failures that are not a refused grant still fail the hook', async t => {
   const cases = [
     ['an HTTP 500 on initialize', {initialize: {status: 500, body: {error: 'boom'}}}, /managed teams failed: biz_http_error \(HTTP 500/],
@@ -346,6 +404,84 @@ test('resume: after the new consent the pending sync runs once, however many tri
   assert.equal(fs.existsSync(path.join(work.dir, pending.LOCK)), false);
   assert.notDeepEqual(work.digest(), before, 'the delivery reached the ownership record');
   assert.equal(biz.count('refresh'), renewals, 'no renewal was needed with the new grant');
+});
+
+test('panel path: the update confirmed from the panel waits for consent, the teams stay, and the consent resumes the sync once without repeating the update', async t => {
+  const pending = require('../extensions/biz/managed-teams-pending.cjs');
+  const {setup} = require('../extensions/biz/managed-setup.cjs');
+  const {server} = require('../extensions/biz/gateway.cjs');
+  const {addresses} = require('../extensions/biz/auth.cjs');
+  const biz = await fakeBiz({refresh: 'refused', acceptedProfile: ['profile-stale']});
+  t.after(() => biz.close());
+  const work = workspace(t, biz);
+  fs.writeFileSync(path.join(work.root, '.copier-answers.dist.yml'), '_src_path: gh:acme/setup\n');
+  const before = work.digest();
+
+  // The panel's setup: what its "Confirm" calls (profile-session.cjs: POST /profile/setup/confirm -> apply()).
+  // `dist:update` is counted; in a project it runs the extensions' connection hook, which runs here as that child process.
+  const commands = [];
+  const plan = {mode: 'update', current: 'v1', version: 'v2', up_to_date: false, files: {added: [], replaced: [], removed: []},
+    secrets: {names: [], decryptable: true}, extensions: {added: []}, bots: {added: []}, mcp_servers: {added: []}};
+  const run = (command, args) => {
+    commands.push([command, ...args].join(' '));
+    if (command === 'mise' && args.includes('dist:plan')) return `log\n${JSON.stringify(plan)}`;
+    return command === 'git' && args[0] === 'rev-parse' ? 'tree1\n' : '';
+  };
+  const access = {report: async () => ({capabilities: ['app:panel'], admin: true, departments: [], policy: null, reauthorizeRequired: false,
+    setup: {version: 'v2', etag: 's2'}, etag: 'e1'}), registerRecipient: async () => {}, recipients: async () => ({recipients: [], etag: 'r1'})};
+  const store = {profileAccessToken: async () => 'profile-token', profileStatus: () => ({connected: true}), profileLogout: () => {}};
+  const hookRuns = [];
+  const panel = setup({env: work.env, root: work.root, access, store, run, now: () => 1000, sleep: () => {},
+    deliverTeams: async () => { const hooked = await connectHook(work); hookRuns.push(hooked); return {managed: true, teams: []}; }});
+  const updates = () => commands.filter(command => command.includes('dist:update')).length;
+
+  const preview = await panel.preview({register: false});
+  const result = await panel.apply({digest: preview.digest});
+  assert.equal(result.installed, true, 'the update ran');
+  assert.equal(updates(), 1);
+  assert.equal(hookRuns[0].status, 0, hookRuns[0].stderr);
+  assert.match(hookRuns[0].stderr, /extension installed; team sync pending reauthorization.*agent grant/i);
+  assert.equal(work.pending().grant, 'agent', 'the sync waits for the person');
+  assert.deepEqual(work.digest(), before, 'the existing teams, agents and ownership are as the update found them');
+  assert.equal(biz.log.filter(entry => entry.what === 'initialize' && entry.bearer === 'consented').length, 0);
+
+  // The person authorizes again: the gateway's real callback keeps the new grant and resumes the sync.
+  const resumed = [];
+  const auth = {
+    begin: async () => ({state: String(resumed.length + 1), verifier: 'pkce', url: `${biz.url}/authorize`}),
+    finish: async () => {
+      biz.accepted.add('consented');
+      fs.writeFileSync(path.join(work.dir, 'oauth.json'), JSON.stringify({origin: biz.url, clientId: 'agent-client', accessToken: 'consented',
+        refreshToken: 'r2', expiresAt: Date.now() + 3600 * 1000, connectedAt: new Date().toISOString()}));
+    },
+  };
+  const gateway = server({env: work.env, auth, resume: () => { const started = pending.resume({env: work.env, root: work.root, stdio: 'ignore'}); resumed.push(started); return started; }}).listeners('request')[0];
+  const call = (url, cookie) => new Promise(resolve => {
+    const out = {};
+    const response = {writeHead(status, headers) { Object.assign(out, {status, headers}); return this; }, end() { resolve(out); }};
+    gateway({method: 'GET', url, headers: {cookie}}, response);
+  });
+  const consent = async () => {
+    const login = await call('/login');
+    assert.equal(login.status, 302);
+    const done = await call(`/callback?state=${resumed.length + 1}&code=grant`, login.headers['Set-Cookie'].split(';')[0]);
+    assert.equal(done.status, 302);
+    assert.equal(done.headers.Location, addresses(work.env).page);
+  };
+  await consent();
+  assert.deepEqual(resumed.map(started => started.status), ['started']);
+  assert.equal(await resumed[0].done, 0);
+  assert.equal(work.pending(), null, 'the delivery cleared the marker');
+  assert.equal(biz.log.filter(entry => entry.what === 'initialize' && entry.bearer === 'consented').length, 1, 'the sync ran exactly once, with the new bearer');
+  assert.equal(updates(), 1, 'the update was not run again');
+  assert.notDeepEqual(work.digest(), before, 'the delivery reached the ownership record');
+
+  // Another consent finds nothing pending: no second sync, no second update.
+  await consent();
+  assert.deepEqual(resumed.map(started => started.status), ['started', 'none']);
+  assert.equal(biz.log.filter(entry => entry.what === 'initialize' && entry.bearer === 'consented').length, 1);
+  assert.equal(updates(), 1);
+  assert.equal(fs.existsSync(path.join(work.dir, pending.LOCK)), false);
 });
 
 test('resume that is still pending keeps the marker and its first time', async t => {

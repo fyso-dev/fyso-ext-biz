@@ -157,11 +157,29 @@ async function deliver({mcp, root, env = process.env, tpl, helper, actions, git,
     if (current) { owned.set(entry[0], record.bots || []); results.push({equipoId: team.equipoId, department: entry[0], version: record.version, applied: false}); }
     else todo.push(team);
   }
+  // Every team's package is requested before the first one is applied: Biz can refuse the grant on any of
+  // them, and a refusal must leave the project as it was. A pull writes the agents and each apply builds on
+  // the team file the previous one left, so the pulls themselves stay one per team; each consumes its
+  // package (or its error, which the pull's own retry then handles) from here, once.
+  const exported = new Map();
+  for (const team of todo) {
+    try { exported.set(team.equipoId, {value: await mcp.call('exportar_equipo', {equipo_id: team.equipoId})}); }
+    catch (error) {
+      if (rejectGrant && refusedGrant(error)) throw error;
+      exported.set(team.equipoId, {error});
+    }
+  }
+  const download = {initialize: () => mcp.initialize(), call: (name, args) => {
+    const fetched = name === 'exportar_equipo' ? exported.get(String(args?.equipo_id)) : undefined;
+    if (!fetched) return mcp.call(name, args);
+    exported.delete(String(args.equipo_id));
+    return fetched.error ? Promise.reject(fetched.error) : Promise.resolve(fetched.value);
+  }};
   let ownershipWritten = false;
   for (const team of todo) {
     let pulled;
     try {
-      pulled = await retryPull(() => sync.pull({mcp, root, tpl, equipoId: team.equipoId, overwrite: true, unattended: true, git, yaml}));
+      pulled = await retryPull(() => sync.pull({mcp: download, root, tpl, equipoId: team.equipoId, overwrite: true, unattended: true, git, yaml}));
       const proposed = new Map(owned);
       proposed.delete(pulled.department);
       proposed.set(pulled.department, pulled.bots.map(bot => bot.name));
