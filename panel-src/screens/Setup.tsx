@@ -8,7 +8,7 @@ type Removals = {extensions:{id:string}[]; mcp_servers:{id:string}[]; bots:{name
 type Preview = {setup:{version:string}|null; upToDate:boolean; removals:Removals; replaced:{path:string}[]; removalCount:number; digest:string; error?:string};
 type Added = {added:string[]; removed:string[]};
 type Changes = Added & {modified:string[]};
-type PublishPreview = {version:string|null; base?:string|null; changed:boolean; uncommitted_changes?:boolean; blocked?:boolean; error?:string; files?:Changes; files_count?:number; bots?:Changes; extensions?:Added;
+type PublishPreview = {version:string|null; base?:string|null; changed:boolean; uncommitted_changes?:boolean; blocked?:boolean; error?:string; files?:Changes; files_count?:number; bots?:Changes & {moved?:{name:string; team:string}[]}; extensions?:Added;
   mcp_servers?:Added; secrets?:string[]; recipients?:{count:number; changed:boolean}; framework?:string|null; checks:Record<string,string>; digest:string};
 type SetupStatus = {connected:boolean; account?:{name?:string; organization?:string}; selfPublished?:string|null; frozen:boolean; secretsPending?:string[]; noAccess?:boolean; remoteFrozen?:boolean; paused:{reason:string}|null; publishPaused?:{files?:string[]}|null; version:string|null; appliedAt:string|null; notices:{at:string; kind:string; text:string; count?:number}[]; bizVersion?:string|null; shownVersion?:string|null; admin:boolean; offered:{version:string}|null};
 
@@ -159,7 +159,10 @@ export function Setup({access}:{access:BizAccess|null|undefined}) {
       <button type="submit" className="btn btn-sm btn-soft" disabled={busy}>{t("setup.reconnect")}</button>
     </form>}
   </> : undefined;
-  const sums = KINDS.map(kind=>pub ? [pub.files, pub.bots, pub.extensions, pub.mcp_servers].reduce((sum, c)=>sum + count(c, kind), 0) : 0);
+  const movedBots = pub?.bots?.moved ?? [];
+  const movedNames = new Set(movedBots.map(bot=>bot.name));
+  const botChanges = pub?.bots && {...pub.bots, removed:pub.bots.removed.filter(name=>!movedNames.has(name))};
+  const sums = KINDS.map(kind=>pub ? [pub.files, botChanges, pub.extensions, pub.mcp_servers].reduce((sum, c)=>sum + count(c, kind), 0) : 0);
 
   return <Section id="biz-setup" title={t("setup.title")} intro={t("setup.intro")} actions={actions}>
     <div>
@@ -213,7 +216,10 @@ export function Setup({access}:{access:BizAccess|null|undefined}) {
             <div className="plan-sum">{KINDS.map((kind, i)=>sums[i]! > 0 ? <ChangeBadge key={kind} kind={kind} count={sums[i]!} /> : null)}</div>
             <ul className="biz-stats">
               {changeRow("files", t("setup.pub.files", {count:pub.files_count ?? 0}), pub.files, true)}
-              {changeRow("bots", t("setup.pub.bots"), pub.bots)}
+              {changeRow("bots", t("setup.pub.bots"), botChanges)}
+              {movedBots.length > 0 && <StatRow label={t("setup.pub.movedBots", {count:movedBots.length})}>
+                {pathList(movedBots.map(bot=>t("setup.pub.movedBot", bot)))}
+              </StatRow>}
               {changeRow("extensions", t("setup.pub.extensions"), pub.extensions)}
               {changeRow("mcp", t("setup.pub.mcp"), pub.mcp_servers)}
               {pub.secrets && pub.secrets.length > 0 && <StatRow label={t("setup.pub.secrets")} badges={<span className="biz-stat-value">{pub.secrets.length}</span>}>{pathList(pub.secrets)}</StatRow>}

@@ -155,6 +155,12 @@ function publishPreviewOf(raw) {
     || !isLists(raw.extensions, ['added', 'removed']) || !isLists(raw.mcp_servers, ['added', 'removed']) || !Array.isArray(raw.secrets)) return null;
   if (!raw.recipients || !Number.isFinite(raw.recipients.count)) return null;
   const group = (value, keys) => Object.fromEntries(keys.map(key => [key, list(value[key])]));
+  const bots = group(raw.bots, ['added', 'modified', 'removed']);
+  const moved = (Array.isArray(raw.bots.moved) ? raw.bots.moved : []).slice(0, LIST_MAX)
+    .filter(item => typeof item?.name === 'string' && typeof item?.team === 'string' && item.team.trim())
+    .map(({name, team}) => ({name: name.slice(0, ITEM_MAX), team: team.slice(0, ITEM_MAX)}))
+    .filter(({name}) => bots.removed.includes(name));
+  if (moved.length) bots.moved = moved;
   const checks = {};
   for (const [name, state] of Object.entries(raw.checks && typeof raw.checks === 'object' ? raw.checks : {}).slice(0, 20)) {
     if (typeof state === 'string') checks[name.slice(0, 40)] = state.slice(0, 40);
@@ -163,7 +169,7 @@ function publishPreviewOf(raw) {
     version: raw.version.slice(0, 40), changed: raw.changed,
     ...(raw.uncommitted_changes === true && {uncommitted_changes: true}),
     ...(typeof raw.inputs === 'string' && /^[a-f0-9]{64}$/.test(raw.inputs) ? {inputs: raw.inputs} : {}), files: group(raw.files, ['added', 'modified', 'removed']),
-    files_count: Number.isFinite(raw.files_count) ? raw.files_count : 0, bots: group(raw.bots, ['added', 'modified', 'removed']),
+    files_count: Number.isFinite(raw.files_count) ? raw.files_count : 0, bots,
     extensions: group(raw.extensions, ['added', 'removed']), mcp_servers: group(raw.mcp_servers, ['added', 'removed']), secrets: list(raw.secrets),
     recipients: {count: raw.recipients.count, changed: raw.recipients.changed === true}, framework: typeof raw.framework === 'string' ? raw.framework.slice(0, 40) : null, checks};
 }
@@ -247,7 +253,7 @@ function removalsOf({report, local, setup, catalog, assignedTeamIds}) {
 
 const removalCount = removals => Object.values(removals).reduce((total, items) => total + items.length, 0);
 
-function setup({env = process.env, root = process.cwd(), access, store, run = defaultRun, now = Date.now, deliverTeams, catalog, yaml, sleep = pauseFor, nativeRequest = fetch} = {}) {
+function setup({env = process.env, root = process.cwd(), access, store, run = defaultRun, runAsync = execFileAsync, now = Date.now, deliverTeams, catalog, yaml, sleep = pauseFor, nativeRequest = fetch} = {}) {
   access ??= require('./project-access.cjs').projectAccess({env});
   store ??= auth.store({env});
   const sh = (command, args, options = {}) => run(command, args, {env, cwd: root, ...options});
@@ -643,17 +649,16 @@ function setup({env = process.env, root = process.cwd(), access, store, run = de
   }
 
   async function checkPublication() {
-    if (!fs.existsSync(path.join(root, 'project/distribution.yaml'))) return false;
     let raw;
     try {
-      const {stdout} = await execFileAsync('mise', ['run', '-q', 'dist:publish', '--dry-run', '--json'], {
+      const {stdout} = await runAsync('mise', ['run', '-q', 'dist:publish', '--dry-run', '--json'], {
         cwd: root, env, timeout: 30_000, maxBuffer: 4 * 1024 * 1024,
       });
       raw = jsonOf(stdout);
     } catch (error) {
-      raw = jsonOf(error.stdout || '');
+      try { raw = jsonOf(error.stdout || ''); } catch { return false; }
     }
-    return raw?.uncommitted_changes === true || publishPreviewOf(raw)?.changed === true;
+    return raw?.transport === 'biz' && (raw.uncommitted_changes === true || publishPreviewOf(raw)?.changed === true);
   }
 
   async function publishPreview({grant, saveSnapshot = false} = {}) {
