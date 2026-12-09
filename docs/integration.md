@@ -127,13 +127,14 @@ Tinyauth is not involved in a Biz-managed environment: the gateway never asks it
 
 `GET /profile/status` answers `{connected: true, subject, email?, name?}` for a signed-in person (the email and name Biz sent for that subject, only when present) and `{connected: false}` otherwise.
 
-**States.** The sign-in page shows each of these with its own text (Spanish and English) and action, never redirects by itself (so nothing loops) and never offers a local login.
+**States.** The sign-in page shows each of these with its own text (Spanish and English) and action, never redirects by itself (so nothing loops) and never offers a local login. Only navigations get the page: an API caller keeps the bare 403/503/502.
 
 | State | Shown when | Action |
 | --- | --- | --- |
 | Biz requires sign-in | the base page (a managed environment goes on to Biz by itself) | Continue with Fyso Biz |
 | `access_denied` | Biz did not authorize the sign-in | Sign in again |
-| `biz_unavailable` | the token exchange or the profile read failed with Biz unreachable or in an outage (HTTP 502) | Try again |
+| `biz_unavailable` | Biz is unreachable or in an outage: when the sign-in starts, in the token exchange or the profile read (HTTP 502), or when a navigation to `/` finds the session's access report unavailable (the policy's 303 here, instead of an empty 503) | Try again |
+| `panel_access_denied` | the session's report does not grant `app:panel` on a navigation to `/` (panel or app host; the policy's 303 instead of an empty 403) | Sign in again, with an account that has access |
 | `reauthorize_required` | Biz asks to authorize again (consent expired) | Sign in again, asking for consent (`prompt=consent`) |
 | `identity_mismatch`, `sign_in_refused` | the Biz account is not the person signed in (another subject), or cannot open a session | Sign in again (after signing out, to change account) |
 | `local_session_refused` | a local session reached the extension (403) | a link to the web login's sign-out |

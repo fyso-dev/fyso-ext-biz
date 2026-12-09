@@ -202,6 +202,20 @@ function subdomainOf(host, domain) {
   return hostLabel.test(sub) ? sub : null;
 }
 
+/**
+ * A navigation to `/` that cannot go on gets the sign-in page with the reason (an action to retry or sign in again)
+ * instead of an empty `status`; any other request (an API caller, or no public address to send an app host to) keeps
+ * the bare status. The app hosts have no state page of their own: it is the panel's.
+ */
+function stateRedirect(res, root, env, {sub, method, path, error, reply, status}) {
+  if (method !== 'GET' || path !== '/') return reply(status);
+  try {
+    const target = signInOf(root, undefined, error);
+    const location = sub ? new URL(target, new URL(addresses(env).page)).href : target;
+    return res.writeHead(303, {'Cache-Control': 'no-store', Location: location}).end();
+  } catch { return reply(status); }
+}
+
 function isPanelEntry(method, path) {
   // The Marketplace starts a read-only lookup and polls its result through Dagu.
   if (method === 'POST') return path === catalogStart;
@@ -260,9 +274,12 @@ function projectPolicy({env = process.env, profiles, access = projectAccess({env
       const report = await reportOf(access, session.accessToken);
       if (report.frozen === true || isFrozen(env)) return reply(!login && read.has(method) ? 204 : 403);
       const granted = new Set(report.capabilities);
-      return reply(granted.has('app:panel') && allows(granted, permission) ? 204 : 403);
+      if (granted.has('app:panel') && allows(granted, permission)) return reply(204);
+      // Signing in again can only help a person Biz denies the panel (or whose consent expired); a member who simply lacks this app stays a 403.
+      const error = report.reauthorizeRequired ? 'reauthorize_required' : !granted.has('app:panel') ? 'panel_access_denied' : null;
+      return error ? stateRedirect(res, root, env, {sub, method, path, reply, status: 403, error}) : reply(403);
     } catch {
-      return reply(503);
+      return stateRedirect(res, root, env, {sub, method, path, reply, status: 503, error: 'biz_unavailable'});
     }
   }
 
@@ -275,13 +292,7 @@ function projectPolicy({env = process.env, profiles, access = projectAccess({env
   function refuseLocal(res, {sub, method, path, reply}) {
     if (method !== 'GET') return reply(403);
     if (!sub && [apiSignIn, navigationSignIn].includes(path)) return reply(204);
-    if (path !== '/') return reply(403);
-    const target = signInOf(root, undefined, 'local_session_refused');
-    try {
-      // The app hosts have no state page of their own: it is the panel's.
-      const location = sub ? new URL(target, new URL(addresses(env).page)).href : target;
-      return res.writeHead(303, {'Cache-Control': 'no-store', Location: location}).end();
-    } catch { return reply(403); }
+    return stateRedirect(res, root, env, {sub, method, path, error: 'local_session_refused', reply, status: 403});
   }
 
   async function authorizePanel(res, {session, method, path, reply}) {
@@ -299,9 +310,10 @@ function projectPolicy({env = process.env, profiles, access = projectAccess({env
         // Automatic sign-in would see the old cookie and return here again. Show the reconnect form.
         return res.writeHead(303, {'Cache-Control': 'no-store', Location: signInOf(root, undefined, 'reauthorize_required')}).end();
       }
-      return reply(hasPanelPermission(report, {entryOnly, method, path, permission}) ? 204 : 403);
+      if (hasPanelPermission(report, {entryOnly, method, path, permission})) return reply(204);
+      return stateRedirect(res, root, env, {method, path, reply, status: 403, error: 'panel_access_denied'});
     } catch {
-      return reply(503);
+      return stateRedirect(res, root, env, {method, path, reply, status: 503, error: 'biz_unavailable'});
     }
   }
 

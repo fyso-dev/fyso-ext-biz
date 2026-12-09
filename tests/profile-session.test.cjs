@@ -878,6 +878,19 @@ test('a sign-in that ends without a session shows the page with the reason and n
   assert.doesNotMatch(unknown.body, /role="alert"|<script/);
 });
 
+test('the denied-panel page explains it in both languages and offers to sign in again', async () => {
+  const profiles = loginSessions();
+  for (const [language, message, button] of [['en', /does not have access to this project's panel/, 'Sign in again'], ['es', /no tiene acceso al panel de este proyecto/, 'Ingresar de nuevo']]) {
+    const req = request('/profile/sign-in?error=panel_access_denied', 'person-1');
+    req.headers['accept-language'] = language;
+    const page = await invoke(profiles, req);
+    assert.equal(page.status, 200);
+    assert.equal(page.headers.Location, undefined);
+    assert.match(page.body, message);
+    assert.match(page.body, new RegExp(`<form method="post" action="/api/ext/biz/profile/login"><button type="submit">${button}</button>`));
+  }
+});
+
 test('the reauthorization page shows a localized reason without starting a redirect', async () => {
   const profiles = loginSessions();
   for (const [language, message] of [['en', /Your Fyso Biz authorization expired/], ['es', /Tu autorización de Fyso Biz venció/]]) {
@@ -888,6 +901,35 @@ test('the reauthorization page shows a localized reason without starting a redir
     assert.equal(page.headers.Location, undefined);
     assert.match(page.body, message);
   }
+});
+
+test('Biz not answering when the sign-in starts shows the page with a retry (never an empty 502), and API callers keep the bare status', async () => {
+  const events = [];
+  let failure = Error('connection_failed');
+  const profiles = profileSessions({env, now: () => 1000, log: event => events.push(event), access: {},
+    auth: {async beginProfile() { throw failure; }, async beginLoopbackProfile() { throw failure; }}});
+  // Every route a browser starts the sign-in from, automatic or by the page's button.
+  for (const [url, method] of [['/profile/sign-in?auto=1', 'GET'], ['/profile/login', 'GET'], ['/profile/login?consent=1', 'POST']]) {
+    const page = await invoke(profiles, {...request(url, 'person-1', {method}), headers: {'remote-user': 'person-1', 'remote-groups': BIZ_GROUPS, 'accept-language': 'en'}});
+    assert.equal(page.status, 502, `${method} ${url}`);
+    assert.match(page.headers['Content-Type'], /^text\/html/);
+    assert.equal(page.headers.Location, undefined);
+    assert.match(page.body, /role="alert">Fyso Biz could not be reached to finish the sign-in\. Try again in a moment\./);
+    assert.match(page.body, /<button type="submit">Try again<\/button>/);
+    assert.match(page.body, /<form method="post" action="\/api\/ext\/biz\/profile\/login">/);
+  }
+  assert.deepEqual(events, Array(3).fill('Fyso Biz: panel sign-in failed (start: connection_failed)'));
+  // Anything else that goes wrong is a failed sign-in, still with the retry.
+  failure = Error('boom');
+  const other = await invoke(profiles, request('/profile/login', 'person-1'));
+  assert.equal(other.status, 502);
+  assert.match(other.body, /Probá de nuevo\./);
+  assert.match(other.body, /Reintentar/);
+  assert.equal(events.at(-1), 'Fyso Biz: panel sign-in failed (start: unexpected_error)');
+  // The desktop app and the other API routes answer JSON or nothing, not a page.
+  const handoff = await invoke(profiles, request('/profile/handoff?redirect_uri=http%3A%2F%2F127.0.0.1%3A4000%2Fcallback', 'person-1', {method: 'POST'}));
+  assert.equal(handoff.status, 502);
+  assert.equal(handoff.body, undefined);
 });
 
 test('callback diagnostics distinguish exchange and profile failures, and a new login succeeds', async t => {

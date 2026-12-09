@@ -133,7 +133,7 @@ async function managedEnvironment(t, rendered, fn) {
     const next = waiting.shift();
     if (!next) return fakeBiz.http(400, {error: 'invalid_grant'});
     const token = `tok-${++issued}`;
-    h.biz.person(token, {scenario: 'member', sub: next.subject, capabilities: ['app:panel', 'app:omb', 'action:bots:list']});
+    h.biz.person(token, {scenario: 'member', sub: next.subject, capabilities: next.capabilities ?? ['app:panel', 'app:omb', 'action:bots:list']});
     h.biz.queue('identity', fakeBiz.ok({sub: next.subject, scope: 'framework_access', organization: 'acme', ...(next.name && {nombre: next.name}), ...(next.email && {email: next.email})}));
     return fakeBiz.ok({access_token: token, token_type: 'bearer', expires_in: 3600, scope: 'framework_access', refresh_token: `refresh-${issued}`});
   });
@@ -294,5 +294,72 @@ test('a managed gateway runs on the extension\'s own session: Tinyauth opens not
 
     // Tinyauth was never asked, for anything, in all of the above.
     assert.deepEqual(seen.login, []);
+  });
+});
+
+/** The sign-in page's alert (what it tells the person) and its one button, from a page the gateway served. */
+const pageState = body => ({alert: /role="alert">([^<]*)/.exec(body)?.[1] ?? null, button: /<button type="submit">([^<]*)<\/button>/.exec(body)?.[1] ?? null});
+const ENGLISH = {'Accept-Language': 'en'};
+
+test('a managed gateway shows Biz recovery states with an action, never an empty status', {skip}, async t => {
+  await managedEnvironment(t, render(), async ({browser: b, port, enroll, panel, h}) => {
+    const retry = async page => {
+      // The page's button starts the sign-in again: straight to Biz once it answers.
+      const form = /<form method="post" action="([^"]+)"/.exec(page.body)?.[1];
+      assert.ok(form, 'the page has its form');
+      return b.request(panel, {method: 'POST', path: form});
+    };
+
+    // (a) Biz does not answer when the sign-in starts: the page with its retry, on both ways in, never an empty 502.
+    h.biz.queue('oauth.metadata', fakeBiz.http(503), fakeBiz.http(503));
+    for (const path of ['/extensions/biz/sign-in', '/api/ext/biz/profile/login']) {
+      const down = await b.request(panel, {path, headers: ENGLISH});
+      assert.equal(down.status, 502, path);
+      assert.match(down.headers['content-type'], /^text\/html/);
+      assert.deepEqual(pageState(down.body), {alert: 'Fyso Biz could not be reached to finish the sign-in. Try again in a moment.', button: 'Try again'});
+      assert.equal(down.headers.location, undefined, 'it does not redirect by itself');
+    }
+    // Biz is back: the same page's button reaches it.
+    h.biz.queue('oauth.metadata', fakeBiz.http(503));
+    const failed = await b.request(panel, {path: '/extensions/biz/sign-in', headers: ENGLISH});
+    assert.equal(failed.status, 502);
+    const again = await retry(failed);
+    assert.equal(again.status, 303);
+    assert.match(again.headers.location, /^https:\/\/biz\.test\/oauth\/authorize\?/);
+
+    // (b) A session whose report denies the panel: `/` shows the state, whose action is to sign in again.
+    enroll('sub-ana', {name: 'Ana', capabilities: ['action:bots:list']});
+    assert.equal((await signIn(b, {panel, port})).back.status, 303);
+    const denied = await b.request(panel, {path: '/', headers: ENGLISH});
+    assert.equal(denied.status, 303);
+    assert.match(denied.headers.location, /\/sign-in\?error=panel_access_denied$/);
+    const deniedPage = await b.request(panel, {path: denied.headers.location, headers: ENGLISH});
+    assert.equal(deniedPage.status, 200);
+    assert.deepEqual(pageState(deniedPage.body), {alert: 'Your Fyso Biz account does not have access to this project\'s panel. Sign in with an account that has it.', button: 'Sign in again'});
+    assert.equal((await b.request(panel, {path: '/api/omb/bots'})).status, 403, 'an API caller keeps the bare status');
+    assert.equal((await retry(deniedPage)).status, 303, 'signing in again goes to Biz');
+    // Another host of the project sends the same person to the panel's page.
+    const app = await b.request(`omb.${DOMAIN}`, {path: '/', headers: ENGLISH});
+    assert.equal(app.status, 303);
+    assert.equal(app.headers.location, `http://${panel}:${port}${denied.headers.location}`);
+  });
+
+  await managedEnvironment(t, render(), async ({browser: b, port, enroll, panel, omb, h}) => {
+    // (c) The session is fine but Biz cannot be asked what it may do: retry, not a denial and not an empty 503.
+    enroll('sub-ana', {name: 'Ana'});
+    assert.equal((await signIn(b, {panel, port})).back.status, 303);
+    assert.equal((await b.request(panel, {path: '/'})).body, '<!doctype html>panel');
+    h.biz.always('report', fakeBiz.http(503));
+    h.access.invalidate?.('tok-1');
+    for (const host of [panel, omb]) {
+      const down = await b.request(host, {path: '/', headers: ENGLISH});
+      assert.equal(down.status, 303, host);
+      assert.match(down.headers.location, /\/sign-in\?error=biz_unavailable$/);
+      const target = new URL(down.headers.location, `http://${panel}:${port}`);
+      const page = await b.request(panel, {path: target.pathname + target.search, headers: ENGLISH});
+      assert.equal(page.status, 200);
+      assert.deepEqual(pageState(page.body), {alert: 'Fyso Biz could not be reached to finish the sign-in. Try again in a moment.', button: 'Try again'});
+    }
+    assert.equal((await b.request(panel, {path: '/api/omb/bots'})).status, 503, 'an API caller keeps the bare status');
   });
 });

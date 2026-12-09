@@ -125,12 +125,33 @@ test('the publish preview is a profile-session route: POST only, nothing else is
 
 test('returns an unavailable decision without granting access', async () => {
   const handler = projectPolicy({
-    env, profiles: {current: () => ({accessToken: 'person'})},
+    env: {...env, FYSO_HTTP_PORT: '8080'}, profiles: {current: () => ({accessToken: 'person'}), forUser: () => ({accessToken: 'person'})},
     access: {capabilities: async () => { throw Error('unavailable'); }},
   });
   assert.equal(await check(handler, '/api/omb/bots'), 503);
-  assert.equal(await check(handler, '/'), 503, 'an outage must not ask users to sign in again');
+  // A navigation shows the state with its retry instead of an empty 503; an API caller keeps the bare status.
+  assert.deepEqual(await redirectOf(handler), [303, {'Cache-Control': 'no-store', Location: '/api/ext/biz/profile/sign-in?error=biz_unavailable'}]);
+  const appHost = await redirectOf(handler, {host: 'omb.project.test'});
+  assert.deepEqual(appHost, [303, {'Cache-Control': 'no-store', Location: 'http://panel.project.test:8080/api/ext/biz/profile/sign-in?error=biz_unavailable'}]);
 });
+
+test('a session Biz denies the panel is sent to the sign-in page that offers to sign in again, never an empty 403', async () => {
+  const handler = projectPolicy({
+    env: {...env, FYSO_HTTP_PORT: '8080'}, profiles: {current: () => ({accessToken: 'person'}), forUser: () => ({accessToken: 'person'})},
+    access: {capabilities: async () => ['action:bots:list']},
+  });
+  assert.deepEqual(await redirectOf(handler), [303, {'Cache-Control': 'no-store', Location: '/api/ext/biz/profile/sign-in?error=panel_access_denied'}]);
+  assert.equal(await check(handler, '/api/omb/bots'), 403, 'an API caller keeps the bare status');
+  assert.equal(await check(handler, '/', {method: 'POST'}), 403);
+  // The page it goes to is reachable for that very session (both framework paths), and shows no loop.
+  assert.equal(await check(handler, '/api/ext/biz/profile/sign-in'), 204);
+  assert.equal(await check(handler, '/extensions/biz/sign-in'), 204);
+  // An app host sends the same person to the panel's page; a member who only lacks that app is not asked to sign in again.
+  assert.deepEqual(await redirectOf(handler, {host: 'omb.project.test'}), [303, {'Cache-Control': 'no-store', Location: 'http://panel.project.test:8080/api/ext/biz/profile/sign-in?error=panel_access_denied'}]);
+  const member = projectPolicy({env, profiles: {forUser: () => ({accessToken: 'person'})}, access: {capabilities: async () => ['app:panel']}});
+  assert.equal(await check(member, '/', {host: 'omb.project.test'}), 403);
+});
+
 
 test('separates workflow metadata, execution, outputs, and extension actions', async () => {
   const permissions = new Set([
@@ -154,7 +175,7 @@ test('separates workflow metadata, execution, outputs, and extension actions', a
   assert.equal(await check(handler, '/api/ext/reports/status'), 204);
   assert.equal(await check(handler, '/api/ext/reports/status', {method: 'POST'}), 403);
   permissions.delete('app:panel');
-  assert.equal(await check(handler, '/'), 403);
+  assert.equal(await check(handler, '/'), 303, 'the person is shown the state, not an empty 403');
   assert.equal(await check(handler, '/api/dagu/dags/invoice'), 403);
 });
 
@@ -283,6 +304,14 @@ function hostPolicy({report, session = {accessToken: 'person'}, users = []} = {}
   return {handler, lookups};
 }
 
+// What the policy answers for a navigation to `/` (status and headers), for a handler of a session in some state.
+async function redirectOf(handler, {host = 'panel.project.test'} = {}) {
+  const out = [];
+  await handler({headers: {'remote-user': 'ana', 'remote-groups': 'acme', 'x-fyso-policy-host': host, 'x-fyso-policy-path': '/', 'x-forwarded-method': 'GET'}},
+    {writeHead: (status, headers) => ({end: () => out.push(status, headers)})});
+  return out;
+}
+
 const departmentReport = levels => expandCapabilities({
   capabilities: ['app:panel'], admin: levels === 'admin',
   departments: levels === 'admin' ? [] : [{id: 'd', name: 'D', role: {id: 'r', name: 'R', levels}, teams: []}],
@@ -303,7 +332,8 @@ test('omb. and dagu.: an admin is allowed, a member without the app capability i
 
 test('app hosts need app:panel as well as the app capability, and wildcard grants count', async () => {
   const noPanel = hostPolicy({report: {capabilities: ['app:omb'], admin: false, departments: [], policy: null}});
-  assert.equal(await check(noPanel.handler, '/', {host: 'omb.project.test'}), 403);
+  assert.equal(await check(noPanel.handler, '/', {host: 'omb.project.test'}), 303, 'denied the panel: the state page, signing in again may help');
+  assert.equal(await check(noPanel.handler, '/api/chat', {host: 'omb.project.test', method: 'POST'}), 403);
   const wildcard = hostPolicy({report: {capabilities: ['app:panel', 'app:*'], admin: false, departments: [], policy: null}});
   assert.equal(await check(wildcard.handler, '/', {host: 'omb.project.test'}), 204);
   assert.equal(await check(wildcard.handler, '/', {host: 'docs.project.test'}), 204);
@@ -370,7 +400,8 @@ test('unknown hosts, foreign domains and unsafe paths are refused', async () => 
   assert.equal(await check(admin.handler, '/a%2fb', {host: 'omb.project.test'}), 403);
   assert.equal(await check(admin.handler, '//x', {host: 'omb.project.test'}), 403);
   const unavailable = hostPolicy({report: () => { throw Error('down'); }});
-  assert.equal(await check(unavailable.handler, '/', {host: 'omb.project.test'}), 503);
+  assert.equal(await check(unavailable.handler, '/', {host: 'omb.project.test'}), 303);
+  assert.equal(await check(unavailable.handler, '/api/chat', {host: 'omb.project.test', method: 'POST'}), 503);
 });
 
 test('panel behavior is unchanged: it still uses the cookie session', async () => {
@@ -409,9 +440,9 @@ test('host and path authorization by principal', async t => {
     ['panel', 'GET', '/',                               [204, 204, 204, 204, 204, 303]],
     ['panel', 'GET', '/api/omb/bots',                    [204, 204, 403, 204, 204, 403]],
     ['panel', 'POST', '/api/dagu/dags/invoice/start',     [204, 403, 403, 403, 403, 403]],
-    ['omb', 'GET', '/',                                 [204, 403, 403, 204, 204, 403]],
+    ['omb', 'GET', '/',                                 [204, 403, 403, 204, 204, 303]],
     ['omb', 'POST', '/api/chat',                        [204, 403, 403, 403, 403, 403]],
-    ['dagu', 'GET', '/',                                [204, 403, 403, 204, 204, 403]],
+    ['dagu', 'GET', '/',                                [204, 403, 403, 204, 204, 303]],
     ['docs', 'HEAD', '/guide',                          [204, 204, 403, 204, 204, 403]],
     // The agent's connection is the administrator's: members reach the Biz page but not the agent login.
     ['biz', 'GET', '/login',                            [204, 403, 403, 403, 403, 403]],

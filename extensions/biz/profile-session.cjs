@@ -38,12 +38,13 @@ const messages = {
 };
 // The action each refusal offers. Never a local login: a Biz environment has one way in.
 const retries = new Set(['biz_unavailable', 'sign_in_failed', 'invalid_state']);
-const again = new Set(['identity_mismatch', 'sign_in_refused', 'reauthorize_required', 'access_denied']);
+const again = new Set(['identity_mismatch', 'sign_in_refused', 'reauthorize_required', 'access_denied', 'panel_access_denied']);
 // Why a sign-in ended without a session. The page shows it instead of redirecting again, so a refusal never loops.
 const errors = {
   en: {
     access_denied: 'Fyso Biz did not authorize the sign-in.',
     reauthorize_required: 'Your Fyso Biz authorization expired. Sign in again to restore access.',
+    panel_access_denied: 'Your Fyso Biz account does not have access to this project\'s panel. Sign in with an account that has it.',
     identity_mismatch: 'This Fyso Biz account is not the person signed in to this project. Sign in with the same account.',
     sign_in_refused: 'This Fyso Biz account cannot open a session here.',
     invalid_state: 'The sign-in expired or was started in another browser. Start it again.',
@@ -54,6 +55,7 @@ const errors = {
   es: {
     access_denied: 'Fyso Biz no autorizó el ingreso.',
     reauthorize_required: 'Tu autorización de Fyso Biz venció. Ingresá de nuevo para recuperar el acceso.',
+    panel_access_denied: 'Tu cuenta de Fyso Biz no tiene acceso al panel de este proyecto. Ingresá con una cuenta que lo tenga.',
     identity_mismatch: 'Esta cuenta de Fyso Biz no es la persona que ingresó a este proyecto. Ingresá con la misma cuenta.',
     sign_in_refused: 'Esta cuenta de Fyso Biz no puede abrir una sesión acá.',
     invalid_state: 'El ingreso venció o se inició en otro navegador. Empezalo de nuevo.',
@@ -130,6 +132,8 @@ function cookieValue(req, name) {
 const SIGN_IN_ROUTES = new Set(['/profile/sign-in', '/profile/login', '/profile/callback', '/profile/handoff', '/profile/handoff/claim', '/profile/status']);
 // What a header value may carry: no control characters, UTF-8 bytes (Node writes a header string as Latin-1).
 const headerText = value => Buffer.from(String(value).replace(/[\u0000-\u001f\u007f]/g, ''), 'utf8').toString('latin1');
+// The routes a browser navigates to (or submits the sign-in page to): a failure there is shown as the sign-in page.
+const BROWSER_ROUTES = new Set(['GET /profile/sign-in', 'GET /profile/login', 'POST /profile/login', 'GET /profile/callback']);
 const OFFLOADED_SETUP_ROUTES = new Set(['preview', 'confirm', 'publish-preview', 'publish', 'merge']);
 const {botModel} = require('./bot-model.cjs');
 const SETUP_OPS = new Map([['status', 'GET'], ['publication-pending', 'GET'], ['preview', 'POST'], ['publish-preview', 'POST'], ['confirm', 'POST'], ['cancel', 'POST'], ['publish', 'POST'], ['merge', 'POST'], ['disconnect', 'POST']]);
@@ -350,6 +354,14 @@ function profileSessions({env = process.env, auth = store({env}), access = proje
     await startLogin(res, user, null, target);
   }
 
+  /** Logs a sign-in that failed and returns what the page tells the person: Biz being down is told apart from a refusal, so they retry, and nothing falls back to a local login. */
+  function loginFailure(stage, error) {
+    const reason = LOGIN_FAILURES.has(error?.message) ? error.message : 'unexpected_error';
+    const status = Number.isInteger(error?.status) && error.status >= 400 && error.status <= 599 ? `, HTTP ${error.status}` : '';
+    log(`Fyso Biz: panel sign-in failed (${stage}: ${reason}${status})`);
+    return BIZ_UNAVAILABLE.has(error?.message) ? 'biz_unavailable' : 'sign_in_failed';
+  }
+
   // The long operations run in a worker thread (setup-offload.cjs): this process also answers the readiness probe.
   const setupOf = () => (managedSetup ??= require('./setup-offload.cjs').offload(require('./managed-setup.cjs').setup({env, access}), {env}));
 
@@ -364,13 +376,7 @@ function profileSessions({env = process.env, auth = store({env}), access = proje
     }
     pending.delete(state);
     if (url.searchParams.has('error')) { refuse(403, 'access_denied'); return; }
-    const fail = (stage, error) => {
-      const reason = LOGIN_FAILURES.has(error?.message) ? error.message : 'unexpected_error';
-      const status = Number.isInteger(error?.status) && error.status >= 400 && error.status <= 599 ? `, HTTP ${error.status}` : '';
-      log(`Fyso Biz: panel sign-in failed (${stage}: ${reason}${status})`);
-      // Biz being down is told apart from a refusal: the person retries, and nothing falls back to a local login.
-      refuse(502, BIZ_UNAVAILABLE.has(error?.message) ? 'biz_unavailable' : 'sign_in_failed');
-    };
+    const fail = (stage, error) => refuse(502, loginFailure(stage, error));
 
     let token;
     try {
@@ -638,8 +644,7 @@ function profileSessions({env = process.env, auth = store({env}), access = proje
       // A local session never opens a Biz-managed environment: navigations get the state page that says so (and
       // offers the web login's sign-out), the API routes 403. Nothing here signs in, redirects or falls back to local.
       if (managed && !anonymous && !webIdentity(req)) {
-        const route = `${req.method} ${url.pathname}`;
-        if (['GET /profile/sign-in', 'GET /profile/login', 'POST /profile/login', 'GET /profile/callback'].includes(route)) {
+        if (BROWSER_ROUTES.has(`${req.method} ${url.pathname}`)) {
           signInPage(req, res, origin(env.FYSO_BIZ_URL || ''), {status: 403, error: 'local_session_refused', logout: webLogout()});
           return true;
         }
@@ -734,8 +739,12 @@ function profileSessions({env = process.env, auth = store({env}), access = proje
       default:
         respond(res, 405);
       }
-    } catch {
-      respond(res, 502);
+    } catch (error) {
+      // A person looking at the sign-in (Biz did not answer when it started) gets the page with its retry, never an empty
+      // 502; the page never redirects by itself, so this cannot loop. An API caller keeps the bare status.
+      if (BROWSER_ROUTES.has(`${req.method} ${url.pathname}`) && !res.headersSent) {
+        signInPage(req, res, origin(env.FYSO_BIZ_URL || ''), {status: 502, error: loginFailure('start', error)});
+      } else respond(res, 502);
     }
     return true;
   }
