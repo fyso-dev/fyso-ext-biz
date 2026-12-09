@@ -64,13 +64,15 @@ function nativeSessions({env = process.env, auth, access, now = Date.now, transp
   const renewing = new Map();   // index -> Promise: one Biz refresh at a time, Biz rotates refresh tokens
   const refreshing = new Set(); // refresh digests being spent: a second request with the same one is refused
   const ended = new Set();      // indexes of sessions dropped here: an in-flight renewal must not bring them back
+  const undone = new Map();     // index -> session whose file logout could not make unopenable: the next logout retries it
   const tokenLimit = limiter(30, 60_000, now), logoutLimit = limiter(60, 60_000, now);
 
-  function drop(session) {
+  /** End the session here. `strict` (logout) throws when its file cannot be made unopenable; otherwise removal is best effort. */
+  function drop(session, strict = false) {
     ended.add(session.index);
     cache.delete(session.index);
-    sessions.remove(session.index);
     access.invalidate?.(session.accessToken);
+    sessions[strict ? 'discard' : 'remove'](session.index);
   }
 
   /** Ended sessions leave their files behind only when nobody presents them again: clear them now and then. */
@@ -203,10 +205,13 @@ function nativeSessions({env = process.env, auth, access, now = Date.now, transp
   async function logout(req) {
     if (!logoutLimit()) throw fail(429, 'rate_limited');
     const token = bearerOf(req);
-    const session = token && lookup(token);
+    // A session whose earlier logout failed is already ended in memory: the same bearer retries making it durable.
+    const session = undone.get(token && sessions.cookieIndex(token)) ?? (token && lookup(token));
     if (!session) throw fail(401, 'invalid_token');
     const renewal = renewing.get(session.index);
-    drop(session);
+    // Never confirm a sign-out a restart could undo: if the file survives, answer 500 and leave the Biz grant for the retry.
+    try { drop(session, true); } catch { undone.set(session.index, session); throw fail(500, 'server_error'); }
+    undone.delete(session.index);
     // Best effort: the person's Biz grant ends with the sign-in it served. A renewal in flight rotates that grant: let it settle
     // so the live one is revoked (renew revokes what it obtained once it sees the session ended; a failed renewal left ours).
     if (renewal) {

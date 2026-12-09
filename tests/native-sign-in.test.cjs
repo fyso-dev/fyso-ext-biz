@@ -230,6 +230,63 @@ test('logout revokes the token and the Biz grant, and needs a valid bearer', asy
   assert.equal((await call(native, 'POST', '/native/token', {body: {grant_type: 'refresh_token', refresh_token: refresh}})).status, 400);
 });
 
+/** Make deleting the session files fail (and, with `rename`, replacing them too) until the returned function is called. */
+function breakStore(t, {rename = false} = {}) {
+  const {rmSync, renameSync} = fs;
+  const mocks = [t.mock.method(fs, 'rmSync', (target, ...rest) => {
+    if (String(target).endsWith('.json')) throw Object.assign(Error('EPERM'), {code: 'EPERM'});
+    return rmSync.call(fs, target, ...rest);
+  })];
+  if (rename) mocks.push(t.mock.method(fs, 'renameSync', () => { throw Object.assign(Error('EIO'), {code: 'EIO'}); }));
+  return () => mocks.forEach(m => m.mock.restore());
+}
+
+test('logout stays revoked after a restart when deleting the session file fails', async t => {
+  const {native, biz, env} = fixture(t);
+  const {access_token: access} = (await signIn(native)).body;
+  const heal = breakStore(t);
+  assert.equal((await call(native, 'POST', '/native/logout', {headers: bearer(access)})).status, 204);
+  heal();
+  await ticks();
+  assert.deepEqual(biz.revoked, ['biz-rt-1']);
+  assert.equal((await check(native, access)).status, 401);
+  assert.equal((await check(nativeSessions({env, transport: biz.fetch, now: () => 1_000_000}), access)).status, 401);
+});
+
+test('logout fails when the session cannot be made unopenable, and a retry finishes it', async t => {
+  const {native, biz, env} = fixture(t);
+  const {access_token: access, refresh_token: refresh} = (await signIn(native)).body;
+  const heal = breakStore(t, {rename: true});
+  const failed = await call(native, 'POST', '/native/logout', {headers: bearer(access)});
+  assert.equal(failed.status, 500);
+  assert.deepEqual(failed.body, {error: 'server_error'});
+  await ticks();
+  assert.deepEqual(biz.revoked, []);                                   // the Biz grant is kept for the retry
+  assert.equal((await check(native, access)).status, 401);             // already refused in memory
+  assert.equal((await call(native, 'POST', '/native/logout', {headers: bearer(access)})).status, 500);   // still broken
+  heal();
+  assert.equal((await call(native, 'POST', '/native/logout', {headers: bearer(access)})).status, 204);
+  await ticks();
+  assert.deepEqual(biz.revoked, ['biz-rt-1']);
+  assert.equal((await call(native, 'POST', '/native/logout', {headers: bearer(access)})).status, 401);   // nothing left to retry
+  assert.equal((await check(native, access)).status, 401);
+  const restarted = nativeSessions({env, transport: biz.fetch, now: () => 1_000_000});
+  assert.equal((await check(restarted, access)).status, 401);
+  assert.equal((await call(restarted, 'POST', '/native/token', {body: {grant_type: 'refresh_token', refresh_token: refresh}})).status, 400);
+});
+
+test('a tombstoned session file is refused after a restart', async t => {
+  const {native, biz, env} = fixture(t);
+  const {access_token: access} = (await signIn(native)).body;
+  const heal = breakStore(t);                // deleting fails, the tombstone replaces the file
+  await call(native, 'POST', '/native/logout', {headers: bearer(access)});
+  heal();
+  const dir = path.join(env.FYSO_DATA, 'ext', 'biz', 'native');
+  const [file] = fs.readdirSync(dir).filter(name => /^[0-9a-f]{64}\.json$/.test(name));
+  assert.deepEqual(JSON.parse(fs.readFileSync(path.join(dir, file), 'utf8')), {version: 1, endsAt: 0});
+  assert.equal((await check(nativeSessions({env, transport: biz.fetch, now: () => 1_000_000}), access)).status, 401);
+});
+
 test('a token of another environment is unknown here', async t => {
   const a = fixture(t), b = fixture(t);
   const {access_token: access, refresh_token: refresh} = (await signIn(a.native)).body;

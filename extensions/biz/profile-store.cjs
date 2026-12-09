@@ -46,27 +46,34 @@ function profileStore({dir, now = Date.now}) {
       return null;
     }
   }
+  function forget(index) {
+    if (remotes) for (const [remote, owner] of remotes) if (owner === index) remotes.delete(remote);
+  }
   function remove(index) {
     if (dir) try { fs.rmSync(file(index), {force: true}); } catch { /* an unwritable store only keeps stale ciphertext */ }
-    if (remotes) for (const [remote, owner] of remotes) if (owner === index) remotes.delete(remote);
+    forget(index);
+  }
+
+  /** Replace the session's file atomically (temp file, fsync, rename, fsync of the folder). */
+  function replace(index, record) {
+    fs.mkdirSync(dir, {recursive: true, mode: 0o700});
+    const target = file(index), temporary = `${target}.${crypto.randomBytes(6).toString('hex')}.tmp`;
+    try {
+      const fd = fs.openSync(temporary, 'wx', 0o600);
+      try { fs.writeSync(fd, JSON.stringify(record)); fs.fsyncSync(fd); } finally { fs.closeSync(fd); }
+      fs.renameSync(temporary, target);
+    } finally { try { fs.rmSync(temporary, {force: true}); } catch { /* a leftover temp file holds no more than the record */ } }
+    const folder = fs.openSync(dir, 'r');
+    try { fs.fsyncSync(folder); } finally { fs.closeSync(folder); }
   }
 
   /** Durable before it returns: the caller may spend the old refresh token only after this. */
   function write(session) {
     if (!dir) return;
-    const record = {
+    replace(session.index, {
       version: VERSION, endsAt: session.endsAt, key: session.wraps.cookie,
       remote: session.wraps.remote, data: seal(session.dataKey, JSON.stringify(Object.fromEntries(FIELDS.map(k => [k, session[k]]))), `data ${session.index}`),
-    };
-    fs.mkdirSync(dir, {recursive: true, mode: 0o700});
-    const target = file(session.index), temporary = `${target}.${crypto.randomBytes(6).toString('hex')}.tmp`;
-    try {
-      const fd = fs.openSync(temporary, 'wx', 0o600);
-      try { fs.writeSync(fd, JSON.stringify(record)); fs.fsyncSync(fd); } finally { fs.closeSync(fd); }
-      fs.renameSync(temporary, target);
-    } finally { fs.rmSync(temporary, {force: true}); }
-    const folder = fs.openSync(dir, 'r');
-    try { fs.fsyncSync(folder); } finally { fs.closeSync(folder); }
+    });
     if (remotes) {
       for (const [remote, owner] of remotes) if (owner === session.index) remotes.delete(remote);
       if (session.wraps.remote) remotes.set(session.wraps.remote.index, session.index);
@@ -103,6 +110,13 @@ function profileStore({dir, now = Date.now}) {
     },
     write,
     remove,
+    /** Like `remove`, but the session is unopenable for good once it returns, or it throws: delete the file, else tombstone it (`unlock` drops expired records). */
+    discard(index) {
+      try {
+        if (!dir) return;
+        try { fs.rmSync(file(index), {force: true}); } catch { replace(index, {version: VERSION, endsAt: 0}); }
+      } finally { forget(index); }
+    },
     /** The session a cookie secret opens, or null. */
     fromCookie(secret) {
       const lookup = cookieKey(secret);
