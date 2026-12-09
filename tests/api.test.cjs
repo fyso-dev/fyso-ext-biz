@@ -116,6 +116,24 @@ test('creating work uses the connected identity and never retries an ambiguous m
   assert.deepEqual(args,{ejecutor:'agente',agente_destino:'Project A',titulo:'Title',instrucciones:'Instructions',key_result_id:'kr1'});
 });
 
+test('a Biz refusal of a lever request is a definite answer, never uncertain and never retried', async () => {
+  for (const [message, expected] of [['palanca_disparo_unico: la palanca p1 es de disparo único', {error:'refused', code:'palanca_disparo_unico'}], ['something_unlisted: nope', {error:'tool_denied'}]]) {
+    let creates=0, args;
+    const base=biz().transport;
+    const transport=async (url,options)=>{
+      const request=JSON.parse(options.body);
+      if (request.method==='tools/call' && request.params.name==='solicitudes_disponibles') return new Response(JSON.stringify({jsonrpc:'2.0',id:request.id,result:text({agente:'Project A',solicitudes:[]})}),{headers:{'content-type':'application/json'}});
+      if (request.method==='tools/call' && request.params.name==='crear_solicitud') {creates++;args=request.params.arguments;return new Response(JSON.stringify({jsonrpc:'2.0',id:request.id,result:{isError:true,content:[{type:'text',text:message}]}}),{headers:{'content-type':'application/json'}});}
+      return base(url,options);
+    };
+    const handler=api({env:env({BOT_FYSO_BIZ_TOKEN:'TEST_ONLY'}),transport});
+    const {Readable}=require('node:stream');
+    const req=Readable.from([JSON.stringify({department:'d1',lever:'p1',title:'Title',instructions:'Instructions'})]); req.method='POST';req.url='/work';
+    const result=await new Promise(resolve=>handler(req,{writeHead(){},end(body){resolve(JSON.parse(body));}}));
+    assert.deepEqual(result,expected); assert.equal(creates,1); assert.equal(args.palanca_id,'p1');
+  }
+});
+
 test('mailbox requests carry the agent name from OpenMausBot and the project name', () => {
   const env = {FYSO_PROJECT_NAME:'Skalo', FYSO_PROJECT:'skalo'}, info = {thread:'t1', name:'MausBot'};
   assert.deepEqual(mailboxRequest('activate', 'b1', info, env), {bot:'b1', thread:'t1', name:'MausBot', project:'Skalo'});

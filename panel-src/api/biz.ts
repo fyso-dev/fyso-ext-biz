@@ -5,12 +5,11 @@ export type BizSnapshot = {
   capabilities:Record<string, 'available'|'unavailable'|'failed'>;
   warnings:string[]; truncated:boolean;
   kpis:(BizItem & {value:number|null; target:number|null; unit:string; targetMax?:number|null; operator:string; window:number|null; measuredAt:string})[];
-  objectives:(BizItem & {keyResults:(BizItem & {kpiId:string;value:number|null;target:number|null})[]})[];
+  objectives:(BizItem & {progress:number; keyResults:(BizItem & {kpiId:string;initial:number|null;value:number|null;target:number|null;progress:number})[]})[];
   requests:(BizItem & {krId:string;executor:string})[];
-  levers:BizItem[];
 };
 
-export type BizPlan = {objectiveId:string; name:string; paused:boolean; pending:boolean; checkin:{status:string;expectedAt:string}|null; levers:(BizItem & {krId:string;description:string;hypothesis:string;assignment:string;requests:BizItem[]})[]; decisions:BizItem[]; truncated:boolean};
+export type BizPlan = {objectiveId:string; name:string; paused:boolean; pending:boolean; checkin:{status:string;expectedAt:string}|null; levers:(BizItem & {krId:string;trigger:'single'|'recurring'|'';description:string;hypothesis:string;assignment:string;requests:BizItem[]})[]; decisions:BizItem[]; truncated:boolean};
 
 export type BizStatus = {connected:boolean; method?:'token'|'oauth'; connectedAt?:string; url?:string; login?:string|null; error?:string};
 export type BizTeam = {managed?:boolean; id:string; slug:string; name:string; description:string; version:number|null; agents:number|null; skills:number|null; localVersion:number|null; department:string|null};

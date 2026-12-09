@@ -107,6 +107,7 @@ function api({env = process.env, transport = fetch, now = Date.now} = {}) {
       return updateMailbox(req, send, mailAction, env);
     }
     if (req.method === 'POST' && url.pathname === '/work') {
+      let creating = false;
       try {
         let body = ''; for await (const chunk of req) { body += chunk; if (body.length > 20000) throw Error('invalid_input'); }
         const data = JSON.parse(body);
@@ -117,10 +118,15 @@ function api({env = process.env, transport = fetch, now = Date.now} = {}) {
         if (!valid(identity.agente) || identity.agente.length > 120) throw Error('invalid_input');
         const args = {ejecutor:'agente', agente_destino:identity.agente, titulo:data.title.trim(), instrucciones:data.instructions.trim(), ...(data.lever ? {palanca_id:data.lever} : data.kr ? {key_result_id:data.kr} : {departamento_id:data.department})};
         // Never retry a business mutation after an ambiguous response.
+        creating = true;
         const result = await mcp.call('crear_solicitud', args);
         if (!result || typeof result.id !== 'string') throw Error('uncertain');
         send(200, {id:result.id});
-      } catch (error) { send(200, {error:error.message === 'invalid_input' || error.message === 'tool_denied' ? error.message : 'uncertain'}); }
+      } catch (error) {
+        // A refusal Biz coded is a definite answer (nothing was created), never an uncertain write.
+        if (creating && error.message === 'tool_denied' && WORK_REFUSALS.includes(error.bizCode)) send(200, {error:'refused', code:error.bizCode});
+        else send(200, {error:error.message === 'invalid_input' || error.message === 'tool_denied' ? error.message : 'uncertain'});
+      }
       return;
     }
     if (!route) { send(404, {error:'not_found'}); return; }
@@ -133,4 +139,7 @@ function api({env = process.env, transport = fetch, now = Date.now} = {}) {
   };
 }
 
-module.exports = {api, mailboxRequest};
+// Refusals `crear_solicitud` answers with a code (fyso-business src/mcp/build-server.ts and mensajes-agente-destino.ts).
+const WORK_REFUSALS = ['palanca_disparo_unico','palanca_no_aprobada','palanca_cortada','not_found','objetivo_pausado','acceso_denegado','key_result_inexistente','departamento_inexistente','departamento_requerido',
+  'destino_invalido','destino_retirado','ejecutor_requerido','parametro_invalido','parametro_requerido','agente_desconocido','agente_ambiguo','agente_sin_alcance','agentes_oauth_no_disponibles'];
+module.exports = {api, mailboxRequest, WORK_REFUSALS};

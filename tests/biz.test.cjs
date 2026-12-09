@@ -1,6 +1,6 @@
 const {test} = require('node:test');
 const assert = require('node:assert/strict');
-const {client,collect,endpoint,vision,failureOf} = require('../extensions/biz/biz.cjs');
+const {client,collect,endpoint,vision,failureOf,krProgress,normalizeVision} = require('../extensions/biz/biz.cjs');
 const text = data=>({content:[{type:'text',text:JSON.stringify(data)}]});
 function fixture({deny=false,sse=false}={}) {
   const calls=[];
@@ -53,6 +53,20 @@ test('nested result limits are explicit instead of silently hiding KRs',async()=
   const data=await collect(mcp,'d1');assert.equal(data.objectives[0].keyResults.length,100);assert.equal(data.truncated,true);
 });
 
+test('key results come from listar_objetivos, matching the real contexto and listar_objetivos contracts',async()=>{
+  const calls=[];
+  const mcp={initialize:async()=>{},tools:async()=>[{name:'contexto'},{name:'listar_objetivos'}],call:async(name,args)=>{
+    calls.push({name,args});
+    if(name==='contexto')return {departamento:{id:'d1',nombre:'Demo'},kpis:[],objetivos:[{id:'o1',nombre:'Grow',key_results:1}]};
+    return [{id:'o1',nombre:'Grow',estado:'activo',keyResults:[{id:'kr1',kpi_id:'k1',nombre:'Sales',valor_inicial:80,valor_actual:90,meta:100,estado:'activo'}]}];
+  }};
+  const data=await collect(mcp,'d1');
+  assert.deepEqual(calls.find(c=>c.name==='listar_objetivos').args,{departamento_id:'d1'});
+  assert.equal(data.capabilities.keyResults,'available');
+  assert.equal(data.objectives[0].progress,0.5);
+  assert.equal(data.objectives[0].keyResults.length,1);assert.equal(data.objectives[0].keyResults[0].id,'kr1');assert.equal(data.objectives[0].keyResults[0].progress,0.5);
+});
+
 test('a panel action failure is coded: its own codes stay, an HTTP error keeps its status, anything else is not "could not reach Biz"',()=>{
   assert.deepEqual(failureOf(Error('connection_failed')),{code:'connection_failed',detail:''});
   assert.deepEqual(failureOf(Error('uncommitted_changes')),{code:'uncommitted_changes',detail:''});
@@ -87,4 +101,30 @@ test('the panel workflow passes its selected Biz id and the local department sep
     publishDepartment(mcp, {...params, FYSO_BIZ_LOCAL_DEPARTMENT: 'Local', FYSO_BIZ_DEPARTMENT_ID: id}, root);
     assert.deepEqual(publish.mock.calls.at(-1).arguments, [{mcp, root, department: 'Local', departmentId: id}]);
   }
+});
+
+test('KR progress mirrors Biz: (current - initial) / (target - initial) clamped, binary and degenerate cases',()=>{
+  assert.equal(krProgress(80,90,100),0.5);
+  assert.equal(krProgress(10,7.5,5),0.5);            // decreasing metric
+  assert.equal(krProgress(80,70,100),0);              // moved away: clamped
+  assert.equal(krProgress(80,120,100),1);             // overshoot: clamped
+  assert.equal(krProgress(0,0.5,1),0);                // binary
+  assert.equal(krProgress(0,1,1),1);
+  assert.equal(krProgress(5,5,5),1);                  // target == initial
+  assert.equal(krProgress(5,4,5),0);
+  assert.equal(krProgress(null,10,100),0);            // no baseline yet
+  assert.equal(krProgress(0,null,100),0);
+});
+test('overview carries the initial value and computes KR and objective progress server side; it has no levers field',async()=>{
+  const mcp={initialize:async()=>{},tools:async()=>[{name:'contexto'}],call:async()=>({departamento:{id:'d1'},kpis:[],objetivos:[
+    {id:'o1',nombre:'Grow',keyResults:[{id:'a',kpi_id:'k',valor_inicial:80,valor_actual:90,meta:100},{id:'b',kpi_id:'k',valor_inicial:10,valor_actual:7.5,meta:5},{id:'c',kpi_id:'k',valor_inicial:0,valor_actual:0,meta:1}]},
+    {id:'o2',nombre:'Empty',keyResults:[]}]})};
+  const data=await collect(mcp,'d1'),[o1,o2]=data.objectives;
+  assert.deepEqual(o1.keyResults.map(k=>[k.initial,k.progress]),[[80,0.5],[10,0.5],[0,0]]);
+  assert.equal(o1.progress,1/3);assert.equal(o2.progress,0);
+  assert.ok(!('levers' in data));
+});
+test('vision exposes the lever trigger: single, recurring or unknown',()=>{
+  const plan=normalizeVision({objetivo:{id:'o1',nombre:'G'},palancas:[{id:'a',disparo:{tipo:'unico'}},{id:'b',disparo:{tipo:'recurrente',repeticion:{tipo:'diaria'}}},{id:'c'}]});
+  assert.deepEqual(plan.levers.map(l=>l.trigger),['single','recurring','']);
 });

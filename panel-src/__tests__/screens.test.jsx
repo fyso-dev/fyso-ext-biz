@@ -19,7 +19,7 @@ const department = { id: 'support', name: 'Customer Support' };
 const context = {
   collectedAt: '2026-05-01T12:00:00.000Z', toolCount: 3, organization: 'Example',
   departments: [department], department: department.id,
-  capabilities: {}, warnings: [], truncated: false, objectives: [], requests: [], levers: [],
+  capabilities: {}, warnings: [], truncated: false, objectives: [], requests: [],
   kpis: [{
     id: 'wait', name: 'Response time', status: 'saludable', value: 4, target: 5,
     unit: 'min', operator: 'menor', window: null, measuredAt: '2026-05-01T12:00:00.000Z',
@@ -404,4 +404,56 @@ test('Setup shows the affected department and a localized delivery conflict', as
   render(<Setup access={{admin: false, departments: [], capabilities: [], policy: null}} />);
   await flush();
   expect(screen.getByText(t('setup.noticeFailed', {reason: `${t('setup.errors.name_taken')} (Soporte E2E)`}))).toBeTruthy();
+});
+
+test('Business renders the progress the extension computed with Biz\'s formula', async () => {
+  const { Business } = await import('../screens/Business');
+  const kr = (id, progress) => ({ id, name: id, status: 'activo', kpiId: 'k', initial: 80, value: 90, target: 100, progress });
+  route('GET', contextUrl, {
+    ...context,
+    objectives: [{ id: 'o1', name: 'Objective', status: 'activo', progress: 0.25, keyResults: [kr('kr-half', 0.5), kr('kr-zero', 0)] }],
+  });
+  render(<Business onContext={quiet} />);
+  await flush();
+  const bar = name => screen.getByRole('progressbar', { name }).getAttribute('aria-valuenow');
+  expect(bar('kr-half')).toBe('50');
+  expect(bar('kr-zero')).toBe('0');
+  expect(screen.getByText('25%')).toBeTruthy();
+});
+
+const leverContext = { ...context, objectives: [{ id: 'o1', name: 'Objective', status: 'activo', progress: 0, keyResults: [] }] };
+const lever = (id, status, trigger) => ({ id, name: `Lever ${id}`, status, trigger, krId: 'kr', description: '', hypothesis: '', assignment: 'cualquier_agente', requests: [] });
+const workStatus = { enabled: true, target: { kind: 'bot', target: 'agent' }, identity: 'Fixture project', available: [], entries: [] };
+
+async function openLevers(levers) {
+  const { Work } = await import('../screens/Work');
+  route('GET', contextUrl, leverContext);
+  route('GET', workUrl, workStatus);
+  route('GET', '/api/ext/biz/objective?id=o1', { objectiveId: 'o1', name: 'Objective', paused: false, pending: false, checkin: null, levers, decisions: [], truncated: false });
+  render(<Work />);
+  await flush();
+  fireEvent.change(screen.getByLabelText(t('biz.workObjective')), { target: { value: 'o1' } });
+  await flush();
+}
+
+test('Work anchors only on approved or reinforced levers with a recurring trigger', async () => {
+  await openLevers([
+    lever('recurring', 'aprobada', 'recurring'), lever('reinforced', 'reforzada', 'recurring'), lever('unknown', 'aprobada', ''),
+    lever('single', 'aprobada', 'single'), lever('proposed', 'propuesta', 'recurring'), lever('cut', 'cortada', 'recurring'),
+  ]);
+  const offered = screen.getAllByRole('option').map(o => o.textContent).filter(n => n.startsWith('Lever '));
+  expect(offered).toEqual(['Lever recurring', 'Lever reinforced', 'Lever unknown']);
+});
+
+test('Work shows Biz\'s specific refusal for a lever and never treats it as uncertain', async () => {
+  await openLevers([lever('once', 'aprobada', '')]);
+  route('POST', workUrl, { error: 'refused', code: 'palanca_disparo_unico' });
+  fireEvent.change(screen.getByLabelText(t('biz.workAnchor')), { target: { value: 'lever:once' } });
+  fireEvent.change(screen.getByLabelText(t('biz.workTitle')), { target: { value: 'Title' } });
+  fireEvent.change(screen.getByLabelText(t('biz.workInstructions')), { target: { value: 'Do it' } });
+  fireEvent.click(screen.getAllByRole('button', { name: t('biz.workCreate') }).at(-1));
+  await flush();
+  alert(t('biz.workRefusals.palanca_disparo_unico'));
+  expect(screen.queryByText(t('biz.workCreateUncertain'))).toBeNull();
+  expect(fakeFetch.mock.calls.filter(([, init]) => init?.method === 'POST')).toHaveLength(1);
 });
