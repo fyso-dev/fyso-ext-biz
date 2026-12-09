@@ -5,8 +5,10 @@
 // wrapped under keys derived (HKDF) from the cookie secret and, once issued, from the
 // remote MCP token's digest. Neither secret is stored, so the project folder alone yields
 // no token: opening a session needs the person's cookie or remote MCP token.
-// Next to the sessions, a refresh rotation (native sign-in) may leave one `<remote index>.rotation.json`: the pair being
+// Next to the sessions, a refresh rotation (native sign-in) leaves one `<remote index>.rotation.json`: the pair being
 // handed out, sealed under a key derived from the old refresh token's digest (same invariant: the folder alone yields no token).
+// It outlives the exchange response (the client may never receive it) and is removed once the client uses the new pair, or when
+// the old session's lifetime ends (its `endsAt`).
 // Without a folder (`dir` null) nothing is written: sessions live in the caller's memory only.
 const fs = require('node:fs'), path = require('node:path'), crypto = require('node:crypto');
 
@@ -154,7 +156,7 @@ function profileStore({dir, now = Date.now}) {
       if (!record || record.remote?.index !== lookup.index) return null;
       return unlock(index, record, record.remote.key, lookup.key);
     },
-    /** Write-ahead record of a refresh rotation, keyed by the old refresh token's digest: `old` and `next` are session indexes (hashes), `pair` the response body, sealed. Durable before it returns, or it throws. */
+    /** Write-ahead record of a refresh rotation, keyed by the old refresh token's digest: `old` and `next` are session indexes (hashes), `pair` the response body, sealed; `endsAt` is when the old session ends (the record is useless after). Durable before it returns, or it throws. */
     writeRotation(digest, {endsAt, old, next, pair}) {
       const lookup = remoteKey(digest);
       if (!dir || !lookup) return;
