@@ -4,12 +4,14 @@
 
 let direct: boolean | undefined;
 
-// `null`: the route answered with a refusal or an error, so the workflow (which runs unscoped) must not stand in for it.
+// `null`: the route answered with an error, so the workflow (which runs unscoped) must not stand in for it.
+// A 401/403 is a denial: callers get the same `department_not_allowed` body the extension itself answers with.
 async function viaGateway<T>(path:string, init?:RequestInit):Promise<T|undefined|null> {
   if (direct === false) return undefined;
   try {
     const response = await fetch(`/api/ext/biz/${path}`, {credentials:"same-origin", cache:"no-store", ...init, headers:{Accept:"application/json", ...init?.headers}});
     // Not served: absent (404) or the process is down (502-504).
+    if (response.status === 401 || response.status === 403) return {error:"department_not_allowed"} as T;
     if (!response.ok && ![404, 502, 503, 504].includes(response.status)) return null;
     // An older gateway answers this path with the panel's own page, not JSON.
     if (!response.ok || !(response.headers.get("content-type") ?? "").includes("application/json")) {

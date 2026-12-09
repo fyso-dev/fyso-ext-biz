@@ -216,3 +216,22 @@ test('a person with no department gets the notice instead of a department select
   expect(screen.getByRole('alert').textContent).toContain(t('biz.noDepartments'));
   expect(screen.queryByLabelText(t('biz.department'))).toBeNull();
 });
+
+test.each([[{ error: 'department_not_allowed' }, 200], [{}, 403]])('a refused department clears the context, list and cache and reloads only the authorized departments (%j, %i)', async (body, status) => {
+  await setup({ list: { requests: [request('a', 'd1', 'in_progress')], truncated: false } });
+  await flush();
+  sessionStorage.setItem('biz.cache.context:d1', JSON.stringify(context('d1')));
+  expect(screen.getByText('Solicitud a')).toBeTruthy();
+  const form = screen.getByRole('region', { name: t('biz.workNew') });
+  // d2 is no longer the person's; they keep only Producto.
+  route('GET', '/api/ext/biz/context?department=d2', body, status);
+  route('GET', '/api/ext/biz/context?department=', { ...context(), departments: [product] });
+  fireEvent.change(within(form).getByLabelText(t('biz.department')), { target: { value: 'd2' } });
+  await flush(); await flush();
+  expect(screen.queryByText('Solicitud a')).toBeNull();
+  expect(screen.queryByRole('button', { name: 'Ventas' })).toBeNull();
+  const options = within(within(screen.getByRole('region', { name: t('biz.workNew') })).getByLabelText(t('biz.department'))).getAllByRole('option').map(o => o.textContent);
+  expect(options).toEqual([t('biz.selectDepartment'), 'Producto']);
+  expect(within(screen.getByRole('region', { name: t('biz.workNew') })).getByLabelText(t('biz.department')).value).toBe('');
+  expect(Object.keys(sessionStorage).filter(k => k.startsWith('biz.cache.context'))).toEqual([]);
+});

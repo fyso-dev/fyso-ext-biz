@@ -596,6 +596,25 @@ test('Business drops the dashboard when the person\'s own read is refused on ref
   expect(onContext).toHaveBeenLastCalledWith(undefined);
 });
 
+test.each([[{ error: 'department_not_allowed' }, 200], [{}, 403], [{}, 401]])('Business drops the dashboard and its remembered copy when the gateway itself refuses a refresh (%j, %i)', async (body, status) => {
+  const { Business } = await import('../screens/Business');
+  const onContext = vi.fn();
+  setupDashboard();
+  render(<Business onContext={onContext} />);
+  await flush();
+  expect(screen.getByText('Leads')).toBeTruthy();
+  expect(cacheKeys().length).toBeGreaterThan(0);
+  route('GET', contextUrl, body, status);
+  route('GET', '/api/ext/biz/context?department=support', body, status);
+  fireEvent.click(screen.getByRole('button', { name: t('biz.refresh') }));
+  await flush();
+  alert(t('biz.noDepartments'));
+  for (const text of ['Leads', 'Open one', 'Lever p1']) expect(screen.queryByText(text)).toBeNull();
+  expect(screen.queryByRole('combobox')).toBeNull();
+  expect(cacheKeys()).toEqual([]);
+  expect(onContext).toHaveBeenLastCalledWith(undefined);
+});
+
 test('Business does not show a remembered department before this session confirms it', async () => {
   const { Business } = await import('../screens/Business');
   const onContext = vi.fn();
