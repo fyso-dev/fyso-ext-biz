@@ -4,7 +4,7 @@ const {allows} = require('./department-capabilities.cjs');
 const fs = require('node:fs');
 const path = require('node:path');
 const {addresses} = require('./auth.cjs');
-const {bizManaged, bizIdentity} = require('./web-identity.cjs');
+const {bizManaged, bizIdentity, publicSignIn} = require('./web-identity.cjs');
 
 const apiSignIn = '/api/ext/biz/profile/sign-in';
 const apiLogin = '/api/ext/biz/profile/login';
@@ -229,10 +229,11 @@ function projectPolicy({env = process.env, profiles, access = projectAccess({env
   /**
    * Another host of the project (omb., dagu., docs., biz., an app's own). The UIs behind them have
    * their own per-request semantics, so any method and path is allowed when the person holds
-   * `app:panel` and the host's app capability. The profile cookie is host-only on the panel and never
-   * reaches these hosts, so the gateway's `Remote-User` finds the person's latest live profile session
-   * (which was bound to that same user when it was created). No session: 403, and a sign-in
-   * redirect to the panel for a navigation to `/`. A frozen project allows reads only.
+   * `app:panel` and the host's app capability. The gateway's `Remote-User` finds the person's latest live profile
+   * session (which was bound to that same user when it was created; in a managed environment that user is the Biz
+   * subject and the session is of the subject the gateway's session check just read from the person's cookie, which
+   * covers every host). No session: 403, and a sign-in redirect to the panel for a navigation to `/`. A frozen
+   * project allows reads only.
    */
   async function appHost(req, res, {sub, method, path, reply}) {
     // The login for the agent's own Biz connection (`/login`, then Biz returns to `/callback`): it
@@ -324,13 +325,19 @@ function projectPolicy({env = process.env, profiles, access = projectAccess({env
     const configured = env.FYSO_BIZ_ACCESS_ORGANIZATION;
     const reply = status => res.writeHead(status, {'Cache-Control': 'no-store'}).end();
     if (!configured) return reply(204);
-    if (!req.headers['remote-user']) return reply(401);
     const host = req.headers['x-fyso-policy-host'];
     const panel = host === `panel.${env.FYSO_WEB_DOMAIN}`;
-    const sub = panel ? null : subdomainOf(host, env.FYSO_WEB_DOMAIN);
-    if (!panel && !sub) return reply(403);
     const method = req.headers['x-forwarded-method'];
     const path = req.headers['x-fyso-policy-path'] || '';
+    if (!req.headers['remote-user']) {
+      // A managed environment's session lets the sign-in routes of the panel through without a person
+      // (`X-Fyso-Session-Public`, which the gateway sets only from the extension's own answer): nothing else.
+      const publicRoute = bizManaged(env) && req.headers['x-fyso-session-public'] === 'biz' && panel &&
+        publicSignIn(method, path);
+      return reply(publicRoute ? 204 : 401);
+    }
+    const sub = panel ? null : subdomainOf(host, env.FYSO_WEB_DOMAIN);
+    if (!panel && !sub) return reply(403);
     if (path.includes('%') || path.includes('\\') || path.includes('//') ||
         path.split('/').some(segment => segment === '.' || segment === '..')) return reply(403);
     if (bizManaged(env) && !bizIdentity(env, req.headers)) return refuseLocal(res, {sub, method, path, reply});

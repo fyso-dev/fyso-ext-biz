@@ -73,7 +73,9 @@ test('binds the one-time OAuth callback and session to the authenticated browser
   assert.equal((await invoke(profiles, request(callback, 'person-1', {cookie}))).status, 400);
 
   const sessionCookie = connected.headers['Set-Cookie'][1];
-  assert.doesNotMatch(sessionCookie, /private-token|Domain=/);
+  // A Biz-managed environment's session covers every host (OpenMausBot, Dagu, the apps), so it is `__Secure-` with a Domain.
+  assert.match(sessionCookie, /^__Secure-fyso_biz_profile=[^;]+; Path=\/; Domain=demo\.test; HttpOnly; SameSite=Lax; Max-Age=\d+; Secure$/);
+  assert.doesNotMatch(sessionCookie, /private-token/);
   const session = sessionCookie.split(';')[0];
   assert.equal((await profiles.current(request('/', 'person-1', {cookie: session}))).subject, 'person-1');
   assert.equal((await profiles.current(request('/', 'luis', {cookie: session}))), null);
@@ -174,7 +176,7 @@ test('the panel grant the desktop app left opens its window\'s session once, wit
   left = [grant()];
   const claimed = await claim('person-1');
   assert.equal(claimed.status, 204);
-  assert.match(claimed.headers['Set-Cookie'], /^__Host-fyso_biz_profile=[^;]+; Path=\/; HttpOnly; SameSite=Lax/);
+  assert.match(claimed.headers['Set-Cookie'], /^__Secure-fyso_biz_profile=[^;]+; Path=\/; Domain=demo\.test; HttpOnly; SameSite=Lax/);
   assert.equal((await claim('person-1')).status, 404, 'one use');
   // A web login made with Fyso Business must be the same person as the grant.
   left = [grant('person-2')];
@@ -184,8 +186,13 @@ test('the panel grant the desktop app left opens its window\'s session once, wit
 
 test('requires a gateway identity on profile routes', async () => {
   const profiles = profileSessions({env, auth: {}, access: {}});
-  const result = await invoke(profiles, request('/profile/login', undefined, {method: 'POST'}));
-  assert.equal(result.status, 401);
+  // Everything but the sign-in routes needs the person the gateway names.
+  for (const [route, method] of [['/profile/logout', 'POST'], ['/profile/mcp-token', 'POST'], ['/profile/access', 'GET'], ['/profile/feedback', 'GET'], ['/profile/setup/status', 'GET']]) {
+    assert.equal((await invoke(profiles, request(route, undefined, {method}))).status, 401, route);
+  }
+  // Without Biz-managed access (panel publication keeps its web login) the sign-in routes need it too.
+  const publication = profileSessions({env: {...env, FYSO_PUBLICATION_SERVICE: 'https://publish.test'}, auth: {}, access: {}});
+  assert.equal((await invoke(publication, request('/profile/login', undefined, {method: 'POST'}))).status, 401);
 });
 
 test('renders a same-origin sign-in form in the browser language', async () => {
@@ -500,13 +507,15 @@ test('profile cookies are host-only on HTTPS and local HTTP', async t => {
       assert.equal(result.status, 303);
       const [clear, session] = result.headers['Set-Cookie'];
       // The session renews with its refresh token, so its cookie lasts the session's upper bound (30 days).
-      const flags = ['Path=/', 'HttpOnly', 'SameSite=Lax', 'Max-Age=2592000'];
+      // Biz-managed: the session covers the environment's domain, so `__Secure-` over HTTPS (`__Host-` forbids a Domain).
+      const flags = ['Path=/', `Domain=${h.env.FYSO_WEB_DOMAIN}`, 'HttpOnly', 'SameSite=Lax', 'Max-Age=2592000'];
       if (scheme === 'https') flags.push('Secure');
       const [pair, ...attributes] = session.split('; ');
-      const prefix = scheme === 'https' ? '__Host-' : '';
+      const prefix = scheme === 'https' ? '__Secure-' : '';
       assert.equal(pair.split('=')[0], `${prefix}fyso_biz_profile`);
       assert.deepEqual(attributes, flags);
-      assert.doesNotMatch(session, /;\s*Domain=/i);
+      // The binding of the sign-in stays host-only.
+      assert.doesNotMatch(clear, /;\s*Domain=/i);
       assert.match(clear, /Max-Age=0(?:;|$)/);
       const profile = await invoke(profiles, request('/profile/status', 'person-1', {cookie: pair}));
       assert.deepEqual(JSON.parse(profile.body), {connected: true, subject: 'person-1'});
@@ -732,8 +741,8 @@ test('a session Biz asks to authorize again is not renewed: it ends with its tok
   assert.deepEqual([out.status, out.headers?.Location], [303, '/api/ext/biz/profile/login']);
 });
 
-// Sign-in with Fyso Business at the web login (web-login.cjs): that provider names the person by their Biz
-// subject in Remote-User and gives them their organization as Remote-Groups; a local user has no groups.
+// Sign-in with Fyso Business: the gateway names the person by their Biz subject in Remote-User and gives them their
+// organization as Remote-Groups (the extension's session check; before that, Tinyauth's provider); a local user has no groups.
 function fromBizLogin({identity = 'subject-1'} = {}) {
   return profileSessions({
     env, now: () => 1000,
@@ -810,7 +819,8 @@ test('GET /profile/login starts the Biz sign-in at once, bound to the browser an
   assert.equal(back.headers.Location, '/#/extensions/biz/overview');
   // The POST of the sign-in page is unchanged.
   assert.equal((await invoke(profiles, request('/profile/login', 'person-1', {method: 'POST'}))).status, 303);
-  assert.equal((await invoke(profiles, request('/profile/login', undefined))).status, 401);
+  // A managed environment starts the sign-in for a person without a session (no Remote-User), bound to the browser only.
+  assert.equal((await invoke(profiles, request('/profile/login', undefined))).status, 303);
 });
 
 test('return_to is followed only inside the project: same origin, or a host of the project domain', async () => {

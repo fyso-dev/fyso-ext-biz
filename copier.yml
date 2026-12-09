@@ -35,11 +35,13 @@ biz_access_organization:
   help: Organization slug for Biz-managed access by department (empty to leave it disabled)
   # `copier update` renders the old version in a temporary directory without framework/panel/*.json.
   # A real host always has extension-api.json, so a missing access API is refused only then.
+  # Access API 4 is the authority mode and the managed session slots (D115): without it the gateway would
+  # run Biz-managed access with the web login, which Biz no longer provides.
   validator: >-
     {% if biz_access_organization and not (biz_access_organization | regex_search('^[a-z0-9][a-z0-9-]{0,62}$')) %}
     Enter a valid organization slug.
-    {% elif biz_access_organization and _external_data.framework_api.version is defined and (_external_data.access_api.version | default(0)) < 1 %}
-    Update the framework before enabling Biz-managed access.
+    {% elif biz_access_organization and _external_data.framework_api.version is defined and (_external_data.access_api.version | default(0)) < 4 %}
+    Update the framework (access API v4, one authority per environment) before enabling Biz-managed access.
     {% endif %}
 biz_access_project:
   type: str

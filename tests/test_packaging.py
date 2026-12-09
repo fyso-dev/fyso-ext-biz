@@ -81,10 +81,17 @@ class Packaging(unittest.TestCase):
             self.assertNotEqual(denied.returncode, 0)
             self.assertIn('Update the framework', denied.stderr)
             self.assertFalse((project / 'extensions').exists())
-            (api.parent / 'access-api.json').write_text('{"version":1}\n')
+            # Access API 1 to 3 have no authority mode (D115): Biz-managed access needs version 4.
+            (api.parent / 'access-api.json').write_text('{"version":3}\n')
+            old = self.copy(project, *data)
+            self.assertNotEqual(old.returncode, 0)
+            self.assertIn('Update the framework', old.stderr)
+            self.assertFalse((project / 'extensions').exists())
+            (api.parent / 'access-api.json').write_text('{"version":4}\n')
             result = self.copy(project, *data)
             self.assertEqual(result.returncode, 0, result.stderr)
-            for name in ('authorize.caddy', 'panel-access.caddy', 'mcp-authorize', 'pages/workflows.yaml', 'pages/feedback.yaml'):
+            for name in ('authorize.caddy', 'panel-access.caddy', 'mcp-authorize', 'session.caddy', 'session-end.caddy',
+                         'pages/workflows.yaml', 'pages/feedback.yaml'):
                 self.assertTrue((project / 'extensions/biz' / name).is_file(), name)
             # The people of the Biz project are synced hourly, and on demand with a mise task.
             self.assertTrue((project / 'project/workflows/ext-biz-people-sync.yaml').is_file())
@@ -97,33 +104,55 @@ class Packaging(unittest.TestCase):
         with tempfile.TemporaryDirectory(prefix='biz-org-') as temporary:
             project = Path(temporary)
             self.host(project)
-            (project / 'framework/panel/access-api.json').write_text('{"version":1}\n')
+            (project / 'framework/panel/access-api.json').write_text('{"version":4}\n')
             result = self.copy(project, '--data', 'biz_access_organization=fixture')
             self.assertEqual(result.returncode, 0, result.stderr)
-            for name in ('authorize.caddy', 'panel-access.caddy', 'mcp-authorize', 'pages/workflows.yaml', 'pages/feedback.yaml'):
+            for name in ('authorize.caddy', 'panel-access.caddy', 'mcp-authorize', 'session.caddy', 'session-end.caddy',
+                         'pages/workflows.yaml', 'pages/feedback.yaml'):
                 self.assertTrue((project / 'extensions/biz' / name).is_file(), name)
             config = tomllib.loads((project / '.config/mise/conf.d/ext-biz.toml').read_text())
             self.assertEqual(config['env']['FYSO_BIZ_ACCESS_ORGANIZATION'], 'fixture')
             self.assertEqual(config['env']['FYSO_BIZ_ACCESS_PROJECT'], '')
-            # The web login signs people in with Fyso Business through the provider slot; the hook stores both values.
-            provider = (project / 'extensions/biz/tinyauth.providers.yaml').read_text()
-            self.assertIn('scopes: [framework_access]', provider)
-            self.assertIn('clientId: "${FYSO_AUTH_BIZ_LOGIN_CLIENT_ID}"', provider)
-            self.assertIn('clientSecret: "${FYSO_AUTH_BIZ_LOGIN_SECRET}"', provider)
-            self.assertIn('authUrl: "https://fyso.biz/oauth/authorize?organization=fixture"', provider)
-            # One mode per environment: the subject is the user, the organization is the group the policy looks for
-            # (Remote-Groups), and the email is the person's own when Biz sends it.
-            for claim in ('username: sub', 'email: email', 'groups: organization'):
-                self.assertIn(f'    {claim}\n', provider)
-            self.assertNotIn('email: sub', provider)
+            # One authority per environment (D115): the extension's own session, never the web login. There is no
+            # Tinyauth provider for Fyso Business, and the strip regex covers the managed session's cookie name.
+            self.assertEqual(config['env']['FYSO_AUTH_MODE'], 'managed')
+            self.assertFalse((project / 'extensions/biz/tinyauth.providers.yaml').exists())
+            self.assertIn('(__Host-|__Secure-)?fyso_biz_profile(_state)?=', (project / 'extensions/biz/authorize.caddy').read_text())
             # The project is optional; a project without an organization is still refused.
         with tempfile.TemporaryDirectory(prefix='biz-lone-') as temporary:
             lone = Path(temporary)
             self.host(lone)
-            (lone / 'framework/panel/access-api.json').write_text('{"version":1}\n')
+            (lone / 'framework/panel/access-api.json').write_text('{"version":4}\n')
             refused = self.copy(lone, '--data', 'biz_access_project=b9209a13-a003-48f9-abc7-65f98e25b856')
             self.assertNotEqual(refused.returncode, 0)
             self.assertIn('Set the organization too', refused.stderr)
+
+    def test_the_managed_authority_is_on_only_for_biz_managed_access_without_publication(self):
+        files = ('session.caddy', 'session-end.caddy')
+        # No organization: local mode, nothing of the managed session.
+        with tempfile.TemporaryDirectory(prefix='biz-local-') as temporary:
+            project = Path(temporary)
+            self.host(project)
+            result = self.copy(project)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            for name in files:
+                self.assertFalse((project / 'extensions/biz' / name).exists(), name)
+            config = tomllib.loads((project / '.config/mise/conf.d/ext-biz.toml').read_text())
+            self.assertNotIn('FYSO_AUTH_MODE', config['env'])
+        # Panel publication keeps Tinyauth and its own provider, even with an organization.
+        with tempfile.TemporaryDirectory(prefix='biz-publication-mode-') as temporary:
+            project = Path(temporary)
+            self.host(project)
+            (project / 'framework/panel/access-api.json').write_text('{"version":4}\n')
+            result = self.copy(project, '-d', 'biz_access_organization=fixture', '-d', 'panel_publication=true',
+                '-d', 'publication_service=https://publish.example.com',
+                '-d', 'biz_sso_client_id=fixture', '-d', 'biz_sso_email=fixture@example.com')
+            self.assertEqual(result.returncode, 0, result.stderr)
+            for name in files:
+                self.assertFalse((project / 'extensions/biz' / name).exists(), name)
+            self.assertTrue((project / 'extensions/biz/tinyauth.providers.yaml').is_file())
+            config = tomllib.loads((project / '.config/mise/conf.d/ext-biz.toml').read_text())
+            self.assertNotIn('FYSO_AUTH_MODE', config['env'])
 
     def test_panel_api_6_reaches_the_extension_through_the_framework_snippets(self):
         for version, forward, upstream in ((5, 'forward_auth unix//tmp/fyso-ext-biz-{$FYSO_HTTP_PORT}.sock {',
@@ -134,7 +163,7 @@ class Packaging(unittest.TestCase):
                 project = Path(temporary)
                 self.host(project)
                 (project / 'framework/panel/extension-api.json').write_text(f'{{"version":{version}}}\n')
-                (project / 'framework/panel/access-api.json').write_text('{"version":1}\n')
+                (project / 'framework/panel/access-api.json').write_text('{"version":4}\n')
                 result = self.copy(project, '--data', 'biz_access_organization=fixture')
                 self.assertEqual(result.returncode, 0, result.stderr)
                 authorize = (project / 'extensions/biz/authorize.caddy').read_text()
@@ -142,6 +171,14 @@ class Packaging(unittest.TestCase):
                 self.assertIn('header_up X-Fyso-Policy-Path {path}', authorize)
                 self.assertIn('@bizStripProfileCookie', authorize)
                 self.assertIn(upstream, (project / 'extensions/biz/panel-access.caddy').read_text())
+                # The managed session: the gateway asks the extension who this browser is, and the extension ends it.
+                session = (project / 'extensions/biz/session.caddy').read_text()
+                self.assertIn('import fyso_ext_forward_auth biz /session/check {' if version == 6 else forward, session)
+                self.assertIn('/session/check', session)
+                self.assertIn('copy_headers Remote-User Remote-Name Remote-Email Remote-Groups X-Fyso-Session-Public', session)
+                end = (project / 'extensions/biz/session-end.caddy').read_text()
+                self.assertIn('rewrite * /profile/logout', end)
+                self.assertIn(upstream, end)
                 # One readiness check for every system: Node, not curl in a shell.
                 self.assertIn('framework/scripts/run-ext.sh biz -- node extensions/biz/ready.cjs',
                               (project / 'extensions/biz/process.yaml').read_text())
@@ -215,7 +252,7 @@ class Packaging(unittest.TestCase):
                 shutil.copytree(ROOT, source, ignore=shutil.ignore_patterns('.git', '.data', '__pycache__', 'node_modules'))
                 project = base / 'project'
                 self.host(project)
-                (project / 'framework/panel/access-api.json').write_text('{"version":1}\n')
+                (project / 'framework/panel/access-api.json').write_text('{"version":4}\n')
                 def run(args, cwd):
                     result = subprocess.run(args, cwd=cwd, capture_output=True, text=True, timeout=120)
                     self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
@@ -272,7 +309,7 @@ class Packaging(unittest.TestCase):
         with tempfile.TemporaryDirectory(prefix='biz-org-scan-') as temporary:
             project = Path(temporary)
             self.host(project)
-            (project / 'framework/panel/access-api.json').write_text('{"version":1}\n')
+            (project / 'framework/panel/access-api.json').write_text('{"version":4}\n')
             result = self.copy(project, '--data', f'biz_access_organization={self.PUBLIC_ORGANIZATION}')
             self.assertEqual(result.returncode, 0, result.stderr)
             self.assert_public_organization(project, self.PUBLIC_ORGANIZATION)
@@ -305,7 +342,7 @@ class Packaging(unittest.TestCase):
             config.write_text(previous)
             project = base / 'project'
             self.host(project)
-            (project / 'framework/panel/access-api.json').write_text('{"version":1}\n')
+            (project / 'framework/panel/access-api.json').write_text('{"version":4}\n')
             def run(args, cwd):
                 result = subprocess.run(args, cwd=cwd, capture_output=True, text=True, timeout=120)
                 self.assertEqual(result.returncode, 0, result.stdout + result.stderr)

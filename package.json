@@ -7,6 +7,7 @@
     "test": "node --require ./tests/isolation-preload.cjs --test tests/*.test.cjs",
     "coverage": "node scripts/check-coverage.cjs",
     "test:contract": "node --test \"tests/contract/*.contract.cjs\"",
+    "test:gateway": "node --test \"tests/gateway/*.gateway.cjs\"",
     "build": "node scripts/build.cjs",
     "test:panel": "vitest run"
   },

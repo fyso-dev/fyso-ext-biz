@@ -346,7 +346,7 @@ test('after a refusal the person signs in with Biz again and resumes, in the sam
   enroll('sub-bob');
   const wrong = await signIn(ana);
   assert.equal(wrong.back.status, 403);
-  assert.match(wrong.back.body, /cannot open a session here|no puede abrir una sesión/);
+  assert.match(wrong.back.body, /not the person signed in|no es la persona que ingresó/);
   assert.equal(wrong.cookie, undefined);
   assert.equal(await profiles.forUser('sub-ana'), null);
   assert.equal(await profiles.forUser('sub-bob'), null);
@@ -443,4 +443,145 @@ test('the agent grant is independent of the people\'s sign-in: nothing reads it,
   assert.equal((await gate('biz', '/other', ana)).status, 403);
   assert.deepEqual(fs.readFileSync(file), before);
   assert.ok(admin.cookie);
+});
+
+// ---- The extension's own session (D115, FYSO_AUTH_MODE=managed) -------------------------------------------------
+// In a managed environment Tinyauth is never asked: the gateway's session.caddy forwards every browser request to
+// `GET /session/check`, which names the person from the extension's own cookie.
+
+/** `/session/check` as the gateway calls it: the original method, host and URI, and the browser's cookies. */
+async function checkSession(profiles, {host = 'panel.demo.test', uri = '/', method = 'GET', cookie} = {}) {
+  const out = {};
+  await profiles.sessionCheck({headers: {'x-forwarded-method': method, 'x-forwarded-host': host, 'x-forwarded-uri': uri, ...(cookie ? {cookie} : {})}},
+    {writeHead(status, headers) { Object.assign(out, {status, headers: headers ?? {}}); return this; }, end(body) { out.body = body; }});
+  return out;
+}
+/** The identity the gateway copies from a 2xx answer, as the headers the policy and the profile routes then see. */
+const copied = answer => Object.fromEntries(['Remote-User', 'Remote-Name', 'Remote-Email', 'Remote-Groups', 'X-Fyso-Session-Public']
+  .filter(name => answer.headers[name] !== undefined).map(name => [name.toLowerCase(), answer.headers[name]]));
+
+test('managed session: a person with no web identity signs in through the sign-in routes and is then the same person on every host', async t => {
+  const {h, enroll, ask, gate, signIn, profiles} = environment(t);
+  const check = (options) => checkSession(profiles, options);
+
+  // Nobody is signed in: a page goes to the sign-in page (an app host's, to the panel's, coming back), an API gets its state.
+  assert.deepEqual([(await check()).status, (await check()).headers.Location], [303, '/extensions/biz/sign-in']);
+  assert.equal((await check({host: 'omb.demo.test'})).headers.Location,
+    'https://panel.demo.test/extensions/biz/sign-in?return_to=https%3A%2F%2Fomb.demo.test%2F');
+  assert.equal((await check({uri: '/extensions/biz/panel/page.js?v=1'})).headers.Location, '/extensions/biz/sign-in?return_to=%2Fextensions%2Fbiz%2Fpanel%2Fpage.js%3Fv%3D1');
+  for (const options of [{uri: '/api/session'}, {uri: '/api/omb/bots', host: 'omb.demo.test'}, {uri: '/config/project.json'}, {method: 'POST', uri: '/'}]) {
+    const out = await check(options);
+    assert.equal(out.status, 401, JSON.stringify(options));
+    assert.deepEqual(JSON.parse(out.body), {state: 'sign_in_required'});
+  }
+  // Only the sign-in routes of the panel host are let through without a person, and only those.
+  const open = [['GET', '/extensions/biz/sign-in?auto=1'], ['GET', '/extensions/biz/oauth/callback?state=s&code=c'], ['GET', '/api/ext/biz/profile/sign-in?error=x'],
+    ['GET', '/api/ext/biz/profile/login'], ['POST', '/api/ext/biz/profile/login'], ['POST', '/api/ext/biz/profile/handoff?redirect_uri=x'],
+    ['POST', '/api/ext/biz/profile/handoff/claim'], ['GET', '/api/ext/biz/profile/status']];
+  for (const [method, uri] of open) {
+    const out = await check({method, uri});
+    assert.deepEqual([out.status, out.headers['X-Fyso-Session-Public'], out.headers['Remote-User']], [204, 'biz', undefined], `${method} ${uri}`);
+    assert.equal((await check({method, uri, host: 'omb.demo.test'})).headers['X-Fyso-Session-Public'], undefined, `${uri} on another host`);
+  }
+  for (const [method, uri] of [['POST', '/api/ext/biz/profile/mcp-token'], ['GET', '/api/ext/biz/profile/setup/status'], ['POST', '/api/ext/biz/profile/feedback'],
+    ['GET', '/api/ext/biz/profile/bot-model'], ['GET', '/api/panel-access'], ['POST', '/api/ext/biz/profile/logout'], ['GET', '/api/ext/biz/profile/callback'],
+    ['GET', '/api/ext/biz/profile/login/x'], ['POST', '/extensions/biz/sign-in'], ['GET', '/api/ext/other/profile/status']]) {
+    assert.equal((await check({method, uri})).headers['X-Fyso-Session-Public'], undefined, `${method} ${uri}`);
+  }
+  // The policy that runs after it accepts the same routes with that mark, and nothing else without a person.
+  const marked = {'x-fyso-session-public': 'biz'};
+  assert.equal((await gate('panel', '/api/ext/biz/profile/status', marked)).status, 204);
+  assert.equal((await gate('panel', '/api/ext/biz/profile/login', marked, {method: 'POST'})).status, 204);
+  assert.equal((await gate('panel', '/api/ext/biz/profile/status', {})).status, 401, 'no mark, no person');
+  assert.equal((await gate('panel', '/api/ext/biz/profile/status', {'x-fyso-session-public': 'other'})).status, 401);
+  assert.equal((await gate('panel', '/api/ext/biz/profile/mcp-token', marked, {method: 'POST'})).status, 401);
+  assert.equal((await gate('omb', '/api/ext/biz/profile/status', marked)).status, 401);
+  assert.equal((await gate('panel', '/api/omb/bots', marked)).status, 401);
+
+  // The sign-in itself needs no web identity: no Remote-User at all, the binding cookie is the browser's.
+  assert.equal((await ask({}, '/profile/status')).body, JSON.stringify({connected: false}));
+  enroll('sub-ana');
+  const {begun, back, cookie} = await signIn({});
+  assert.equal(begun.status, 303);
+  assert.equal(back.status, 303);
+  assert.match(begun.headers['Set-Cookie'], /^__Host-fyso_biz_profile_state=[^;]+; Path=\/; HttpOnly/, 'the binding stays host-only');
+  assert.doesNotMatch(begun.headers['Set-Cookie'], /Domain=/);
+  assert.match(back.headers['Set-Cookie'][1], /^__Secure-fyso_biz_profile=[^;]+; Path=\/; Domain=demo\.test; HttpOnly; SameSite=Lax; Max-Age=\d+; Secure$/);
+
+  // The session check now names the Biz subject (the one the remote MCP token reports), in this organization.
+  const named = await check({cookie, uri: '/api/session'});
+  assert.equal(named.status, 204);
+  assert.deepEqual(copied(named), {'remote-user': 'sub-ana', 'remote-groups': 'acme'});
+  const ana = copied(named);
+  assert.equal(bizIdentity(h.env, ana)?.subject, 'sub-ana', 'what the policy and the profile routes read');
+  assert.equal((await check({cookie, host: 'omb.demo.test'})).headers['Remote-User'], 'sub-ana', 'the cookie covers the other hosts');
+  assert.equal((await check({cookie, method: 'POST', uri: '/api/ext/biz/profile/login'})).headers['Remote-User'], 'sub-ana');
+  // The policy decides by that same subject: the panel, and omb. through the session of that subject.
+  assert.equal((await gate('panel', '/', ana, {cookie})).status, 204);
+  assert.equal((await gate('omb', '/', ana, {cookie})).status, 204);
+  assert.equal((await gate('panel', '/', {...ana, 'remote-user': 'sub-bob'}, {cookie})).status, 303, 'a session is of its own subject only');
+  assert.deepEqual(JSON.parse((await ask(ana, '/profile/status', {cookie})).body), {connected: true, subject: 'sub-ana'});
+  assert.equal((await ask({}, '/profile/status', {cookie})).body, JSON.stringify({connected: false}), 'a request the gateway named nobody for is nobody');
+  assert.equal(JSON.parse((await ask(ana, '/profile/access', {cookie})).body).capabilities.includes('app:panel'), true);
+
+  // A grant of another subject never merges into the live session: Ana stays, the grant is not kept.
+  enroll('sub-bob');
+  const other = await signIn(ana);
+  assert.equal(other.back.status, 403);
+  assert.match(other.back.body, /not the person signed in|no es la persona que ingresó/);
+  assert.equal(other.cookie, undefined);
+  assert.equal((await check({cookie})).headers['Remote-User'], 'sub-ana');
+
+  // Switching account is signing out, then in anew. The sign-out clears the cookie of the whole domain.
+  const out = await ask(ana, '/profile/logout', {method: 'POST', cookie});
+  assert.equal(out.status, 204);
+  assert.match(out.headers['Set-Cookie'], /^__Secure-fyso_biz_profile=; Path=\/; Domain=demo\.test; .*Max-Age=0/);
+  assert.equal((await check({cookie})).status, 303);
+  assert.equal(await profiles.forUser('sub-ana'), null);
+  enroll('sub-bob');
+  const bob = await signIn({});
+  const bobCheck = await check({cookie: bob.cookie});
+  assert.equal(bobCheck.headers['Remote-User'], 'sub-bob');
+  assert.equal((await gate('omb', '/', copied(bobCheck), {cookie: bob.cookie})).status, 204);
+  assert.equal((await check({cookie})).status, 303, 'the first person\'s cookie is still nothing');
+});
+
+test('managed session: a session of another user, a bound-to-local one and Biz-side ends are not people', async t => {
+  const {h, enroll, ask, signIn, profiles} = environment(t);
+  const ana = biz('sub-ana');
+  enroll('sub-ana');
+  const {cookie} = await signIn(ana);
+  assert.equal((await checkSession(profiles, {cookie})).status, 204);
+  // The session ends when it lasts no longer: nobody, with the sign-in page for a navigation.
+  h.clock.advance(31 * 24 * 60 * 60 * 1000);
+  assert.deepEqual([(await checkSession(profiles, {cookie})).status, (await checkSession(profiles, {cookie, uri: '/api/session'})).status], [303, 401]);
+  // A session bound to a user that is not its subject (the other mode's, same store) is none.
+  const legacy = profileSessions({env: {...h.env, FYSO_PUBLICATION_SERVICE: 'https://publish.test'}, now: h.clock.now, access: h.access, auth: h.store, managedSetup: {}, log() {}});
+  const call = async (url, method, cookie) => { const out = {}; await legacy.handle({url, method, headers: {...admin, cookie}}, {writeHead(status, headers) { Object.assign(out, {status, headers}); return this; }, end() {}}); return out; };
+  enroll('person-1');
+  const started = await call('/profile/login', 'POST');
+  const done = await call(`/profile/callback?state=${new URL(started.headers.Location).searchParams.get('state')}&code=c`, 'GET', started.headers['Set-Cookie'].split(';')[0]);
+  const bound = done.headers['Set-Cookie'][1].split(';')[0].replace('__Host-', '__Secure-');
+  assert.equal((await legacy.current({headers: {...admin, cookie: done.headers['Set-Cookie'][1].split(';')[0]}}))?.user, 'admin', 'the fixture is a session bound to the local Admin');
+  assert.equal((await checkSession(profiles, {cookie: bound})).status, 303);
+});
+
+test('managed session: names and emails Biz gave reach the gateway as headers, safely; the cookie is host-only without a managed mode', async t => {
+  const {h, enroll, signIn, profiles} = environment(t);
+  const subject = 'sub-ana';
+  enroll(subject);
+  h.biz.always('identity', () => fakeBiz.ok({sub: subject, scope: 'framework_access', organization: 'acme', nombre: 'José\r\nX-Evil: 1 \u0000Pérez', email: 'ana@example.com'}));
+  const {cookie} = await signIn({});
+  const named = await checkSession(profiles, {cookie});
+  assert.equal(named.headers['Remote-Email'], 'ana@example.com');
+  assert.doesNotMatch(named.headers['Remote-Name'], /[\r\n\u0000]/);
+  assert.equal(Buffer.from(named.headers['Remote-Name'], 'latin1').toString('utf8'), 'JoséX-Evil: 1 Pérez');
+
+  // Panel publication keeps the web login: the extension has no session check, and its cookie stays host-only (__Host-).
+  const publication = profileSessions({env: {...h.env, FYSO_PUBLICATION_SERVICE: 'https://publish.test'}, now: h.clock.now, access: h.access, auth: h.store, managedSetup: {}, log() {}});
+  assert.equal((await checkSession(publication, {cookie})).status, 404);
+  const answered = {};
+  await publication.handle({url: '/profile/logout', method: 'POST', headers: {'remote-user': 'someone'}}, {writeHead(status, headers) { Object.assign(answered, {status, headers}); return this; }, end() {}});
+  assert.match(answered.headers['Set-Cookie'], /^__Host-fyso_biz_profile=; Path=\/; HttpOnly/);
+  assert.doesNotMatch(answered.headers['Set-Cookie'], /Domain=/);
 });

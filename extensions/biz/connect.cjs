@@ -4,9 +4,8 @@ const {spawnSync} = require('node:child_process');
 
 /**
  * What the hook runs, in order. `required`: a failure fails the hook.
- * - Biz-managed access: the web login signs people in with Fyso Business. It needs no Biz
- *   connection, so it runs first; a failure is reported (until it is set up nobody can sign in to this Biz-managed environment).
- * - The Biz Partner bot.
+ * - The Biz Partner bot. (Biz-managed access needs no step to sign people in: the extension's own session does, and
+ *   the project's web login is not involved.)
  * - The Biz project's people into the people directory, whenever a people project is configured
  *   (`biz_people_project`, or managed access). It uses the project's own Biz connection, not
  *   managed access. It runs first so a failed team apply does not hold it back, and it is not
@@ -16,7 +15,6 @@ const {spawnSync} = require('node:child_process');
  */
 function steps(env = process.env) {
   return [
-    ...(env.FYSO_BIZ_ACCESS_ORGANIZATION ? [{script: 'extensions/biz/web-login.cjs', required: false}] : []),
     {script: 'extensions/biz/bot.cjs', required: true},
     ...(env.FYSO_BIZ_PEOPLE_PROJECT || env.FYSO_BIZ_ACCESS_PROJECT ? [{script: 'extensions/biz/people-sync.cjs', required: false}] : []),
     ...(env.FYSO_BIZ_ACCESS_ORGANIZATION ? [{script: 'extensions/biz/managed-teams.cjs', required: true}] : []),

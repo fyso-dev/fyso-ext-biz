@@ -24,5 +24,7 @@ request_body @bizCatalogStart {
 }
 request_header @bizCatalogStart Content-Type application/json
 
+# Neither cookie reaches an app: only the routes that answer for the session itself keep them. The session's name is
+# `__Host-` (host-only) or `__Secure-` (a managed environment's, for the whole domain).
 @bizStripProfileCookie not path /api/panel-access /api/ext/biz/profile/login /extensions/biz/oauth/callback /api/ext/biz/profile/status /api/ext/biz/profile/logout /api/ext/biz/profile/mcp-token /api/ext/biz/profile/feedback /api/ext/biz/profile/setup/*
-request_header @bizStripProfileCookie Cookie "(^|;[ \t]*)(__Host-)?fyso_biz_profile(_state)?=[^;]*" ""
+request_header @bizStripProfileCookie Cookie "(^|;[ \t]*)(__Host-|__Secure-)?fyso_biz_profile(_state)?=[^;]*" ""

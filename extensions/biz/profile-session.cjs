@@ -6,7 +6,7 @@ const {profileStore} = require('./profile-store.cjs');
 const {projectAccess, reportOf} = require('./project-access.cjs');
 const {isFrozen} = require('./managed-setup.cjs');
 const {allows, concrete} = require('./department-capabilities.cjs');
-const {bizManaged, bizIdentity} = require('./web-identity.cjs');
+const {bizManaged, bizIdentity, publicSignIn} = require('./web-identity.cjs');
 
 const LOGIN_TTL = 10 * 60 * 1000;
 // A session Biz gave no refresh token lasts as long as its access token, at most this.
@@ -126,6 +126,10 @@ function cookieValue(req, name) {
     .find(part => part.startsWith(`${name}=`))?.slice(name.length + 1);
 }
 
+// The routes a person without a session needs (their public list, web-identity.cjs, is the same routes through the gateway).
+const SIGN_IN_ROUTES = new Set(['/profile/sign-in', '/profile/login', '/profile/callback', '/profile/handoff', '/profile/handoff/claim', '/profile/status']);
+// What a header value may carry: no control characters, UTF-8 bytes (Node writes a header string as Latin-1).
+const headerText = value => Buffer.from(String(value).replace(/[\u0000-\u001f\u007f]/g, ''), 'utf8').toString('latin1');
 const OFFLOADED_SETUP_ROUTES = new Set(['preview', 'confirm', 'publish-preview', 'publish', 'merge']);
 const {botModel} = require('./bot-model.cjs');
 const SETUP_OPS = new Map([['status', 'GET'], ['publication-pending', 'GET'], ['preview', 'POST'], ['publish-preview', 'POST'], ['confirm', 'POST'], ['cancel', 'POST'], ['publish', 'POST'], ['merge', 'POST'], ['disconnect', 'POST']]);
@@ -141,14 +145,19 @@ function profileSessions({env = process.env, auth = store({env}), access = proje
   const sessions = new Map(); // cookie index -> unlocked session
   const remoteTokens = new Map(); // remote token digest -> cookie index
   const secure = env.FYSO_WEB_SCHEME === 'https';
+  // One authority per environment: Biz-managed access is the extension's own session (`/session/check`).
+  const managed = bizManaged(env);
+  // The binding of a sign-in in progress stays host-only. The managed session covers every host of the environment
+  // (`Domain=<web domain>`: OpenMausBot, Dagu and the apps get the same person), so it cannot be `__Host-`, which
+  // forbids a Domain; `__Secure-` over https. Never the web login's cookie name.
+  const shared = managed && Boolean(env.FYSO_WEB_DOMAIN);
   const bindingCookie = secure ? '__Host-fyso_biz_profile_state' : 'fyso_biz_profile_state';
-  const sessionCookie = secure ? '__Host-fyso_biz_profile' : 'fyso_biz_profile';
-  const cookie = (name, value, ms) =>
-    `${name}=${value}; Path=/; HttpOnly; SameSite=Lax; Max-Age=${Math.floor(ms / 1000)}${secure ? '; Secure' : ''}`;
+  const sessionCookie = secure ? (shared ? '__Secure-fyso_biz_profile' : '__Host-fyso_biz_profile') : 'fyso_biz_profile';
+  const cookie = (name, value, ms, {domain = false} = {}) =>
+    `${name}=${value}; Path=/;${domain ? ` Domain=${env.FYSO_WEB_DOMAIN};` : ''} HttpOnly; SameSite=Lax; Max-Age=${Math.floor(ms / 1000)}${secure ? '; Secure' : ''}`;
+  const sessionSetCookie = (value, ms) => cookie(sessionCookie, value, ms, {domain: shared});
   const respond = (res, status, headers = {}) => res.writeHead(status, {'Cache-Control': 'no-store', ...headers}).end();
   const enabled = Boolean(env.FYSO_BIZ_ACCESS_ORGANIZATION);
-  // One mode per environment: Biz-managed access takes only people the web login signed in with Fyso Business.
-  const managed = bizManaged(env);
   const webIdentity = req => bizIdentity(env, req.headers);
   // Development only: renew this many seconds before expiry, to exercise rotation without waiting.
   const ahead = Number(env.FYSO_BIZ_PROFILE_REFRESH_AHEAD) * 1000;
@@ -409,10 +418,12 @@ function profileSessions({env = process.env, auth = store({env}), access = proje
   async function openSessionChecked(req, user, token) {
     const identity = await access.identity(token.accessToken);
     if (token.expiresAt - now() < 1000) return {error: 'sign_in_refused'};
-    // A Biz-managed environment opens a session only for a Biz web login, and only for that same person.
-    if (managed) {
+    // A Biz-managed environment names the person by the profile token itself (its organization was checked above). Nobody
+    // is signed in yet (`user` null) or the session that is stays: a grant of another subject never merges into it, the
+    // person signs out first. A local web login (Remote-User without a Biz identity) never opens one.
+    if (managed && user !== null) {
       if (!webIdentity(req)) return {error: 'local_session_refused'};
-      if (identity.subject !== user) return {error: 'sign_in_refused'};
+      if (identity.subject !== user) return {error: 'identity_mismatch'};
     }
     // A web login whose user is an email address (another provider) must be the same person Biz signed in. A Biz
     // that sends no email in the profile cannot be checked this way, and keeps the checks above.
@@ -426,7 +437,8 @@ function profileSessions({env = process.env, auth = store({env}), access = proje
     revoke(req);
     const secret = random();
     access.invalidate?.(token.accessToken);
-    const session = sessionStore.create(secret, {user, subject: identity.subject, clientId: token.clientId,
+    const session = sessionStore.create(secret, {user: managed ? identity.subject : user, subject: identity.subject,
+      name: identity.name, email: identity.email, clientId: token.clientId,
       accessToken: token.accessToken, refreshToken: token.refreshToken || '', accessExpiresAt: token.expiresAt,
       accessLifetime: token.lifetime, endsAt, lastSeenAt: now()});
     sessions.set(session.index, session);
@@ -437,7 +449,7 @@ function profileSessions({env = process.env, auth = store({env}), access = proje
     let resume = false;
     try { resume = setupOf().reauthorized?.(Object.defineProperty(token, 'ref', {value: session.index})) === true; } catch { /* the sign-in itself succeeded */ }
     return {
-      cookie: cookie(sessionCookie, secret, endsAt - now()),
+      cookie: sessionSetCookie(secret, endsAt - now()),
       after: () => {
         if (resume) setImmediate(async () => {
           try { await setupOf().sync(); } catch { /* sync records its own failures */ }
@@ -542,11 +554,60 @@ function profileSessions({env = process.env, auth = store({env}), access = proje
     }
   }
 
-  /** The web login's own sign-out, on the auth host: after it, Tinyauth's autoRedirect sends the person to Biz. */
+  /** The web login's own sign-out, on the auth host (where a local session of another gateway might still exist). */
   function webLogout() {
     const auth = new URL(addresses(env).page);
     auth.hostname = `auth.${env.FYSO_WEB_DOMAIN}`;
     return `${auth.origin}/logout`;
+  }
+
+  /**
+   * `GET /session/check` (session.caddy, a `forward_auth` of the gateway's managed mode): who this browser is, for every
+   * request of the environment. The gateway sends the original method, host and URI, and the browser's cookies.
+   * - A live session of this organization: 204 with `Remote-User` (the session's Biz subject, also what its remote MCP
+   *   token reports), `Remote-Groups` (the organization) and `Remote-Name`/`Remote-Email` when Biz gave them.
+   * - No session, on the sign-in routes of the panel host (web-identity.cjs): 204 with `X-Fyso-Session-Public: biz`
+   *   and no person. The policy still runs after it.
+   * - Otherwise what the client should see: a redirect to the sign-in page for a page, 401 `sign_in_required` for an API.
+   *   What the person may do once signed in (denied, Biz unavailable, consent expired) is the policy's answer.
+   */
+  async function sessionCheck(req, res) {
+    if (!managed) { respond(res, 404); return; }
+    const given = name => typeof req.headers[name] === 'string' ? req.headers[name] : '';
+    expireSessions();
+    const found = fromCookie(req);
+    // A session of a local user (or another subject) is none here: the person signs in with Fyso Business.
+    const session = found && found.user === found.subject ? touch(await fresh(found)) : null;
+    if (session) {
+      respond(res, 204, {
+        'Remote-User': headerText(session.subject), 'Remote-Groups': headerText(env.FYSO_BIZ_ACCESS_ORGANIZATION),
+        ...(session.name && {'Remote-Name': headerText(session.name)}), ...(session.email && {'Remote-Email': headerText(session.email)}),
+      });
+      return;
+    }
+    const method = given('x-forwarded-method') || 'GET', uri = given('x-forwarded-uri') || '/';
+    const path = uri.split(/[?#]/)[0];
+    let host = '';
+    try { host = new URL(`http://${given('x-forwarded-host')}`).hostname.toLowerCase(); } catch { /* no host: not the panel */ }
+    if (host && host === `panel.${String(env.FYSO_WEB_DOMAIN).toLowerCase()}` && publicSignIn(method, path)) {
+      respond(res, 204, {'X-Fyso-Session-Public': 'biz'});
+      return;
+    }
+    if (method !== 'GET' || /^\/(?:api|config)\//.test(path)) {
+      res.writeHead(401, {'Cache-Control': 'no-store', 'Content-Type': 'application/json'});
+      res.end(JSON.stringify({state: 'sign_in_required'}));
+      return;
+    }
+    // A page of the panel, or of another host of the environment (the person comes back to it once signed in).
+    let location = '/extensions/biz/sign-in';
+    try {
+      const page = new URL(addresses(env).page);
+      const back = new URL(uri, page.origin);
+      if (host !== page.hostname.toLowerCase()) { back.hostname = host; location = new URL(location, page).href; }
+      const target = back.origin === page.origin ? `${back.pathname}${back.search}` : back.href;
+      if (target !== '/') location += `?${new URLSearchParams({return_to: target})}`;
+    } catch { /* no public address: the relative page */ }
+    respond(res, 303, {Location: location});
   }
 
   async function handle(req, res) {
@@ -566,14 +627,17 @@ function profileSessions({env = process.env, auth = store({env}), access = proje
       return true;
     }
 
-    const user = req.headers['remote-user'];
-    if (typeof user !== 'string' || !user) { respond(res, 401); return true; }
+    // In a managed environment a person without a session reaches the sign-in routes with no `Remote-User` at all
+    // (`/session/check` lets them through as public); everything else needs the session's subject.
+    const anonymous = managed && !req.headers['remote-user'] && SIGN_IN_ROUTES.has(url.pathname);
+    const user = anonymous ? null : req.headers['remote-user'];
+    if (!anonymous && (typeof user !== 'string' || !user)) { respond(res, 401); return true; }
     expireSessions();
 
     try {
       // A local session never opens a Biz-managed environment: navigations get the state page that says so (and
       // offers the web login's sign-out), the API routes 403. Nothing here signs in, redirects or falls back to local.
-      if (managed && !webIdentity(req)) {
+      if (managed && !anonymous && !webIdentity(req)) {
         const route = `${req.method} ${url.pathname}`;
         if (['GET /profile/sign-in', 'GET /profile/login', 'POST /profile/login', 'GET /profile/callback'].includes(route)) {
           signInPage(req, res, origin(env.FYSO_BIZ_URL || ''), {status: 403, error: 'local_session_refused', logout: webLogout()});
@@ -628,7 +692,7 @@ function profileSessions({env = process.env, auth = store({env}), access = proje
       }
       case 'POST /profile/logout':
         revoke(req);
-        respond(res, 204, {'Set-Cookie': cookie(sessionCookie, '', 0)});
+        respond(res, 204, {'Set-Cookie': sessionSetCookie('', 0)});
         break;
       case 'POST /profile/mcp-token':
         await issueRemoteToken(req, res);
@@ -657,12 +721,14 @@ function profileSessions({env = process.env, auth = store({env}), access = proje
       }
       case 'GET /profile/status':
         res.writeHead(200, {'Cache-Control': 'no-store', 'Content-Type': 'application/json'});
-        // The person behind the session: their Biz subject and, from the web login that opened it, the email and
-        // name Biz sent for that same subject (never another person's).
+        // The person behind the session: their Biz subject and the email and name Biz sent for that same subject (never
+        // another person's): in a managed environment the ones the session kept from Biz (the gateway's headers reach this
+        // process as Latin-1), otherwise those of the web login that opened it.
         const session = await current(req);
         const web = session && webIdentity(req);
+        const email = (managed && session?.email) || web?.email, name = (managed && session?.name) || web?.name;
         res.end(JSON.stringify(session
-          ? {connected: true, subject: session.subject, ...(web?.email && {email: web.email}), ...(web?.name && {name: web.name})}
+          ? {connected: true, subject: session.subject, ...(email && {email}), ...(name && {name})}
           : {connected: false}));
         break;
       default:
@@ -702,7 +768,7 @@ function profileSessions({env = process.env, auth = store({env}), access = proje
     return found && touch(await fresh(found));
   }
 
-  return {handle, current, forUser, remote, revoke};
+  return {handle, sessionCheck, current, forUser, remote, revoke};
 }
 
 module.exports = {profileSessions};

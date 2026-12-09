@@ -1,7 +1,8 @@
-// One authentication mode per environment. Biz-managed access (an organization is set, without panel
-// publication, which declares its own provider) is the only way in: the web login's Fyso Business
-// provider names the person by their Biz subject (`Remote-User`) and puts their organization in
-// `Remote-Groups` (web-login.cjs, tinyauth.providers.yaml). A local Tinyauth user has no groups, so
+// One authority per environment (D115). Biz-managed access (an organization is set, without panel
+// publication, which keeps Tinyauth and its own provider) runs with `FYSO_AUTH_MODE=managed`: the
+// extension's own session decides every browser request (`GET /session/check`, profile-session.cjs)
+// and names the person by their Biz subject (`Remote-User`) with their organization in
+// `Remote-Groups`. Tinyauth is never asked; were a request to carry a local user (no groups) anyway,
 // groups are what tells the two apart. The policy and the panel sessions share this one answer.
 
 /** Whether this environment accepts only people signed in with Fyso Business. */
@@ -23,4 +24,19 @@ function bizIdentity(env, headers) {
   return {subject, email: text(headers['remote-email']), name: text(headers['remote-name'])};
 }
 
-module.exports = {bizManaged, bizIdentity};
+// The extension's own sign-in routes that a person without a session needs, on the panel host: the only
+// requests `/session/check` lets through without a person (`X-Fyso-Session-Public: biz`), and the only ones the
+// policy then accepts without `Remote-User`. Never setup, mcp-token, feedback or bot-model.
+const PUBLIC_SIGN_IN = new Set([
+  'GET /extensions/biz/sign-in',
+  'GET /extensions/biz/oauth/callback',
+  'GET /api/ext/biz/profile/sign-in',
+  'GET /api/ext/biz/profile/login',
+  'POST /api/ext/biz/profile/login',
+  'POST /api/ext/biz/profile/handoff',
+  'POST /api/ext/biz/profile/handoff/claim',
+  'GET /api/ext/biz/profile/status',
+]);
+const publicSignIn = (method, path) => PUBLIC_SIGN_IN.has(`${method} ${path}`);
+
+module.exports = {bizManaged, bizIdentity, publicSignIn};
