@@ -63,9 +63,17 @@ function nativeSessions({env = process.env, auth, access, now = Date.now, transp
   const cache = new Map();      // index -> session (the file is the truth; this saves a decrypt per request)
   const renewing = new Map();   // index -> Promise: one Biz refresh at a time, Biz rotates refresh tokens
   const refreshing = new Set(); // refresh digests being spent: a second request with the same one is refused
-  const ended = new Set();      // indexes of sessions dropped here: an in-flight renewal must not bring them back
+  const ended = new Set();      // indexes of sessions dropped here, or with a rotation pending (their bearer is refused for good): an in-flight renewal must not bring them back
   const undone = new Map();     // index -> session whose file logout could not make unopenable: the next logout retries it
   const tokenLimit = limiter(30, 60_000, now), logoutLimit = limiter(60, 60_000, now);
+
+  // A rotation record on disk means its old session must never open again, whatever state the old file is in. Where the new
+  // session is there, the old file can go now; the record stays: it holds the pair of a response the helper may never have received.
+  for (const rotation of sessions.rotations()) {
+    if (!rotation.old) continue;
+    ended.add(rotation.old);
+    if (sessions.exists(rotation.next)) try { sessions.discard(rotation.old); } catch { /* the next refresh with the old token retries it */ }
+  }
 
   /** End the session here. `strict` (logout) throws when its file cannot be made unopenable; otherwise removal is best effort. */
   function drop(session, strict = false) {
@@ -89,6 +97,8 @@ function nativeSessions({env = process.env, auth, access, now = Date.now, transp
       cache.delete(match[1]);
       sessions.remove(match[1]);
     }
+    // Rotations past their end (or unreadable) can no longer be completed: drop them.
+    for (const rotation of sessions.rotations()) if (rotation.endsAt <= now()) try { sessions.removeRotation(rotation.remote); } catch { /* the next sweep retries */ }
   }
 
   /** The session of an opaque access token, or null: unknown, ended or past its access lifetime. */
@@ -104,14 +114,22 @@ function nativeSessions({env = process.env, auth, access, now = Date.now, transp
     return session;
   }
 
-  /** Issue a new opaque pair for the person and keep the session durable before returning it: `{session, body}`, or it throws with nothing left behind. */
-  function issue(fields) {
-    const accessToken = randomBytes(32).toString('base64url'), refreshToken = randomBytes(32).toString('base64url');
+  /** A fresh opaque pair, as the response body the helper receives. */
+  const mint = () => ({access_token: randomBytes(32).toString('base64url'), refresh_token: randomBytes(32).toString('base64url'), token_type: 'Bearer', expires_in: ACCESS_TTL / 1000});
+
+  /** The person and Biz grant of a session, to carry over to the one that replaces it. */
+  const carry = live => ({user: live.user, subject: live.subject, organization: live.organization,
+    ...(live.name && {name: live.name}), ...(live.email && {email: live.email}), clientId: live.clientId, accessToken: live.accessToken, refreshToken: live.refreshToken,
+    accessExpiresAt: live.accessExpiresAt, accessLifetime: live.accessLifetime});
+
+  /** Issue a new opaque pair (or the given response body's) for the person and keep the session durable before returning it: `{session, body}`, or it throws with nothing left behind. */
+  function issue(fields, body = mint()) {
+    const {access_token: accessToken, refresh_token: refreshToken} = body;
     const session = sessions.create(accessToken, {...fields, endsAt: now() + SESSION_MAX, bearerExpiresAt: now() + ACCESS_TTL, lastSeenAt: now()});
     sessions.attachRemote(session, sha256(refreshToken));
     try { sessions.write(session); } catch (error) { sessions.remove(session.index); throw error; }   // a partial file is unopenable anyway
     cache.set(session.index, session);
-    return {session, body: {access_token: accessToken, refresh_token: refreshToken, token_type: 'Bearer', expires_in: ACCESS_TTL / 1000}};
+    return {session, body};
   }
 
   /** The session with a Biz access token valid for at least a minute; null when Biz ended the grant. */
@@ -193,6 +211,24 @@ function nativeSessions({env = process.env, auth, access, now = Date.now, transp
     return issued.body;
   }
 
+  /** Finish a rotation whose record is pending, with the old refresh token that opened it: the new session there, the old gone, the record removed, and the same pair returned. Idempotent; any failure is a 500 that leaves the record. */
+  function complete(digest, rotation) {
+    const {pair} = rotation;
+    try {
+      if (!sessions.fromCookie(pair.access_token)) {
+        // The new session never made it: the old one is still there (it goes only after the new one), so recreate it with the same pair.
+        const old = sessions.fromRemote(digest);
+        if (!old) { sessions.removeRotation(sessions.remoteIndex(digest)); throw fail(400, 'invalid_grant'); }   // nothing left to recreate it from
+        issue(carry(old), pair);
+      }
+      sessions.discard(rotation.old);
+      sessions.removeRotation(sessions.remoteIndex(digest));
+    } catch (error) { throw error.expose ? error : fail(500, 'server_error'); }
+    ended.add(rotation.old);
+    cache.delete(rotation.old);
+    return pair;
+  }
+
   /** Spend an opaque refresh token: a new pair, the old one gone. The Biz grant must still be alive. */
   async function refresh(token) {
     if (typeof token !== 'string' || !OPAQUE.test(token)) throw fail(400, 'invalid_request');
@@ -201,31 +237,34 @@ function nativeSessions({env = process.env, auth, access, now = Date.now, transp
     if (refreshing.has(digest)) throw fail(400, 'invalid_grant');
     refreshing.add(digest);
     try {
+      const rotation = enabled ? sessions.readRotation(digest) : null;
+      if (rotation && rotation.endsAt > now()) return complete(digest, rotation);
       const session = enabled ? sessions.fromRemote(digest) : null;
       if (!session || ended.has(session.index) || session.endsAt <= now()) { if (session) drop(session); throw fail(400, 'invalid_grant'); }
       let live;
       try { live = await fresh(cache.get(session.index) ?? session); } catch { throw fail(502, 'server_error'); }
       if (!live || ended.has(live.index)) throw fail(400, 'invalid_grant');
       // The opaque refresh token is single-use: the first spend replaces the session, a replay finds nothing.
-      // Order: the new session durable, then the old one unopenable, and only then the pair is returned. Any failure leaves the old session usable for a retry.
-      const {index, accessToken, refreshToken} = live;
-      let next;
+      // Two phases, with a write-ahead record (profile-store.cjs) of the pair and of both sessions: 1. the record durable (a failure
+      // here changes nothing: the old session stays usable), 2. the new session durable, 3. the old one unopenable, 4. the record removed.
+      // From the record on, the old bearer is refused and any failure answers 500 leaving the record: the retry with the same refresh
+      // token finishes the rotation and returns the same pair (see `complete`). The new session is never deleted on an error path.
+      const body = mint(), remote = sessions.remoteIndex(digest);
       try {
-        next = issue({user: live.user, subject: live.subject, organization: live.organization,
-          ...(live.name && {name: live.name}), ...(live.email && {email: live.email}), clientId: live.clientId, accessToken, refreshToken,
-          accessExpiresAt: live.accessExpiresAt, accessLifetime: live.accessLifetime});
-      } catch { throw fail(500, 'server_error'); }
-      try { sessions.discard(index); } catch {
-        // The old one may still open after a restart: undo the new one (its tokens were never delivered) and keep the old.
-        ended.add(next.session.index);
-        cache.delete(next.session.index);
-        sessions.remove(next.session.index);
+        sessions.writeRotation(digest, {endsAt: now() + SESSION_MAX, old: live.index, next: sessions.cookieIndex(body.access_token), pair: body});
+      } catch {
+        try { sessions.removeRotation(remote); } catch { /* a record that survives is finished by the retry */ }
         throw fail(500, 'server_error');
       }
-      // The Biz access token moved to the new session: it is not invalidated here.
-      ended.add(index);
-      cache.delete(index);
-      return next.body;
+      // The Biz access token moves to the new session: it is not invalidated here.
+      ended.add(live.index);
+      cache.delete(live.index);
+      try {
+        issue(carry(live), body);
+        sessions.discard(live.index);
+        sessions.removeRotation(remote);
+      } catch { throw fail(500, 'server_error'); }
+      return body;
     } finally { refreshing.delete(digest); }
   }
 

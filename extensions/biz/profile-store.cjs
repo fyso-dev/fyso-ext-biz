@@ -5,6 +5,8 @@
 // wrapped under keys derived (HKDF) from the cookie secret and, once issued, from the
 // remote MCP token's digest. Neither secret is stored, so the project folder alone yields
 // no token: opening a session needs the person's cookie or remote MCP token.
+// Next to the sessions, a refresh rotation (native sign-in) may leave one `<remote index>.rotation.json`: the pair being
+// handed out, sealed under a key derived from the old refresh token's digest (same invariant: the folder alone yields no token).
 // Without a folder (`dir` null) nothing is written: sessions live in the caller's memory only.
 const fs = require('node:fs'), path = require('node:path'), crypto = require('node:crypto');
 
@@ -60,10 +62,10 @@ function profileStore({dir, now = Date.now}) {
     try { fs.fsyncSync(folder); } finally { fs.closeSync(folder); }
   }
 
-  /** Replace the session's file atomically (temp file, fsync, rename, fsync of the folder). */
-  function replace(index, record) {
+  /** Replace a file of the store atomically (temp file, fsync, rename, fsync of the folder). */
+  function place(target, record) {
     fs.mkdirSync(dir, {recursive: true, mode: 0o700});
-    const target = file(index), temporary = `${target}.${crypto.randomBytes(6).toString('hex')}.tmp`;
+    const temporary = `${target}.${crypto.randomBytes(6).toString('hex')}.tmp`;
     try {
       const fd = fs.openSync(temporary, 'wx', 0o600);
       try { fs.writeSync(fd, JSON.stringify(record)); fs.fsyncSync(fd); } finally { fs.closeSync(fd); }
@@ -71,6 +73,9 @@ function profileStore({dir, now = Date.now}) {
     } finally { try { fs.rmSync(temporary, {force: true}); } catch { /* a leftover temp file holds no more than the record */ } }
     syncFolder();
   }
+  const replace = (index, record) => place(file(index), record);
+  const rotationFile = remote => path.join(dir, `${remote}.rotation.json`);
+  const rotationKey = digest => derive(Buffer.from(digest, 'hex'), 'rotation');
 
   /** Durable before it returns: the caller may spend the old refresh token only after this. */
   function write(session) {
@@ -149,6 +154,48 @@ function profileStore({dir, now = Date.now}) {
       if (!record || record.remote?.index !== lookup.index) return null;
       return unlock(index, record, record.remote.key, lookup.key);
     },
+    /** Write-ahead record of a refresh rotation, keyed by the old refresh token's digest: `old` and `next` are session indexes (hashes), `pair` the response body, sealed. Durable before it returns, or it throws. */
+    writeRotation(digest, {endsAt, old, next, pair}) {
+      const lookup = remoteKey(digest);
+      if (!dir || !lookup) return;
+      place(rotationFile(lookup.index), {version: VERSION, endsAt, old, next, pair: seal(rotationKey(digest), JSON.stringify(pair), `rotation ${lookup.index}`)});
+    },
+    /** The rotation the old refresh token's digest opens, with its pair, or null (none, tampered, malformed). */
+    readRotation(digest) {
+      const lookup = remoteKey(digest);
+      if (!dir || !lookup) return null;
+      try {
+        const record = JSON.parse(fs.readFileSync(rotationFile(lookup.index), 'utf8'));
+        if (record?.version !== VERSION || typeof record.endsAt !== 'number' || !DIGEST.test(record.old) || !DIGEST.test(record.next)) return null;
+        const pair = JSON.parse(open(rotationKey(digest), record.pair, `rotation ${lookup.index}`).toString('utf8'));
+        if (!COOKIE.test(pair?.access_token) || !COOKIE.test(pair?.refresh_token)) return null;
+        return {endsAt: record.endsAt, old: record.old, next: record.next, pair};
+      } catch { return null; }
+    },
+    /** Remove a rotation record durably (delete, fsync the folder); throws when that fails. */
+    removeRotation(remote) {
+      if (!dir) return;
+      fs.rmSync(rotationFile(remote), {force: true});
+      syncFolder();
+    },
+    /** The pending rotations in the folder, from their plaintext part (no token): `{remote, endsAt, old, next}`; unreadable ones have `endsAt` 0 and no indexes. */
+    rotations() {
+      let names = [];
+      try { names = dir ? fs.readdirSync(dir) : []; } catch { return []; }
+      const found = [];
+      for (const name of names) {
+        const match = /^([0-9a-f]{64})\.rotation\.json$/.exec(name);
+        if (!match) continue;
+        try {
+          const record = JSON.parse(fs.readFileSync(path.join(dir, name), 'utf8'));
+          if (record?.version === VERSION && typeof record.endsAt === 'number' && DIGEST.test(record.old) && DIGEST.test(record.next)) { found.push({remote: match[1], endsAt: record.endsAt, old: record.old, next: record.next}); continue; }
+        } catch { /* unreadable: nobody can open it */ }
+        found.push({remote: match[1], endsAt: 0, old: null, next: null});
+      }
+      return found;
+    },
+    /** Whether the session's file is in the folder (it may not open for whoever asks). */
+    exists: index => Boolean(dir) && fs.existsSync(file(index)),
     cookieIndex: secret => cookieKey(secret)?.index ?? null,
     remoteIndex: digest => remoteKey(digest)?.index ?? null,
   };

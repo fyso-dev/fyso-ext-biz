@@ -456,7 +456,11 @@ function breakFile(t, env, name) {
   return () => mocks.forEach(m => m.mock.restore());
 }
 
-test('refresh answers 500 when the old session cannot be made unopenable, and the old tokens stay usable', async t => {
+const sha = value => createHash('sha256').update(value).digest('hex');
+const rotationOf = (env, refreshToken) => profileStore({dir: storeDir(env)}).readRotation(sha(refreshToken));
+const rotationFileOf = refreshToken => `${sha(sha(refreshToken))}.rotation.json`;
+
+test('refresh answers 500 when the old session cannot be made unopenable: the old bearer is refused and a retry after a restart finishes it', async t => {
   const {native, biz, env} = fixture(t);
   const first = (await signIn(native)).body;
   const heal = breakFile(t, env, fileOf(first.access_token));
@@ -464,27 +468,110 @@ test('refresh answers 500 when the old session cannot be made unopenable, and th
   assert.equal(failed.status, 500);
   assert.deepEqual(failed.body, {error: 'server_error'});
   heal();
-  // The new session was undone: only the old file remains, and it still opens.
-  assert.deepEqual(fs.readdirSync(storeDir(env)), [fileOf(first.access_token)]);
-  assert.equal((await check(native, first.access_token)).status, 204);
+  // Old session, new session and the rotation record are all left; the new session is not undone.
+  const pair = rotationOf(env, first.refresh_token).pair;
+  assert.deepEqual(fs.readdirSync(storeDir(env)).sort(), [fileOf(first.access_token), fileOf(pair.access_token), rotationFileOf(first.refresh_token)].sort());
+  assert.equal((await check(native, first.access_token)).status, 401);   // the old bearer is refused once the rotation is pending
   const restarted = restart(env, biz);
-  assert.equal((await check(restarted, first.access_token)).status, 204);
+  assert.equal((await check(restarted, first.access_token)).status, 401);
   const retry = await refreshWith(restarted, first.refresh_token);
   assert.equal(retry.status, 200);
+  assert.deepEqual(retry.body, pair);
   assert.equal((await check(restarted, retry.body.access_token)).status, 204);
   assert.equal((await check(restarted, first.access_token)).status, 401);
+  assert.deepEqual(fs.readdirSync(storeDir(env)), [fileOf(pair.access_token)]);
+  assert.equal((await refreshWith(restarted, first.refresh_token)).status, 400);   // done: the old refresh token is spent
 });
 
-test('refresh retries in the same process after the old session could not be discarded', async t => {
+test('refresh retries in the same process after the old session could not be discarded, with the same pair', async t => {
   const {native, env} = fixture(t);
   const first = (await signIn(native)).body;
   const heal = breakFile(t, env, fileOf(first.access_token));
   assert.equal((await refreshWith(native, first.refresh_token)).status, 500);
   heal();
+  const pair = rotationOf(env, first.refresh_token).pair;
   const retry = await refreshWith(native, first.refresh_token);
   assert.equal(retry.status, 200);
+  assert.deepEqual(retry.body, pair);
   assert.equal((await check(native, first.access_token)).status, 401);
+  assert.equal((await check(native, pair.access_token)).status, 204);
   assert.equal((await refreshWith(native, first.refresh_token)).status, 400);
+});
+
+test('refresh whose old file was deleted but the folder fsync (and the tombstone) failed keeps the session: the retry after a restart returns the same pair', async t => {
+  const {native, biz, env} = fixture(t);
+  const first = (await signIn(native)).body;
+  const {fsyncSync} = fs;
+  let folders = 0;
+  // Folder fsyncs 1 and 2 are the rotation record and the new session; from the 3rd on (the old session's discard and its tombstone) they fail.
+  const mock = t.mock.method(fs, 'fsyncSync', fd => {
+    if (fs.fstatSync(fd).isDirectory() && ++folders >= 3) throw eio();
+    return fsyncSync.call(fs, fd);
+  });
+  const failed = await refreshWith(native, first.refresh_token);
+  mock.mock.restore();
+  assert.equal(failed.status, 500);
+  assert.deepEqual(failed.body, {error: 'server_error'});
+  assert.equal(folders, 4);
+  const pair = rotationOf(env, first.refresh_token).pair;
+  assert.equal(fs.existsSync(path.join(storeDir(env), fileOf(pair.access_token))), true);   // the new session was not undone
+  assert.equal((await check(native, first.access_token)).status, 401);
+  const restarted = restart(env, biz);
+  assert.equal((await check(restarted, first.access_token)).status, 401);
+  // At startup the old file goes (the new one is there); the record stays: it holds the pair nobody received.
+  assert.deepEqual(fs.readdirSync(storeDir(env)).sort(), [fileOf(pair.access_token), rotationFileOf(first.refresh_token)].sort());
+  // The first retry fails at removing the record: the pair must not change.
+  const heal = breakFile(t, env, '.rotation.json');
+  assert.equal((await refreshWith(restarted, first.refresh_token)).status, 500);
+  heal();
+  const retry = await refreshWith(restarted, first.refresh_token);
+  assert.equal(retry.status, 200);
+  assert.deepEqual(retry.body, pair);
+  assert.equal((await check(restarted, retry.body.access_token)).status, 204);
+  assert.deepEqual(fs.readdirSync(storeDir(env)), [fileOf(pair.access_token)]);
+  assert.equal((await refreshWith(restarted, first.refresh_token)).status, 400);
+  assert.equal((await check(restarted, first.access_token)).status, 401);
+  // The new pair keeps working as a session: its own refresh succeeds.
+  assert.equal((await refreshWith(restarted, retry.body.refresh_token)).status, 200);
+});
+
+test('refresh whose new session cannot be written leaves the record: the old bearer is refused and the retry recreates the same session', async t => {
+  const {native, biz, env} = fixture(t);
+  const first = (await signIn(native)).body;
+  const {renameSync} = fs;
+  const mock = t.mock.method(fs, 'renameSync', (from, to, ...rest) => {
+    if (String(to).startsWith(storeDir(env) + path.sep) && !String(to).endsWith('.rotation.json')) throw eio();   // sessions only
+    return renameSync.call(fs, from, to, ...rest);
+  });
+  assert.equal((await refreshWith(native, first.refresh_token)).status, 500);
+  mock.mock.restore();
+  const pair = rotationOf(env, first.refresh_token).pair;
+  assert.deepEqual(fs.readdirSync(storeDir(env)).sort(), [fileOf(first.access_token), rotationFileOf(first.refresh_token)].sort());
+  assert.equal((await check(native, first.access_token)).status, 401);
+  const restarted = restart(env, biz);
+  assert.equal((await check(restarted, first.access_token)).status, 401);
+  assert.deepEqual(fs.readdirSync(storeDir(env)).sort(), [fileOf(first.access_token), rotationFileOf(first.refresh_token)].sort());   // no new session: the old one stays
+  const retry = await refreshWith(restarted, first.refresh_token);
+  assert.equal(retry.status, 200);
+  assert.deepEqual(retry.body, pair);
+  assert.equal((await check(restarted, pair.access_token)).headers['Remote-User'], 'ana@acme.test');
+  assert.deepEqual(fs.readdirSync(storeDir(env)), [fileOf(pair.access_token)]);
+});
+
+test('a rotation record never holds a token in the clear, and sweep drops it once expired', async t => {
+  const {native, env, clock, biz} = fixture(t);
+  const first = (await signIn(native)).body;
+  const heal = breakFile(t, env, fileOf(first.access_token));
+  assert.equal((await refreshWith(native, first.refresh_token)).status, 500);
+  heal();
+  const pair = rotationOf(env, first.refresh_token).pair;
+  const raw = fs.readFileSync(path.join(storeDir(env), rotationFileOf(first.refresh_token)), 'utf8');
+  for (const secret of [first.refresh_token, first.access_token, pair.access_token, pair.refresh_token]) assert.equal(raw.includes(secret), false);
+  assert.equal(profileStore({dir: storeDir(env)}).readRotation('0'.repeat(64)), null);   // another refresh token opens nothing
+  clock.at += 31 * 24 * 3600 * 1000;
+  biz.codes.add('code-ana');
+  assert.equal((await signIn(native)).status, 200);   // a sign-in sweeps the store
+  assert.equal(fs.readdirSync(storeDir(env)).some(name => name.endsWith('.rotation.json')), false);
 });
 
 test('refresh that succeeded stays done after a restart: the old pair is gone', async t => {
@@ -602,4 +689,24 @@ test('profile store discard fsyncs the folder after deleting, else tombstones th
   store.write(session);
   store.discard(session.index);
   assert.equal(fs.existsSync(file), false);
+});
+
+test('profile store keeps a rotation record sealed under the old refresh digest, removable and listed without it', t => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'rotation-'));
+  t.after(() => fs.rmSync(dir, {recursive: true, force: true}));
+  const store = profileStore({dir});
+  const digest = 'a'.repeat(64), pair = {access_token: 'x'.repeat(43), refresh_token: 'y'.repeat(43), token_type: 'Bearer', expires_in: 3600};
+  const old = 'b'.repeat(64), next = 'c'.repeat(64);
+  store.writeRotation(digest, {endsAt: 99, old, next, pair});
+  const remote = store.remoteIndex(digest);
+  assert.deepEqual(store.readRotation(digest), {endsAt: 99, old, next, pair});
+  assert.equal(store.readRotation('d'.repeat(64)), null);
+  assert.deepEqual(store.rotations(), [{remote, endsAt: 99, old, next}]);
+  assert.equal(fs.readFileSync(path.join(dir, `${remote}.rotation.json`), 'utf8').includes(pair.access_token), false);
+  store.removeRotation(remote);
+  assert.equal(store.readRotation(digest), null);
+  assert.deepEqual(store.rotations(), []);
+  fs.writeFileSync(path.join(dir, `${remote}.rotation.json`), '{"version":1,"endsAt":99,"old":"b","next":"c","pair":"zz"}');
+  assert.deepEqual(store.rotations(), [{remote, endsAt: 0, old: null, next: null}]);   // malformed: listed as dead
+  assert.equal(store.readRotation(digest), null);
 });
