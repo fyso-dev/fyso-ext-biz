@@ -1,1 +1,5 @@
-{{ _copier_answers | to_nice_yaml -}}
+{#- The organization slug is a public identifier, but gitleaks' generic-api-key rule takes "access" in the key as a
+    credential name. Only that line carries the inline allow; the rest of the file is scanned with the default rules. -#}
+{% for line in (_copier_answers | to_nice_yaml).splitlines() -%}
+{{ line }}{% if biz_access_organization and line.startswith('biz_access_organization:') %} # gitleaks:allow{% endif %}
+{% endfor -%}
