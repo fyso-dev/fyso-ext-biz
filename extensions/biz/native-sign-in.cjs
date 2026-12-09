@@ -85,12 +85,23 @@ function nativeSessions({env = process.env, auth, access, now = Date.now, transp
   // A rotation record on disk means its old session must never open again, whatever state the old file is in. Where the new
   // session is there, the old file can go now. The record stays until the helper uses the new pair (or the old session would have
   // ended): it holds the pair of a response the helper may never have received.
-  for (const rotation of sessions.rotations()) {
-    if (!rotation.old) continue;
-    pending.set(rotation.next, rotation.remote);
-    ended.add(rotation.old);
-    if (sessions.exists(rotation.next)) try { sessions.discard(rotation.old); } catch { /* the next refresh with the old token retries it */ }
+  // Until this has completed nothing may be confirmed, spent or accepted: a failed listing is not "no rotations pending" (the first use
+  // of a new bearer would be confirmed without removing its record, and the old refresh token would keep returning the pair). A failure
+  // is a retryable 500 on every request that depends on it, and the next request retries it. Idempotent (it only adds to `pending`, `ended`).
+  let recovered = false;
+  function recover() {
+    if (recovered) return;
+    try {
+      for (const rotation of sessions.rotations()) {
+        if (!rotation.old) continue;
+        pending.set(rotation.next, rotation.remote);
+        ended.add(rotation.old);
+        if (sessions.exists(rotation.next)) try { sessions.discard(rotation.old); } catch { /* the next refresh with the old token retries it */ }
+      }
+    } catch { throw fail(500, 'server_error'); }
+    recovered = true;
   }
+  try { recover(); } catch { /* the first request retries it */ }
 
   /** End the session here. `strict` (logout) throws when its file cannot be made unopenable; otherwise removal is best effort. */
   function drop(session, strict = false) {
@@ -102,25 +113,31 @@ function nativeSessions({env = process.env, auth, access, now = Date.now, transp
 
   /** Ended sessions leave their files behind only when nobody presents them again: clear them now and then. */
   function sweep() {
+    // Best effort, but a failed read is not an expired or malformed session: only content that was read can end one. Anything else is skipped until the next sweep.
     let names = [];
     try { names = dir ? fs.readdirSync(dir) : []; } catch { return; }
     for (const name of names) {
       const match = /^([0-9a-f]{64})\.json$/.exec(name);
       if (!match) continue;
+      let text;
+      try { text = fs.readFileSync(path.join(dir, name), 'utf8'); } catch { continue; }
       try {
-        if (JSON.parse(fs.readFileSync(path.join(dir, name), 'utf8')).endsAt > now()) continue;
-      } catch { /* unreadable: nobody can open it */ }
+        if (JSON.parse(text).endsAt > now()) continue;
+      } catch { /* malformed: nobody can open it */ }
       ended.add(match[1]);
       cache.delete(match[1]);
       sessions.remove(match[1]);
     }
-    // Rotations past their end (or unreadable) can no longer be completed: drop them.
-    for (const rotation of sessions.rotations()) if (rotation.endsAt <= now()) try { sessions.removeRotation(rotation.remote); unpend(rotation.remote); } catch { /* the next sweep retries */ }
+    // Rotations past their end (or malformed) can no longer be completed: drop them.
+    try {
+      for (const rotation of sessions.rotations()) if (rotation.endsAt <= now()) try { sessions.removeRotation(rotation.remote); unpend(rotation.remote); } catch { /* the next sweep retries */ }
+    } catch { /* a listing that fails drops nothing: the next sweep retries */ }
   }
 
-  /** The session of an opaque access token, or null: unknown, ended or past its access lifetime. Throws a retryable 500 when the first use of a new pair cannot be made durable (`settle`). */
+  /** The session of an opaque access token, or null: unknown, ended or past its access lifetime. Throws a retryable 500 while the startup recovery has not completed, when a file cannot be read, or when the first use of a new pair cannot be made durable (`settle`). */
   function lookup(token) {
     if (!enabled || typeof token !== 'string' || !OPAQUE.test(token)) return null;
+    recover();
     const index = sessions.cookieIndex(token);
     if (ended.has(index)) return null;
     const session = cache.get(index) ?? sessions.fromCookie(token);
@@ -197,6 +214,7 @@ function nativeSessions({env = process.env, auth, access, now = Date.now, transp
 
   async function exchange(body) {
     if (!tokenLimit()) throw fail(429, 'rate_limited');
+    recover();
     if (body.grant_type === 'refresh_token') return refresh(body.refresh_token);
     if (body.grant_type !== undefined && body.grant_type !== 'authorization_code') throw fail(400, 'unsupported_grant_type');
     const {code, code_verifier: verifier, redirect_uri: redirectUri} = body;
@@ -293,6 +311,7 @@ function nativeSessions({env = process.env, auth, access, now = Date.now, transp
 
   async function logout(req) {
     if (!logoutLimit()) throw fail(429, 'rate_limited');
+    recover();
     const token = bearerOf(req);
     // A session whose earlier logout failed is already ended in memory: the same bearer retries making it durable.
     const session = undone.get(token && sessions.cookieIndex(token)) ?? (token && lookup(token));
@@ -302,7 +321,9 @@ function nativeSessions({env = process.env, auth, access, now = Date.now, transp
     try { drop(session, true); } catch {
       undone.set(session.index, session);
       // A retry after a restart finds the session only through its file: if that is gone (deleted, but neither the folder fsync nor a tombstone made it durable) it finds nothing, so the Biz grant ends now.
-      if (!sessions.exists(session.index) && session.refreshToken) auth.revokeProfile?.({clientId: session.clientId, refreshToken: session.refreshToken}).catch(() => {});
+      let gone = false;
+      try { gone = !sessions.exists(session.index); } catch { /* cannot tell: the file may be there, so the retry decides */ }
+      if (gone && session.refreshToken) auth.revokeProfile?.({clientId: session.clientId, refreshToken: session.refreshToken}).catch(() => {});
       throw fail(500, 'server_error');
     }
     undone.delete(session.index);

@@ -38,6 +38,14 @@ test('requires both panel and route permissions for a protected request', async 
   assert.equal(await check(handler, '/api/omb/bots', {method: 'POST'}), 403);
 });
 
+test('a panel session that cannot be read is a retryable 503: not a sign-in redirect, a 403 nor a logout', async () => {
+  const unreadable = () => { throw Object.assign(Error('EIO'), {code: 'EIO'}); };
+  const handler = projectPolicy({env, profiles: {current: unreadable, revoke: unreadable}});
+  assert.equal(await check(handler, '/'), 503);
+  assert.equal(await check(handler, '/api/omb/bots'), 503);
+  assert.equal(await check(handler, '/api/session/logout', {method: 'POST'}), 503);
+});
+
 test('keeps sign-in routes reachable and denies native hosts and unmapped operations', async () => {
   const handler = projectPolicy({env, profiles: {current: () => null}});
   assert.equal(await check(handler, '/'), 303);

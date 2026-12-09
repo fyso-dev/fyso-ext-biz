@@ -43,10 +43,28 @@ function profileStore({dir, now = Date.now}) {
   const file = index => path.join(dir, `${index}.json`);
   let remotes = null; // remote index -> session index, built from the files on first use
 
+  /** The text of a file of the store, or null when it is absent (ENOENT). Any other read error throws: a failed read is never an absent file. */
+  function slurp(target) {
+    try { return fs.readFileSync(target, 'utf8'); } catch (error) {
+      if (error.code === 'ENOENT') return null;
+      throw error;
+    }
+  }
+  /** The names in the folder; empty only when the folder is absent (ENOENT). Any other error throws: a failed listing is not an empty folder. */
+  function names() {
+    if (!dir) return [];
+    try { return fs.readdirSync(dir); } catch (error) {
+      if (error.code === 'ENOENT') return [];
+      throw error;
+    }
+  }
+  /** The record of a session file: null when absent, or malformed (which signs that person out). Throws when the file cannot be read. */
   function read(index) {
     if (!dir) return null;
-    try { return JSON.parse(fs.readFileSync(file(index), 'utf8')); } catch (error) {
-      if (error.code !== 'ENOENT') remove(index);
+    const text = slurp(file(index));
+    if (text === null) return null;
+    try { return JSON.parse(text); } catch {
+      remove(index);
       return null;
     }
   }
@@ -142,14 +160,14 @@ function profileStore({dir, now = Date.now}) {
       const lookup = remoteKey(digest);
       if (!lookup) return null;
       if (!remotes) {
-        remotes = new Map();
-        let names = [];
-        try { names = dir ? fs.readdirSync(dir) : []; } catch { /* no store: nobody is signed in */ }
-        for (const name of names) {
+        // Built aside and kept only when complete: a failed read must not leave a partial map that reads as "nobody".
+        const built = new Map();
+        for (const name of names()) {
           const match = /^([0-9a-f]{64})\.json$/.exec(name);
           const record = match && read(match[1]);
-          if (record?.remote?.index) remotes.set(record.remote.index, match[1]);
+          if (record?.remote?.index) built.set(record.remote.index, match[1]);
         }
+        remotes = built;
       }
       const index = remotes.get(lookup.index);
       const record = index && read(index);
@@ -162,12 +180,14 @@ function profileStore({dir, now = Date.now}) {
       if (!dir || !lookup) return;
       place(rotationFile(lookup.index), {version: VERSION, endsAt, old, next, pair: seal(rotationKey(digest), JSON.stringify(pair), `rotation ${lookup.index}`)});
     },
-    /** The rotation the old refresh token's digest opens, with its pair, or null (none, tampered, malformed). */
+    /** The rotation the old refresh token's digest opens, with its pair, or null (none, tampered, malformed). Throws when the record cannot be read: that is not "none". */
     readRotation(digest) {
       const lookup = remoteKey(digest);
       if (!dir || !lookup) return null;
+      const text = slurp(rotationFile(lookup.index));
+      if (text === null) return null;
       try {
-        const record = JSON.parse(fs.readFileSync(rotationFile(lookup.index), 'utf8'));
+        const record = JSON.parse(text);
         if (record?.version !== VERSION || typeof record.endsAt !== 'number' || !DIGEST.test(record.old) || !DIGEST.test(record.next)) return null;
         const pair = JSON.parse(open(rotationKey(digest), record.pair, `rotation ${lookup.index}`).toString('utf8'));
         if (!COOKIE.test(pair?.access_token) || !COOKIE.test(pair?.refresh_token)) return null;
@@ -180,24 +200,24 @@ function profileStore({dir, now = Date.now}) {
       fs.rmSync(rotationFile(remote), {force: true});
       syncFolder();
     },
-    /** The pending rotations in the folder, from their plaintext part (no token): `{remote, endsAt, old, next}`; unreadable ones have `endsAt` 0 and no indexes. */
+    /** The pending rotations in the folder, from their plaintext part (no token): `{remote, endsAt, old, next}`; malformed ones have `endsAt` 0 and no indexes. Throws when the folder or a record cannot be read: a failed listing is not "no rotations". */
     rotations() {
-      let names = [];
-      try { names = dir ? fs.readdirSync(dir) : []; } catch { return []; }
       const found = [];
-      for (const name of names) {
+      for (const name of names()) {
         const match = /^([0-9a-f]{64})\.rotation\.json$/.exec(name);
         if (!match) continue;
+        const text = slurp(path.join(dir, name));
+        if (text === null) continue;   // removed meanwhile
         try {
-          const record = JSON.parse(fs.readFileSync(path.join(dir, name), 'utf8'));
+          const record = JSON.parse(text);
           if (record?.version === VERSION && typeof record.endsAt === 'number' && DIGEST.test(record.old) && DIGEST.test(record.next)) { found.push({remote: match[1], endsAt: record.endsAt, old: record.old, next: record.next}); continue; }
-        } catch { /* unreadable: nobody can open it */ }
+        } catch { /* malformed: nobody can open it */ }
         found.push({remote: match[1], endsAt: 0, old: null, next: null});
       }
       return found;
     },
-    /** Whether the session's file is in the folder (it may not open for whoever asks). */
-    exists: index => Boolean(dir) && fs.existsSync(file(index)),
+    /** Whether the session's file is in the folder (it may not open for whoever asks). Throws when that cannot be told (any error but ENOENT). */
+    exists: index => Boolean(dir) && fs.statSync(file(index), {throwIfNoEntry: false}) !== undefined,
     cookieIndex: secret => cookieKey(secret)?.index ?? null,
     remoteIndex: digest => remoteKey(digest)?.index ?? null,
   };

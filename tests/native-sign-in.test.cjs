@@ -814,12 +814,74 @@ test('first use of a new pair answers a retryable 500 while its rotation record 
   assert.equal((await refreshWith(restart(env, biz, clock.at), first.refresh_token)).status, 400);
 });
 
+/** Make listing the native store folder fail with `error` while the returned handle is armed; `handle.heal()` ends it. */
+function breakListing(t, env, error = eio) {
+  const {readdirSync} = fs;
+  const handle = {armed: true, calls: 0, heal() { handle.armed = false; }};
+  t.mock.method(fs, 'readdirSync', (target, ...rest) => {
+    if (handle.armed && String(target) === storeDir(env)) { handle.calls++; throw error(); }
+    return readdirSync.call(fs, target, ...rest);
+  });
+  return handle;
+}
+
+test('a startup recovery that cannot list the folder is not "no rotation pending": every dependent request answers a retryable 500 until it completes', async t => {
+  const {native, biz, env, clock} = fixture(t);
+  const first = (await signIn(native)).body;
+  const next = (await refreshWith(native, first.refresh_token)).body;
+  assert.equal(hasRecord(env), true);
+  // A restart whose folder listing fails (EIO, not ENOENT).
+  const listing = breakListing(t, env);
+  const restarted = restart(env, biz, clock.at);
+  assert.ok(listing.calls >= 1, 'the recovery tried to list the folder');
+  const exchanges = biz.exchanges.length, refreshes = biz.refreshes.length;
+  const retryable = result => { assert.equal(result.status, 500); assert.deepEqual(result.body, {error: 'server_error'}); };
+  for (let round = 0; round < 2; round++) {   // and on every later request: the recovery is retried, not marked done
+    retryable(await check(restarted, next.access_token));
+    retryable(await check(restarted, first.access_token));
+    retryable(await refreshWith(restarted, first.refresh_token));   // not the same pair again, nor a spend
+    retryable(await refreshWith(restarted, next.refresh_token));
+    retryable(await call(restarted, 'POST', '/native/logout', {headers: bearer(next.access_token)}));
+    biz.codes.add('code-ana');
+    retryable(await signIn(restarted));
+    await assert.rejects(restarted.current({headers: bearer(next.access_token)}), {status: 500, expose: 'server_error'});
+  }
+  assert.ok(listing.calls > 1, 'every request retried the listing');
+  assert.equal(biz.exchanges.length, exchanges, 'no code was spent');
+  assert.equal(biz.refreshes.length, refreshes, 'no Biz grant was touched');
+  listing.heal();
+  assert.equal(hasRecord(env), true, 'the rotation record is untouched');
+  // Once the listing works the recovery completes and everything behaves as after a normal restart.
+  assert.equal((await check(restarted, first.access_token)).status, 401);
+  assert.equal((await check(restarted, next.access_token)).status, 204);
+  assert.equal(hasRecord(env), false, 'the first use settled the record');
+  assert.equal((await refreshWith(restarted, first.refresh_token)).status, 400, 'the old refresh token is spent');
+  assert.equal((await refreshWith(restart(env, biz, clock.at), first.refresh_token)).status, 400);
+  assert.equal((await refreshWith(restarted, next.refresh_token)).status, 200);
+});
+
+test('a startup recovery that fails once is retried by the next request, and an absent folder is simply empty', async t => {
+  const {native, biz, env, clock} = fixture(t);
+  const first = (await signIn(native)).body;
+  const next = (await refreshWith(native, first.refresh_token)).body;
+  const listing = breakListing(t, env);
+  const restarted = restart(env, biz, clock.at);
+  listing.heal();   // a single fault: the constructor's attempt failed, the first request retries and finishes the recovery
+  assert.equal((await check(restarted, first.access_token)).status, 401);
+  assert.equal((await check(restarted, next.access_token)).status, 204);
+  assert.equal(hasRecord(env), false);
+  // No folder at all (ENOENT) is the one case of "nothing here": a fresh environment signs in normally.
+  const fresh = fixture(t);
+  assert.equal((await signIn(fresh.native)).status, 200);
+});
+
 // ---------------------------------------------------------------------------------------------------------------------------------
 // Exhaustive fault injection (the same family of bugs came back five times: a failed disk operation confirmed to the helper as
 // done, or leaving the previous secret alive). The whole cycle
 //   login (code exchange) -> refresh (canje) -> first use of the new pair -> logout
-// runs once without faults while every mutating fs operation the store performs is counted and labelled; then once more for each
-// operation k, from a fresh folder, with exactly the k-th one throwing EIO. The failing step is retried (in the same process, or
+// runs once without faults while every fs operation the store performs, mutating (mkdir, open, write, fsync, rename, rm) or reading
+// (readFile, readdir, stat, exists), is counted and labelled; then once more for each operation k, from a fresh folder, with exactly
+// the k-th one throwing EIO. The failing step is retried (in the same process, or
 // after a restart over the same folder) and the cycle goes on to its end. "First use" is, in turn, a /native/check with the new
 // access token and spending the new refresh token. At every point:
 //  (a) a success is never answered unless it is persisted: a restart (a fresh instance over a copy of the folder) agrees;
@@ -828,7 +890,9 @@ test('first use of a new pair answers a retryable 500 while its rotation record 
 //  (d) a failure is a retryable 5xx `server_error`, and the retry (in process or after a restart) succeeds, with the same pair when a
 //      rotation record had been written, and without losing the session.
 // Model: a failing operation throws before it takes effect, one at a time (a crash between two operations is not modelled).
-// Operations that only read are not faulted. Logout is retried to 204, or to 401 when its first attempt already ended the session
+// A failed read is a fault like any other: it must never read as an absent file, an empty folder, an unopenable (so deletable)
+// session or "no rotation pending" (only ENOENT is "absent"); it is a retryable 5xx, and the state does not change. The test's own
+// probes on the main instance and its helpers (`log.quiet`) and the restarted() copy are not faulted. Logout is retried to 204, or to 401 when its first attempt already ended the session
 // (the single-fault model never gets there: a failed discard falls back to a tombstone, so a 500 only comes before any change).
 // ---------------------------------------------------------------------------------------------------------------------------------
 
@@ -836,7 +900,10 @@ test('first use of a new pair answers a retryable 500 while its rotation record 
  *  later operation on the same kind of file (sessions, rotation records, temp files, the folder) fails too, until `log.heal()`. */
 function faultInjector(env, {at = null, sticky = false} = {}) {
   const dir = storeDir(env);
-  const log = {ops: [], step: 'setup', at, fired: null, paused: false, stuck: null, heal() { log.stuck = null; }};
+  const log = {ops: [], step: 'setup', at, fired: null, paused: false, stuck: null, heal() { log.stuck = null; },
+    /** Run test-side code (probes, helpers over the store) without counting nor faulting what it reads. */
+    async quiet(fn) { const was = log.paused; log.paused = true; try { return await fn(); } finally { log.paused = was; } },
+    quietSync(fn) { const was = log.paused; log.paused = true; try { return fn(); } finally { log.paused = was; } }};
   const fds = new Map();   // fd -> path, of the descriptors opened inside the store
   const inStore = target => { const p = String(target); return p === dir || p.startsWith(dir + path.sep); };
   const kind = target => { const p = String(target); return p === dir ? 'dir' : p.endsWith('.tmp') ? 'tmp' : p.endsWith('.rotation.json') ? 'rotation' : 'session'; };
@@ -852,10 +919,21 @@ function faultInjector(env, {at = null, sticky = false} = {}) {
   patch('mkdirSync', fn => function (target, ...rest) { if (inStore(target)) hit('mkdir', 'dir'); return fn.call(this, target, ...rest); });
   patch('openSync', fn => function (target, ...rest) {
     const tracked = inStore(target);
-    if (tracked) hit(`open:${kind(target)}`, kind(target));
+    // A folder is opened to be fsynced (a mutation); any other open for reading only is labelled `open-read`.
+    const reading = rest[0] === undefined || rest[0] === 'r' || rest[0] === fs.constants.O_RDONLY;
+    if (tracked) hit(`${reading && kind(target) !== 'dir' ? 'open-read' : 'open'}:${kind(target)}`, kind(target));
     const fd = fn.call(this, target, ...rest);
     if (tracked) fds.set(fd, String(target));
     return fd;
+  });
+  // Reads. `existsSync` swallows errors: its fault is a `false` (a read error that looks like "absent"), so a store that decides on it fails the cycle.
+  patch('readFileSync', fn => function (target, ...rest) { if (typeof target !== 'number' && inStore(target)) hit(`read:${kind(target)}`, kind(target)); return fn.call(this, target, ...rest); });
+  patch('readdirSync', fn => function (target, ...rest) { if (inStore(target)) hit(`readdir:${kind(target)}`, kind(target)); return fn.call(this, target, ...rest); });
+  for (const name of ['statSync', 'lstatSync']) patch(name, fn => function (target, ...rest) { if (inStore(target)) hit(`stat:${kind(target)}`, kind(target)); return fn.call(this, target, ...rest); });
+  patch('fstatSync', fn => function (fd, ...rest) { if (fds.has(fd)) hit(`stat:${kind(fds.get(fd))}`, kind(fds.get(fd))); return fn.call(this, fd, ...rest); });
+  patch('existsSync', fn => function (target) {
+    if (inStore(target)) try { hit(`exists:${kind(target)}`, kind(target)); } catch { return false; }
+    return fn.call(this, target);
   });
   patch('closeSync', fn => function (fd, ...rest) { fds.delete(fd); return fn.call(this, fd, ...rest); });
   patch('writeSync', fn => function (fd, ...rest) { if (fds.has(fd)) hit(`write:${kind(fds.get(fd))}`, kind(fds.get(fd))); return fn.call(this, fd, ...rest); });
@@ -899,8 +977,7 @@ async function runCycle(t, {variant, mode, startup = false, sticky = false, lost
   const restarted = () => {
     const copy = fs.mkdtempSync(path.join(os.tmpdir(), 'native-probe-'));
     copies.push(copy);
-    log.paused = true;
-    try { fs.cpSync(env.FYSO_DATA, copy, {recursive: true}); } finally { log.paused = false; }
+    log.quietSync(() => fs.cpSync(env.FYSO_DATA, copy, {recursive: true}));
     return nativeSessions({env: {...env, FYSO_DATA: copy}, transport: biz.fetch, now: () => clock.at});
   };
   const client = {pairs: [], dead: new Set(), spent: new Set()};   // what the helper holds, and what must stay refused
@@ -909,12 +986,12 @@ async function runCycle(t, {variant, mode, startup = false, sticky = false, lost
   const is = (actual, expected, what) => assert.equal(actual, expected, `${where}: ${what}`);
 
   /** (b) and (c) over everything the helper made unusable so far, here and after a restart. */
-  async function monotonic() {
+  const monotonic = () => log.quiet(async () => {
     for (const [name, instance] of [['here', native], ['after a restart', restarted()]]) {
       for (const token of client.dead) is((await check(instance, token)).status, 401, `a rotated or revoked bearer is refused ${name}`);
       for (const token of client.spent) is((await refreshWith(instance, token)).status, 400, `a spent refresh token is invalid_grant ${name}`);
     }
-  }
+  });
   /** `next` was answered to a refresh with `prev.refresh_token` (or is the first pair): (a) a restart agrees. */
   async function persisted(next, prev) {
     is((await check(restarted(), next.access_token)).status, 204, 'the new access token opens after a restart');
@@ -966,10 +1043,11 @@ async function runCycle(t, {variant, mode, startup = false, sticky = false, lost
     let failedLogin = false;
     await step('login', api.login, {
       onFailure: async () => {
-        failedLogin = true;
         await ticks();
-        assert.deepEqual(biz.revoked, ['biz-rt-1'], 'the Biz grant of the failed sign-in is ended');
-        assert.deepEqual(fs.existsSync(storeDir(env)) ? fs.readdirSync(storeDir(env)).filter(name => /^[0-9a-f]{64}\.json$/.test(name)) : [], [], 'no session is left behind');
+        // A failure before the code exchange (the startup recovery that cannot be done) spends no code and mints no grant.
+        failedLogin = biz.n > 0;
+        assert.deepEqual(biz.revoked, failedLogin ? ['biz-rt-1'] : [], 'the Biz grant of the failed sign-in is ended');
+        await log.quiet(() => assert.deepEqual(fs.existsSync(storeDir(env)) ? fs.readdirSync(storeDir(env)).filter(name => /^[0-9a-f]{64}\.json$/.test(name)) : [], [], 'no session is left behind'));
       },
       accept: async result => {
         client.pairs.push(result.body);
@@ -983,10 +1061,10 @@ async function runCycle(t, {variant, mode, startup = false, sticky = false, lost
     const refreshStep = async (name, prev, {observe = false} = {}) => {
       const {body: next} = await step(name, () => api.refresh(prev.refresh_token), {
         onFailure: async () => {
-          recorded = rotationOf(env, prev.refresh_token)?.pair ?? null;
+          recorded = await log.quiet(() => rotationOf(env, prev.refresh_token)?.pair ?? null);
           if (!observe) return;
           // The old bearer is judged alike here and after a restart, and once refused it stays refused.
-          const here = (await check(native, prev.access_token)).status, there = (await check(restarted(), prev.access_token)).status;
+          const here = (await log.quiet(() => check(native, prev.access_token))).status, there = (await check(restarted(), prev.access_token)).status;
           is(here, there, 'the old bearer is judged the same here and after a restart');
           if (here === 401) client.dead.add(prev.access_token);
         },
@@ -1047,14 +1125,18 @@ test('exhaustive fault injection over login, refresh, first use and logout: a fa
         assert.ok(baseline.length >= 20, `the cycle performs fs operations (${baseline.length})`);
         // The injector sees every kind of operation the store performs (a change of the store to others would show up here).
         const labels = new Set(baseline.map(op => op.label));
-        for (const label of ['mkdir', 'open:tmp', 'open:dir', 'write:tmp', 'fsync:file', 'fsync:dir', 'rename:session', 'rename:rotation', 'rm:session', 'rm:rotation', 'rm:tmp']) {
+        // The reads: sessions and rotation records, the folder listing, and (where the startup recovery finds a pending rotation) the stat of the new session.
+        const expected = ['mkdir', 'open:tmp', 'open:dir', 'write:tmp', 'fsync:file', 'fsync:dir', 'rename:session', 'rename:rotation', 'rm:session', 'rm:rotation', 'rm:tmp',
+          'read:session', 'read:rotation', 'readdir:dir', ...startup ? ['stat:session'] : []];
+        for (const label of expected) {
           assert.ok(labels.has(label), `the cycle performs ${label}: ${[...labels]}`);
         }
       }
       // With a restart before every step the mode makes no difference.
       for (const mode of startup ? ['restart'] : ['same', 'restart']) {
         configurations.push({variant, mode, startup, sticky: false, lost: true, baseline: baselines[true]});
-        if (startup) continue;
+        // A startup whose reads keep failing (the folder listing, a record) answers 5xx on every request until it heals; nothing is confirmed meanwhile.
+        if (startup) { configurations.push({variant, mode, startup, sticky: true, lost: false, baseline: baselines[false]}); continue; }
         configurations.push({variant, mode, startup, sticky: true, lost: false, baseline: baselines[false]});
         if (mode === 'same') configurations.push({variant, mode, startup, sticky: true, lost: true, baseline: baselines[true]});
       }

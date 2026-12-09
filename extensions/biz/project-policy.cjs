@@ -266,12 +266,14 @@ function projectPolicy({env = process.env, profiles, native, access = projectAcc
     }
     if (!panel) return appHost(req, res, {sub, method, path, reply, bearer});
     // Opening the session renews its token; a session Biz ended reads as none, so `/` signs in again.
-    const session = bearer ?? await profiles.current(req);
+    // A panel session file that cannot be read is not "signed out": retryable, never a sign-in redirect nor a 403.
+    let session;
+    try { session = bearer ?? await profiles.current(req); } catch { return reply(503); }
     if (method === 'GET' && path === '/' && !session) {
       return res.writeHead(303, {'Cache-Control': 'no-store', Location: signInOf(root)}).end();
     }
     if (method === 'POST' && path === '/api/session/logout') {
-      profiles.revoke(req);
+      try { profiles.revoke(req); } catch { return reply(503); }   // a session that cannot be read is not signed out: the retry ends it
       return reply(204);
     }
     if (profileRoutes.get(path)?.includes(method)) return reply(204);
