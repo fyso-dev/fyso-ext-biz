@@ -412,6 +412,32 @@ test('signing in again after a paused sync clears the pause and starts a sync; a
   }
 });
 
+test('signing in again resumes a team sync waiting for authorization: once the grant is kept, and after the paused sync', async t => {
+  const pending = require('../extensions/biz/managed-teams-pending.cjs');
+  for (const resumed of [true, false]) {
+    const calls = [];
+    t.mock.method(pending, 'resume', options => { calls.push(['resume', options.env === env]); return {status: 'started'}; });
+    const managedSetup = {status: () => ({connected: true}), reauthorized: () => { calls.push(['reauthorized']); return resumed; },
+      sync: async () => { calls.push(['sync']); return {status: 'noop'}; }};
+    const auth = {async beginProfile() { return {state: 's', url: 'https://biz.test/oauth/authorize?state=s'}; },
+      async finishProfile() { return {accessToken: 'renewed', expiresAt: Date.now() + 3600000}; }};
+    const p = profileSessions({env, auth, managedSetup, access: {async identity() { return {subject: 'x'}; }}});
+    const login = await invoke(p, request('/profile/login', 'ana', {method: 'POST'}));
+    const cb = await invoke(p, request('/profile/callback?state=s&code=c', 'ana', {cookie: login.headers['Set-Cookie'].split(';')[0]}));
+    assert.equal(cb.status, 303);
+    for (let turn = 0; turn < 4; turn++) await new Promise(resolve => setImmediate(resolve));
+    assert.deepEqual(calls, resumed ? [['reauthorized'], ['sync'], ['resume', true]] : [['reauthorized'], ['resume', true]], 'the delivery comes after the grant is kept and the paused sync');
+    pending.resume.mock.restore();
+  }
+  // A resume that fails never fails the sign-in.
+  t.mock.method(pending, 'resume', () => { throw Error('spawn failed'); });
+  const auth = {async beginProfile() { return {state: 's', url: 'https://biz.test/oauth/authorize?state=s'}; },
+    async finishProfile() { return {accessToken: 'renewed', expiresAt: Date.now() + 3600000}; }};
+  const p = profileSessions({env, auth, managedSetup: {status: () => ({connected: true}), reauthorized: () => false}, access: {async identity() { return {subject: 'x'}; }}});
+  const login = await invoke(p, request('/profile/login', 'ana', {method: 'POST'}));
+  assert.equal((await invoke(p, request('/profile/callback?state=s&code=c', 'ana', {cookie: login.headers['Set-Cookie'].split(';')[0]}))).status, 303);
+});
+
 test('the setup status carries the version Biz shows, and records a self-published one', async () => {
   const seen = [];
   const managedSetup = {status: () => ({connected: true, version: 'v2', selfPublished: null, paused: null, notices: []}), noteReport: report => seen.push(report.setup.version)};

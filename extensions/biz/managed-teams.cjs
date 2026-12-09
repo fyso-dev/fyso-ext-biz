@@ -259,55 +259,128 @@ async function retryUnreachable(run, {wait = 2000, sleep = ms => new Promise(r =
   }
 }
 
-module.exports = {OWNER, ERRORS, configured, deliver, managedBots, panelActions, retryUnreachable};
+/** Biz refused the grant itself (HTTP 401, or its `reauthorize_required`): the token may be renewed, or consent is needed. */
+const refusedGrant = error => error?.status === 401 || error?.bizCode === 'reauthorize_required';
 
-if (require.main === module) (async () => {
-  if (!configured()) return;
-  let credential;
-  try { credential = await biz.token(); } catch (error) {
-    // Managed access connects with the person's profile grant, so a project that has not connected has no
-    // agent grant yet: nothing to deliver, and that is not a failure (it must not fail `mise run up`).
-    if (error.message !== 'not_connected') throw error;
-    console.error('Fyso Biz: managed teams skipped: not connected yet (connect from the panel)');
-    return;
+/** The grant cannot be recovered without the person: refused for good by Biz (renewal rejected, or nothing to renew with). */
+const needsConsent = grant => Object.assign(Error('reauthorize_required'), {grant});
+
+/**
+ * Check the profile grant (`framework_access`, the access report's credential) before delivering. Biz can
+ * refuse it before it expires (HTTP 401, or its report asking to reauthorize): it is renewed once with its
+ * refresh token and the report read again. Returns the token to use; throws `needsConsent('profile')` when
+ * only the person can recover it. A report that cannot be read for any other reason is left to the
+ * delivery's own guard, as before.
+ */
+async function profileCredential({store, access, token}) {
+  const refused = async candidate => {
+    try { return (await access.report(candidate)).reauthorizeRequired === true; } catch (error) { return error.status === 401; }
+  };
+  if (!await refused(token)) return token;
+  let renewed;
+  try { renewed = await store.refreshProfileAccessToken(token); } catch (error) {
+    if (['access_denied', 'not_connected'].includes(error.message)) throw needsConsent('profile');
+    throw error;
   }
-  const mcp = biz.client(process.env.FYSO_BIZ_URL || '', credential.token, fetch, {oauth: credential.oauth});
-  // The guard reads the access report with the profile grant (scope framework_access), not the agent grant above.
-  let profile;
-  try { profile = await require('./auth.cjs').store().profileAccessToken(); } catch { /* not connected: the guard blocks destructive steps */ }
-  const result = await retryUnreachable(() =>
-    deliver({mcp, root: process.cwd(), access: require('./project-access.cjs').projectAccess(), credential: profile, retryPull: retryUnreachable}));
-  if (result.skipped) console.error(`Fyso Biz: managed teams skipped: ${result.skipped === 'frozen' ? 'access revoked' : 'reconnect Fyso Biz (reauthorize_required)'}`);
-  else if (result.unreadable) console.error('Fyso Biz: managed teams: the access report could not be read; nothing was removed');
-  for (const team of (result.teams || []).filter(t => t.skipped === 'no_package')) {
-    console.error(`Fyso Biz: managed teams: team ${team.equipoId} has no package in Fyso Biz yet; skipped`);
-  }
-  for (const team of result.teams || []) {
-    if (!team.error) continue;
-    // Biz refuses the team to an agent whose departments it left: the setup sync withdraws it, not a failure.
-    if (team.bizCode === 'acceso_denegado') {
-      console.error(`Fyso Biz: managed teams: Fyso Biz no longer assigns this agent team ${team.department || team.equipoId}; the next setup sync withdraws it`);
-      continue;
+  if (await refused(renewed)) throw needsConsent('profile');
+  return renewed;
+}
+
+/**
+ * The connection hook: deliver the teams, or say that they wait for the person's authorization. Returns the
+ * exit code. Failures that are not a refused grant keep failing the hook.
+ */
+async function run({env = process.env, root = process.cwd(), transport = fetch, log = console.error, out = console.log, deliverTeams = deliver} = {}) {
+  if (!configured(env)) return 0;
+  const pending = require('./managed-teams-pending.cjs'), auth = require('./auth.cjs');
+  const store = auth.store({env, transport});
+  // The extension is installed and its files are untouched; only the delivery waits. Not a failure of the update.
+  const wait = grant => {
+    const marker = pending.record(grant, {env});
+    let where = '';
+    try { where = ` (${grant === 'agent' ? auth.addresses(env).login : auth.addresses(env).page})`; } catch { /* no gateway address */ }
+    log(`Fyso Biz: extension installed; team sync pending reauthorization: reauthorize the ${grant} grant${where}. Nothing was changed; the sync resumes after you authorize again.`);
+    out(JSON.stringify({managed: true, installed: true, pending: {reason: marker.reason, grant, action: marker.action, since: marker.since}}));
+    return 0;
+  };
+  try {
+    let credential;
+    try { credential = await biz.token(env, {transport}); } catch (error) {
+      if (error.message === 'access_denied') return wait('agent');
+      if (error.message !== 'not_connected') throw error;
+      // A grant that is saved but cannot be renewed (no refresh token) needs the person; one never made, nothing yet.
+      if (store.status().connected) return wait('agent');
+      // Managed access connects with the person's profile grant, so a project that has not connected has no
+      // agent grant yet: nothing to deliver, and that is not a failure (it must not fail `mise run up`).
+      log('Fyso Biz: managed teams skipped: not connected yet (connect from the panel)');
+      return 0;
+    }
+    const access = require('./project-access.cjs').projectAccess({env, transport, root});
+    // The guard reads the access report with the profile grant (scope framework_access), not the agent grant above.
+    let profile;
+    try { profile = await store.profileAccessToken(); } catch (error) {
+      if (error.message === 'access_denied') return wait('profile');
+      /* not connected: the guard blocks destructive steps */
+    }
+    if (profile && !env.FYSO_BIZ_ACCESS_PROJECT) profile = await profileCredential({store, access, token: profile});
+    const client = token => biz.client(env.FYSO_BIZ_URL || '', token, transport, {oauth: credential.oauth});
+    const attempt = mcp => retryUnreachable(() => deliverTeams({mcp, root, env, access, credential: profile, retryPull: retryUnreachable}));
+    let result;
+    try { result = await attempt(client(credential.token)); } catch (error) {
+      if (!credential.oauth || !refusedGrant(error)) throw error;
+      // Biz refused the agent's grant before it expired: renew it once and go on with a new client.
+      let renewed;
+      try { renewed = await store.refreshAccessToken(credential.token); } catch (failure) {
+        if (['access_denied', 'not_connected'].includes(failure.message)) return wait('agent');
+        throw failure;
+      }
+      try { result = await attempt(client(renewed)); } catch (again) {
+        if (refusedGrant(again)) return wait('agent');
+        throw again;
+      }
+    }
+    if (result.skipped === 'reauthorize_required') return wait('profile');
+    if (result.skipped) log('Fyso Biz: managed teams skipped: access revoked');
+    else if (result.unreadable) log('Fyso Biz: managed teams: the access report could not be read; nothing was removed');
+    let code = 0;
+    for (const team of (result.teams || []).filter(t => t.skipped === 'no_package')) {
+      log(`Fyso Biz: managed teams: team ${team.equipoId} has no package in Fyso Biz yet; skipped`);
+    }
+    for (const team of result.teams || []) {
+      if (!team.error) continue;
+      // Biz refuses the team to an agent whose departments it left: the setup sync withdraws it, not a failure.
+      if (team.bizCode === 'acceso_denegado') {
+        log(`Fyso Biz: managed teams: Fyso Biz no longer assigns this agent team ${team.department || team.equipoId}; the next setup sync withdraws it`);
+        continue;
+      }
+      const {stderrTail} = require('./managed-setup.cjs');
+      const detail = [team.httpStatus && `HTTP ${team.httpStatus}`, team.bizCode, team.department].filter(Boolean).join(', ');
+      log(`Fyso Biz: managed teams failed: ${team.error}${detail ? ` (${stderrTail({stderr: detail})})` : ''}`);
+      code = 1;
+    }
+    // The delivery went through: whatever waited for authorization is done.
+    if (code === 0) pending.clear(env);
+    out(JSON.stringify(result));
+    return code;
+  } catch (error) {
+    if (error?.message === 'reauthorize_required' && error.grant) return wait(error.grant);
+    // Biz refuses an agent left with no current department (a move or an archive): nothing is assigned to deliver.
+    // The setup sync withdraws those teams from the profile report, so this is not a failure of the update.
+    if (error.bizCode === 'acceso_denegado') {
+      log('Fyso Biz: managed teams: Fyso Biz assigns this agent no team now; the next setup sync withdraws the departments it left');
+      return 0;
     }
     const {stderrTail} = require('./managed-setup.cjs');
-    const detail = [team.httpStatus && `HTTP ${team.httpStatus}`, team.bizCode, team.department].filter(Boolean).join(', ');
-    console.error(`Fyso Biz: managed teams failed: ${team.error}${detail ? ` (${stderrTail({stderr: detail})})` : ''}`);
-    process.exitCode = 1;
+    const http = Number.isInteger(error.status) && error.status >= 400 && error.status <= 599;
+    const code = http ? 'biz_http_error' : [ERRORS, sync.ERRORS, biz.ERRORS].some(codes => codes.includes(error.message))
+      ? error.message : 'managed_teams_failed';
+    const remoteCode = error.bizCode ?? (Number.isInteger(error.rpc?.code) ? error.rpc.code : null);
+    const detail = [http ? `HTTP ${error.status}` : null, remoteCode, error.department].filter(Boolean).join(', ');
+    log(`Fyso Biz: managed teams failed: ${code}${detail ? ` (${stderrTail({stderr: detail})})` : ''}`);
+    return 1;
   }
-  console.log(JSON.stringify(result));
-})().catch(error => {
-  // Biz refuses an agent left with no current department (a move or an archive): nothing is assigned to deliver.
-  // The setup sync withdraws those teams from the profile report, so this is not a failure of the update.
-  if (error.bizCode === 'acceso_denegado') {
-    console.error('Fyso Biz: managed teams: Fyso Biz assigns this agent no team now; the next setup sync withdraws the departments it left');
-    return;
-  }
-  const {stderrTail} = require('./managed-setup.cjs');
-  const http = Number.isInteger(error.status) && error.status >= 400 && error.status <= 599;
-  const code = http ? 'biz_http_error' : [ERRORS, sync.ERRORS, biz.ERRORS].some(codes => codes.includes(error.message))
-    ? error.message : 'managed_teams_failed';
-  const remoteCode = error.bizCode ?? (Number.isInteger(error.rpc?.code) ? error.rpc.code : null);
-  const detail = [http ? `HTTP ${error.status}` : null, remoteCode, error.department].filter(Boolean).join(', ');
-  console.error(`Fyso Biz: managed teams failed: ${code}${detail ? ` (${stderrTail({stderr: detail})})` : ''}`);
-  process.exitCode = 1;
-});
+}
+
+module.exports = {OWNER, ERRORS, configured, deliver, managedBots, panelActions, retryUnreachable, run};
+
+if (require.main === module) run().then(code => { process.exitCode = code; });

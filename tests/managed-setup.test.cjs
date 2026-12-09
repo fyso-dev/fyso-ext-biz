@@ -1030,6 +1030,53 @@ test('regression: every pause but frozen has a reauthorize way out', async t => 
 });
 
 
+test('a team sync an extension update left waiting for authorization: the status shows it; signing in again keeps the grant and the delivery clears it', async t => {
+  const pending = require('../extensions/biz/managed-teams-pending.cjs');
+  const h = sharedHarness(t, {project: {env: {FYSO_WEB_DOMAIN: 'project.test'}}});
+  h.connect({version: 'v2', etag: 'e1'});
+  assert.equal(h.managed.status().teamSyncPending, null);
+  pending.record('agent', {env: h.env, now: () => 0});
+  assert.deepEqual(h.managed.status().teamSyncPending, {reason: 'reauthorize_required', grant: 'agent', since: '1970-01-01T00:00:00.000Z',
+    action: 'reauthorize-agent', login: 'https://biz.project.test/login'});
+  // Waiting for the agent grant says nothing about the profile grant: a sign-in with no pause keeps nothing.
+  const saved = [];
+  h.store.saveProfile = grant => saved.push(grant.accessToken);
+  assert.equal(h.managed.reauthorized({accessToken: 'signed-in'}), false);
+  assert.deepEqual(saved, []);
+  // Waiting for the profile grant: the new grant is kept (no pause to clear, so the sync does not start).
+  pending.record('profile', {env: h.env});
+  assert.deepEqual(h.managed.status().teamSyncPending, {reason: 'reauthorize_required', grant: 'profile', since: '1970-01-01T00:00:00.000Z', action: 'reauthorize-profile'});
+  assert.equal(h.managed.reauthorized({accessToken: 'signed-in'}), false);
+  assert.deepEqual(saved, ['signed-in']);
+  assert.equal(h.managed.status().notices.some(notice => notice.kind === 'reconnected'), false);
+  // A frozen project keeps nothing either.
+  h.project.patchState({frozen: true});
+  assert.equal(h.managed.reauthorized({accessToken: 'frozen'}), false);
+  assert.deepEqual(saved, ['signed-in']);
+});
+
+test('the setup sync that delivers the teams settles the wait; one that does not leaves it', async t => {
+  const pending = require('../extensions/biz/managed-teams-pending.cjs');
+  const teams = require('../extensions/biz/managed-teams.cjs'), biz = require('../extensions/biz/biz.cjs');
+  const h = sharedHarness(t);
+  const outcomes = [{managed: true, teams: [{equipoId: 'e1', error: 'apply_failed'}]}, {managed: true, skipped: 'frozen', teams: []},
+    {managed: true, unreadable: true, teams: []}, {managed: true, teams: [{equipoId: 'e1', applied: true}]}, {managed: false}];
+  t.mock.method(biz, 'token', async () => ({token: 'agent', oauth: true}));
+  t.mock.method(biz, 'client', () => ({}));
+  const deliver = t.mock.method(teams, 'deliver', async () => outcomes.shift());
+  const managed = setup({env: h.env, root: h.root, access: h.access, store: h.store, run: h.runner.run, yaml: h.project.yaml, now: h.clock.now, sleep: h.runner.sleep});
+  h.connect({version: 'v2', etag: null});
+  const state = require('../extensions/biz/managed-setup.cjs').readState(h.env);
+  assert.equal(state.connected, true);
+  for (const settled of [false, false, false, true, true]) {
+    pending.record('agent', {env: h.env});
+    await managed.sync();
+    h.project.patchState({etag: null});
+    assert.equal(pending.read(h.env) === null, settled);
+  }
+  assert.equal(deliver.mock.callCount(), 5);
+});
+
 test('apply cannot restore a setup whose grant and state were removed while it ran', async t => {
   const h = sharedHarness(t, {deliverTeams: async () => {
     h.store.profileLogout();

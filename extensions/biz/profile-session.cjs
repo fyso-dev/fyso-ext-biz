@@ -408,9 +408,13 @@ function profileSessions({env = process.env, auth = store({env}), access = proje
     return {
       cookie: cookie(sessionCookie, secret, endsAt - now()),
       after: () => {
-        if (resume) setImmediate(async () => {
+        // A team sync an extension update left waiting for this consent runs once the grant is kept (never twice, never blocking).
+        const deliverPending = () => { try { require('./managed-teams-pending.cjs').resume({env}); } catch { /* the sync workflow delivers it */ } };
+        if (!resume) return deliverPending();
+        setImmediate(async () => {
           try { await setupOf().sync(); } catch { /* sync records its own failures */ }
           finally { access.invalidate?.(token.accessToken); }
+          deliverPending();
         });
       },
     };
