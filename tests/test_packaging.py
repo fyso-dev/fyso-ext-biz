@@ -45,10 +45,11 @@ class Packaging(unittest.TestCase):
             if caddy:
                 fixture = project / 'Caddyfile'
                 fixture.write_text('(fyso_login) {\n\theader X-Fixture enabled\n}\nimport extensions/biz/Caddyfile\n')
+                # A mise shim can load the generated config before launching Caddy.
                 adapted = subprocess.run([caddy, 'adapt', '--adapter', 'caddyfile', '--config', str(fixture)],
                     cwd=project, capture_output=True, text=True, timeout=30,
                     env={**os.environ, 'FYSO_WEB_DOMAIN': 'fixture.example', 'FYSO_HTTP_PORT': '6100',
-                         'FYSO_EXT_BIZ_PORT': '6110'})
+                         'FYSO_EXT_BIZ_PORT': '6110', 'MISE_TRUSTED_CONFIG_PATHS': str(project.resolve())})
                 self.assertEqual(adapted.returncode, 0, adapted.stderr)
                 servers = json.loads(adapted.stdout)['apps']['http']['servers']
                 hosts = {host for server in servers.values() for route in server['routes']
