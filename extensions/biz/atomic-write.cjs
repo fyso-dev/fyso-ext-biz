@@ -19,10 +19,15 @@ function cleanTemporaryFiles(dir) {
   cleaned.add(dir);
 }
 
-function writePrivate(file, value) {
-  const dir = path.dirname(file);
+/** The folder a private file goes in: created owner-only, stale temporary files swept. Throws when it cannot be made ready. */
+function preparePrivate(dir) {
   fs.mkdirSync(dir, {recursive: true, mode: 0o700});
   cleanTemporaryFiles(dir);
+}
+
+function writePrivate(file, value) {
+  const dir = path.dirname(file);
+  preparePrivate(dir);
   const temporary = `${file}.${process.pid}.${threadId}.${randomUUID()}.tmp`;
   try {
     fs.writeFileSync(temporary, JSON.stringify(value), {mode: 0o600, flag: 'wx'});
@@ -32,4 +37,4 @@ function writePrivate(file, value) {
   }
 }
 
-module.exports = {writePrivate};
+module.exports = {writePrivate, preparePrivate};

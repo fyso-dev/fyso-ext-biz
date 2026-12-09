@@ -2,7 +2,7 @@
 // Tokens live only in this project's runtime data (.data/ext/biz/), never in git,
 // browser storage, URLs or workflow parameters.
 const fs = require('node:fs'), path = require('node:path'), crypto = require('node:crypto');
-const {writePrivate} = require('./atomic-write.cjs');
+const {writePrivate, preparePrivate} = require('./atomic-write.cjs');
 const {readText} = require('./read-state.cjs');
 
 const AGENT_SCOPE = 'mcp';
@@ -44,6 +44,7 @@ function addresses(env = process.env) {
   return {callback: `${host('biz')}/callback`, login: `${host('biz')}/login`, page: `${host('panel')}/#/extensions/biz/overview`};
 }
 
+const unavailable = cause => Object.assign(Error('state_unavailable'), {cause});
 /**
  * The JSON in a state file. Null when the file is absent (ENOENT) or what was read is not JSON. Any other
  * read error (EIO, EACCES, ...) throws `state_unavailable` with the original as `cause`: a failed read is
@@ -51,10 +52,17 @@ function addresses(env = process.env) {
  */
 function readJson(file) {
   let text;
-  try { text = readText(file); } catch (cause) { throw Object.assign(Error('state_unavailable'), {cause}); }
+  try { text = readText(file); } catch (cause) { throw unavailable(cause); }
   if (text === null) return null;
   try { return JSON.parse(text); } catch { return null; }
 }
+/**
+ * Registrations in this process, by client file + origin + callback (so by environment, across `store()` instances):
+ * `registering` serializes them; `issued` keeps a client_id Biz issued whose file could not be saved, so the retry saves
+ * that same client instead of registering another one.
+ */
+const registering = new Map(), issued = new Map();
+
 async function json(response) {
   let body = null;
   try { body = await response.json(); } catch { /* handled below */ }
@@ -82,24 +90,39 @@ function store({env = process.env, transport = fetch, now = Date.now} = {}) {
 
   /**
    * A public client registered once per Biz origin and callback address. The desktop app's loopback
-   * client has its own file, so it never replaces the panel's web callback client.
+   * client has its own file, so it never replaces the panel's web callback client. One registration at
+   * a time per file, even across `store()` instances. Everything local that can fail (reading the file,
+   * preparing the folder) is done before Biz is called; if saving fails after Biz issued the client, the
+   * id is kept in memory and `state_unavailable` is thrown, so the retry saves it rather than registering again.
    */
-  async function client(meta, redirectUri, scope, file) {
+  function client(meta, redirectUri, scope, file) {
     const name = file || (redirectUri === LOOPBACK_CALLBACK ? 'profile-loopback-client.json' : scope === PROFILE_SCOPE ? 'profile-client.json' : 'client.json');
-    const clientFile = path.join(dir, name);
+    const clientFile = path.join(dir, name), key = JSON.stringify([clientFile, bizOrigin(), redirectUri]);
+    if (!registering.has(key)) registering.set(key, register(meta, redirectUri, scope, clientFile, key).finally(() => registering.delete(key)));
+    return registering.get(key);
+  }
+
+  async function register(meta, redirectUri, scope, clientFile, key) {
     const saved = readJson(clientFile);
-    if (saved?.origin === bizOrigin() && saved.redirectUri === redirectUri && saved.clientId) return saved.clientId;
-    let response;
-    try {
-      response = await transport(meta.registration_endpoint, {method: 'POST', redirect: 'error', signal: AbortSignal.timeout(15000),
-        headers: {'Content-Type': 'application/json'},
-        body: JSON.stringify({client_name: `Fyso ${scope === PROFILE_SCOPE ? 'sign-in' : 'project'} ${env.FYSO_PROJECT || ''}`.trim(), redirect_uris: [redirectUri],
-          grant_types: ['authorization_code', 'refresh_token'], response_types: ['code'], token_endpoint_auth_method: 'none'})});
-    } catch { throw Error('connection_failed'); }
-    const body = response.ok ? await json(response) : null;
-    if (!body?.client_id) throw Error('registration_failed');
-    writePrivate(clientFile, {origin: bizOrigin(), redirectUri, clientId: body.client_id});
-    return body.client_id;
+    if (saved?.origin === bizOrigin() && saved.redirectUri === redirectUri && saved.clientId) { issued.delete(key); return saved.clientId; }
+    try { preparePrivate(dir); } catch (cause) { throw unavailable(cause); }   // never ask Biz for a client that cannot be kept
+    let clientId = issued.get(key);
+    if (!clientId) {
+      let response;
+      try {
+        response = await transport(meta.registration_endpoint, {method: 'POST', redirect: 'error', signal: AbortSignal.timeout(15000),
+          headers: {'Content-Type': 'application/json'},
+          body: JSON.stringify({client_name: `Fyso ${scope === PROFILE_SCOPE ? 'sign-in' : 'project'} ${env.FYSO_PROJECT || ''}`.trim(), redirect_uris: [redirectUri],
+            grant_types: ['authorization_code', 'refresh_token'], response_types: ['code'], token_endpoint_auth_method: 'none'})});
+      } catch { throw Error('connection_failed'); }
+      const body = response.ok ? await json(response) : null;
+      if (!body?.client_id) throw Error('registration_failed');
+      clientId = body.client_id;
+      issued.set(key, clientId);
+    }
+    try { writePrivate(clientFile, {origin: bizOrigin(), redirectUri, clientId}); } catch (cause) { throw unavailable(cause); }
+    issued.delete(key);
+    return clientId;
   }
 
   /** Authorization request for the browser; the verifier stays with the caller. */
@@ -158,15 +181,14 @@ function store({env = process.env, transport = fetch, now = Date.now} = {}) {
 
   /**
    * The public native client of this environment (D113): registered once at Biz with the loopback
-   * redirect, kept in `native-client.json` and reused. Concurrent first calls register once.
+   * redirect, kept in `native-client.json` and reused. Concurrent first calls register once (`client`
+   * serializes per environment), and a failed read or save is `state_unavailable`, never a second client.
    */
-  let registering = null;
   function nativeClientId() {
     let saved;
     try { saved = readJson(path.join(dir, 'native-client.json')); } catch (error) { return Promise.reject(error); }   // never register on a failed read
     if (saved?.origin === bizOrigin() && saved.redirectUri === LOOPBACK_CALLBACK && saved.clientId) return Promise.resolve(saved.clientId);
-    registering ||= metadata().then(meta => client(meta, LOOPBACK_CALLBACK, PROFILE_SCOPE, 'native-client.json')).finally(() => { registering = null; });
-    return registering;
+    return metadata().then(meta => client(meta, LOOPBACK_CALLBACK, PROFILE_SCOPE, 'native-client.json'));
   }
 
   /** Exchange the code a native app got at its loopback redirect, with that app's PKCE verifier. */

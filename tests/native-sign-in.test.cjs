@@ -168,6 +168,136 @@ test('an absent native client file (ENOENT) still means "no client yet": the fir
   assert.equal(biz.exchanges[0].client_id, 'native-client-1');
 });
 
+const eioError = () => Object.assign(Error('EIO: i/o error'), {code: 'EIO'});
+const bizDir = env => path.join(env.FYSO_DATA, 'ext', 'biz');
+const savedClient = env => JSON.parse(fs.readFileSync(path.join(bizDir(env), 'native-client.json'), 'utf8')).clientId;
+
+test('a folder that cannot be prepared (readdir EIO) fails before Biz is asked for a client; the retry registers once', async t => {
+  const {native, biz, env} = fixture(t);
+  const original = fs.readdirSync;
+  let failing = true;
+  t.mock.method(fs, 'readdirSync', function (target, ...rest) {
+    if (failing && path.resolve(String(target)) === bizDir(env)) throw eioError();
+    return original.call(this, target, ...rest);
+  });
+  const failed = await signIn(native);
+  assert.equal(failed.status, 503);
+  assert.deepEqual(failed.body, {error: 'sign_in_unavailable'});
+  assert.equal(biz.registrations.length, 0, 'Biz was not asked for a client that could not be kept');
+  assert.equal(biz.codes.has('code-ana'), true, 'the code is not spent');
+  failing = false;
+  assert.equal((await signIn(native)).status, 200);
+  assert.equal(biz.registrations.length, 1);
+  assert.equal(savedClient(env), 'native-client-1');
+  assert.equal(biz.exchanges[0].client_id, 'native-client-1');
+});
+
+for (const failing of ['write', 'rename']) {
+  test(`a client that Biz issued but could not be saved (${failing} EIO) is kept: 503, then the retry, even from another instance, saves that same client`, async t => {
+    const {native, biz, env} = fixture(t);
+    const name = failing === 'write' ? 'writeFileSync' : 'renameSync', original = fs[name];
+    let broken = true;
+    t.mock.method(fs, name, function (target, ...rest) {
+      const to = name === 'renameSync' ? rest[0] : target;
+      if (broken && typeof to === 'string' && path.resolve(to).startsWith(bizDir(env) + path.sep) && path.basename(to).startsWith('native-client.json')) throw eioError();
+      return original.call(this, target, ...rest);
+    });
+    const failed = await signIn(native);
+    assert.equal(failed.status, 503);
+    assert.deepEqual(failed.body, {error: 'sign_in_unavailable'});
+    assert.equal(biz.registrations.length, 1);
+    assert.equal(fs.existsSync(path.join(bizDir(env), 'native-client.json')), false);
+    assert.equal(biz.codes.has('code-ana'), true, 'the code is not spent');
+    assert.equal((await call(native, 'GET', '/native/discovery')).status, 503, 'still failing: still no second client');
+    assert.equal(biz.registrations.length, 1);
+    broken = false;
+    const restarted = nativeSessions({env, transport: biz.fetch, now: () => 1_000_000});
+    assert.equal((await signIn(restarted)).status, 200);
+    assert.equal(biz.registrations.length, 1, 'the issued client was saved, not replaced');
+    assert.equal(savedClient(env), 'native-client-1');
+    assert.equal(biz.exchanges.length, 1);
+    assert.equal(biz.exchanges[0].client_id, 'native-client-1');
+    assert.equal((await call(nativeSessions({env, transport: biz.fetch}), 'GET', '/native/discovery')).body.client_id, 'native-client-1');
+    assert.equal(biz.registrations.length, 1);
+  });
+}
+
+test('two instances over the same environment register one client for concurrent first calls', async t => {
+  const env = environment(t), biz = fakeBiz();
+  // Hold the registration so that both requests are inside the first-use path before Biz answers.
+  const transport = async (input, options) => { if (new URL(input).pathname === '/oauth/register') await ticks(); return biz.fetch(input, options); };
+  const a = nativeSessions({env, transport}), b = nativeSessions({env, transport});
+  const [first, second, third] = await Promise.all([call(a, 'GET', '/native/discovery'), call(b, 'GET', '/native/discovery'), call(b, 'GET', '/native/discovery')]);
+  assert.deepEqual([first.status, second.status, third.status], [200, 200, 200]);
+  assert.equal(biz.registrations.length, 1);
+  assert.equal(new Set([first, second, third].map(r => r.body.client_id)).size, 1);
+  assert.equal(savedClient(env), 'native-client-1');
+});
+
+/**
+ * Count every fs operation on the environment's Biz folder (ext/biz, the native session store included) and throw EIO at
+ * operation number `at`, once. The k-th operation is labelled by step to check a run is deterministic up to its fault.
+ */
+function bizFaults(env, {at = null} = {}) {
+  const dir = bizDir(env), ops = [], fds = new Map(), originals = {};
+  const log = {ops, at, fired: null, step: 'first'};
+  const inside = target => (typeof target === 'string' || target instanceof URL) && (String(target) === dir || String(target).startsWith(dir + path.sep));
+  const hit = label => {
+    const entry = {index: ops.length, step: log.step, label};
+    ops.push(entry);
+    if (entry.index === log.at) { log.fired = entry; log.at = null; throw eioError(); }
+  };
+  const patch = (name, wrap) => { originals[name] = fs[name]; fs[name] = wrap(originals[name]); };
+  for (const name of ['mkdirSync', 'readdirSync', 'readFileSync', 'statSync', 'lstatSync', 'rmSync', 'unlinkSync']) {
+    patch(name, fn => function (target, ...rest) { if (inside(target)) hit(`${name}`); return fn.call(this, target, ...rest); });
+  }
+  patch('openSync', fn => function (target, ...rest) { if (inside(target)) hit('openSync'); const fd = fn.call(this, target, ...rest); if (inside(target)) fds.set(fd, String(target)); return fd; });
+  patch('closeSync', fn => function (fd, ...rest) { fds.delete(fd); return fn.call(this, fd, ...rest); });
+  patch('writeFileSync', fn => function (target, ...rest) { if (typeof target === 'number' ? fds.has(target) : inside(target)) hit('writeFileSync'); return fn.call(this, target, ...rest); });
+  for (const name of ['writeSync', 'fsyncSync', 'fstatSync']) patch(name, fn => function (fd, ...rest) { if (fds.has(fd)) hit(name); return fn.call(this, fd, ...rest); });
+  patch('renameSync', fn => function (from, to, ...rest) { if (inside(to)) hit('renameSync'); return fn.call(this, from, to, ...rest); });
+  return {log, restore: () => { for (const [name, fn] of Object.entries(originals)) fs[name] = fn; }};
+}
+
+/** First sign-in of a fresh environment with (at most) one fs fault on ext/biz at operation `at`, then the healed retries. */
+async function firstSignIn(t, at, baseline = null) {
+  const env = environment(t), biz = fakeBiz(), clock = {at: 1_000_000};
+  const injector = bizFaults(env, {at});
+  let native = nativeSessions({env, transport: biz.fetch, now: () => clock.at}), result;
+  try {
+    const attempts = [];
+    for (let attempt = 0; attempt < 3; attempt++) {
+      biz.codes.add('code-ana');
+      result = await signIn(native);
+      attempts.push(result.status);
+      if (result.status === 200) break;
+      assert.ok(result.status >= 500 && result.status < 600 && ['sign_in_unavailable', 'server_error'].includes(result.body?.error),
+        `op ${at}: ${result.status} ${JSON.stringify(result.body)} is neither a success nor a retryable 5xx`);
+      if (attempt === 1) native = nativeSessions({env, transport: biz.fetch, now: () => clock.at});   // and once more after a restart
+      clock.at += 61_000;   // past the rate limit window
+    }
+    assert.equal(result.status, 200, `op ${at}: the retry after healing succeeds (${attempts})`);
+    assert.ok(attempts.length <= 2, `op ${at}: one fault costs at most one failed attempt (${attempts})`);
+    if (at !== null) {
+      assert.ok(injector.log.fired, `op ${at}: the fault was injected`);
+      assert.deepEqual({step: injector.log.fired.step, label: injector.log.fired.label}, {step: baseline[at].step, label: baseline[at].label}, 'deterministic up to the fault');
+    }
+  } finally { injector.restore(); }
+  assert.equal(biz.registrations.length, 1, `op ${at}: exactly one client registered`);
+  assert.ok(biz.exchanges.length >= 1 && biz.exchanges.every(exchange => exchange.client_id === 'native-client-1'), `op ${at}: every exchange used native-client-1`);
+  assert.equal(savedClient(env), 'native-client-1', `op ${at}: the file holds native-client-1`);
+  assert.equal(result.status, 200);
+  return injector.log.ops;
+}
+
+test('fault injection over the first sign-in (client registration included): a fault in any fs operation of ext/biz is a retryable 5xx or a success, and never a second client', async t => {
+  const baseline = await firstSignIn(t, null);
+  const labels = new Set(baseline.map(op => op.label));
+  for (const label of ['mkdirSync', 'readdirSync', 'readFileSync', 'writeFileSync', 'renameSync', 'rmSync']) assert.ok(labels.has(label), `the first sign-in performs ${label}: ${[...labels]}`);
+  assert.ok(baseline.length >= 10, `the first sign-in performs fs operations (${baseline.length})`);
+  for (const {index, label} of baseline) await t.test(`op ${index}: ${label}`, st => firstSignIn(st, index, baseline).then(() => {}));
+});
+
 test('exchanges a code for opaque tokens and stores only hashes and sealed Biz tokens', async t => {
   const {native, biz, env} = fixture(t);
   const result = await signIn(native);
