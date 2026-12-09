@@ -12,7 +12,7 @@ const fs = require('node:fs'), path = require('node:path'), childProcess = requi
 const auth = require('./auth.cjs');
 const {writePrivate} = require('./atomic-write.cjs');
 
-const FILE = 'managed-teams-pending.json', LOCK = 'managed-teams-pending.lock';
+const FILE = 'managed-teams-pending.json', LOCK = 'managed-teams-pending.lock', AGAIN = 'managed-teams-pending.again';
 const REASON = 'reauthorize_required';
 const ACTIONS = {agent: 'reauthorize-agent', profile: 'reauthorize-profile'};
 // A delivery that never reported back (a killed gateway) must not block the next one forever.
@@ -61,26 +61,49 @@ function lock(env, now) {
   return false;
 }
 
+const againFile = env => path.join(auth.dataDir(env), AGAIN);
+
 /**
  * Run the pending delivery now that the person authorized again. `{status: 'none'}` without a marker,
  * `{status: 'running'}` while another trigger's delivery holds the lock, otherwise `{status: 'started'}`:
  * the delivery runs in its own process (`done` settles with its exit code), the caller never waits for it.
+ * A consent that arrives while a delivery runs is not lost: it leaves a flag, and when that delivery ends
+ * (lock released) and the marker is still pending, the delivery runs once more with the new grant.
  */
 function resume({env = process.env, root = process.cwd(), spawn = childProcess.spawn, now = Date.now, stdio = ['ignore', 'inherit', 'inherit']} = {}) {
   if (!read(env)) return {status: 'none'};
-  const release = lock(env, now);
-  if (!release) return {status: 'running'};
+  let release = lock(env, now);
+  if (!release) {
+    fs.writeFileSync(againFile(env), new Date(now()).toISOString(), {mode: 0o600});
+    // The delivery may have released between the failed lock and the flag: look once more, or nobody would resume.
+    release = lock(env, now);
+    if (!release) return {status: 'running'};
+  }
+  // This run takes the grant that just arrived: an earlier consent's flag is answered by it.
+  fs.rmSync(againFile(env), {force: true});
   // Whoever held the lock before may have just delivered: look again under it.
   if (!read(env)) { release(); return {status: 'none'}; }
   let child;
   try { child = spawn(process.execPath, [path.join(__dirname, 'managed-teams.cjs')], {cwd: root, env, stdio, detached: true, windowsHide: true}); }
   catch (error) { release(); throw error; }
   child.unref?.();
+  // The lock is released first; then a consent that arrived meanwhile (flag) runs the delivery again, once per flag.
+  const finish = async code => {
+    release();
+    if (fs.existsSync(againFile(env))) {
+      fs.rmSync(againFile(env), {force: true});
+      if (read(env)) {
+        const next = resume({env, root, spawn, now, stdio});
+        if (next.status === 'started') return next.done;
+      }
+    }
+    return code;
+  };
   const done = new Promise(resolve => {
-    child.once('error', () => { release(); resolve(null); });
-    child.once('exit', code => { release(); resolve(code); });
+    child.once('error', () => resolve(finish(null)));
+    child.once('exit', code => resolve(finish(code)));
   });
   return {status: 'started', done};
 }
 
-module.exports = {FILE, LOCK, ACTIONS, read, record, clear, resume};
+module.exports = {FILE, LOCK, AGAIN, ACTIONS, read, record, clear, resume};

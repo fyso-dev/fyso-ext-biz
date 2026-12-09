@@ -88,9 +88,10 @@ async function localDigest(tpl, root, department, expected) {
 
 /**
  * Deliver the project's teams. Returns `{managed: false}` when managed access is not
- * configured; otherwise the project and, per team, whether it was applied now.
+ * configured; otherwise the project and, per team, whether it was applied now. With `rejectGrant`, Biz refusing the
+ * grant on a team's request is thrown (as on `initialize`) instead of recorded as that team's failure.
  */
-async function deliver({mcp, root, env = process.env, tpl, helper, actions, git, yaml, access, credential, withdrawIds = [], deferRetirement = false, retryPull = run => run()}) {
+async function deliver({mcp, root, env = process.env, tpl, helper, actions, git, yaml, access, credential, withdrawIds = [], deferRetirement = false, retryPull = run => run(), rejectGrant = false}) {
   if (!configured(env)) return {managed: false};
   if (require('./managed-setup.cjs').isFrozen(env)) return {managed: true, skipped: 'frozen', project: null, departments: [], teams: []};
   // By department, a grant Biz cannot identify (old OAuth grant) would look like a person with no
@@ -181,6 +182,8 @@ async function deliver({mcp, root, env = process.env, tpl, helper, actions, git,
       await settle({root, tpl, equipoId: team.equipoId, git});
       results.push({equipoId: team.equipoId, department: pulled.department, version: pulled.version, applied: true});
     } catch (error) {
+      // The hook renews the grant (or waits for consent) instead of reporting the team as failed.
+      if (rejectGrant && refusedGrant(error)) throw error;
       if (error.message === 'no_package') results.push({equipoId: team.equipoId, skipped: 'no_package'});
       else {
         const failure = {equipoId: team.equipoId, department: pulled?.department ?? error.department ?? team.name,
@@ -320,11 +323,15 @@ async function run({env = process.env, root = process.cwd(), transport = fetch, 
     let profile;
     try { profile = await store.profileAccessToken(); } catch (error) {
       if (error.message === 'access_denied') return wait('profile');
-      /* not connected: the guard blocks destructive steps */
+      // A grant that is saved but can no longer be renewed (expired, no refresh token) needs the person; one never made, nothing yet.
+      if (error.message === 'not_connected' && store.profileSaved()) return wait('profile');
+      /* never connected: the guard blocks destructive steps */
     }
     if (profile && !env.FYSO_BIZ_ACCESS_PROJECT) profile = await profileCredential({store, access, token: profile});
     const client = token => biz.client(env.FYSO_BIZ_URL || '', token, transport, {oauth: credential.oauth});
-    const attempt = mcp => retryUnreachable(() => deliverTeams({mcp, root, env, access, credential: profile, retryPull: retryUnreachable}));
+    // `rejectGrant`: Biz can refuse the grant on a team's own request (`exportar_equipo`) after `initialize` went through;
+    // that is the same refusal, handled below by renewing the grant, not a failed team.
+    const attempt = mcp => retryUnreachable(() => deliverTeams({mcp, root, env, access, credential: profile, retryPull: retryUnreachable, rejectGrant: true}));
     let result;
     try { result = await attempt(client(credential.token)); } catch (error) {
       if (!credential.oauth || !refusedGrant(error)) throw error;

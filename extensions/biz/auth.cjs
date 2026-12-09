@@ -277,6 +277,11 @@ function store({env = process.env, transport = fetch, now = Date.now} = {}) {
     const saved = readJson(profileFile);
     return {connected: saved?.origin === bizOrigin() && Boolean(saved.accessToken && saved.refreshToken)};
   };
+  // A profile grant is on disk for this Biz, whether or not it can still be renewed (profileStatus needs a refresh token too).
+  const profileSaved = () => {
+    const saved = readJson(profileFile);
+    return saved?.origin === bizOrigin() && Boolean(saved.accessToken);
+  };
   const profileLogout = () => fs.rmSync(profileFile, {force: true});
 
   return {begin: redirectUri => begin(redirectUri), finish, accessToken, refreshAccessToken, refreshProfileAccessToken, status, logout, metadata,
@@ -286,7 +291,7 @@ function store({env = process.env, transport = fetch, now = Date.now} = {}) {
       return begin(redirectUri, PROFILE_SCOPE, LOOPBACK_CALLBACK);
     },
     finishProfile, claimPanelGrant, refreshProfile, revokeProfile,
-    saveProfile, profileAccessToken, profileStatus, profileLogout, profileRef, sharedProfile};
+    saveProfile, profileAccessToken, profileStatus, profileSaved, profileLogout, profileRef, sharedProfile};
 }
 
 module.exports = {origin, addresses, store, dataDir, loopbackRedirect};

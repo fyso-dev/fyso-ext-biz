@@ -17,8 +17,8 @@ const DATA_FILES = ['project/biz-teams.json', 'project/bots/managed.json', 'proj
  * `accepted` holds the agent access tokens Biz still honours and `acceptedProfile` the profile ones; every
  * other bearer is answered 401. `refresh` decides how the token endpoint answers a refresh_token grant.
  */
-async function fakeBiz({accepted = [], acceptedProfile = [], refresh = 'ok', trustRenewed = true, unauthorized = 'reauthorize_required', initialize = null, organization = ORG, flagged = []} = {}) {
-  const state = {accepted: new Set(accepted), acceptedProfile: new Set(acceptedProfile), refresh, trustRenewed, unauthorized, initialize, organization, flagged: new Set(flagged), log: [], issued: 0};
+async function fakeBiz({accepted = [], acceptedProfile = [], refresh = 'ok', trustRenewed = true, unauthorized = 'reauthorize_required', initialize = null, organization = ORG, flagged = [], teams = false, refuseExport = []} = {}) {
+  const state = {refuseExport: new Set(refuseExport), teams, accepted: new Set(accepted), acceptedProfile: new Set(acceptedProfile), refresh, trustRenewed, unauthorized, initialize, organization, flagged: new Set(flagged), log: [], issued: 0};
   const count = what => state.log.filter(entry => entry.what === what).length;
   const server = http.createServer((req, res) => {
     let raw = '';
@@ -57,10 +57,14 @@ async function fakeBiz({accepted = [], acceptedProfile = [], refresh = 'ok', tru
         if (!state.accepted.has(bearer)) return send(401, {error: state.unauthorized});
         if (message.method === 'initialize' && state.initialize) return send(state.initialize.status, state.initialize.body);
         if (message.method === 'notifications/initialized') return send(202);
+        // A team's own request can be refused after `initialize` went through.
+        if (message.params?.name === 'exportar_equipo' && state.refuseExport.has(bearer)) return send(401, {error: state.unauthorized});
         const result = {
           initialize: {protocolVersion: '2025-03-26', capabilities: {}},
           'tools/list': {tools: [{name: 'departamentos_framework'}, {name: 'listar_equipos'}]},
-          'tools/call': {structuredContent: message.params?.name === 'listar_equipos' ? {equipos: []} : {organizacion: state.organization, departamentos: []}},
+          'tools/call': {structuredContent: message.params?.name === 'listar_equipos' ? {equipos: []}
+            : message.params?.name === 'exportar_equipo' ? {}
+              : {organizacion: state.organization, departamentos: state.teams ? [{departamento_id: 'd1', nombre: 'Ventas', equipos: [{equipo_id: 'e2', nombre: 'Ventas'}]}] : []}},
         }[message.method];
         return result ? send(200, {jsonrpc: '2.0', id: message.id, result}) : send(404);
       }
@@ -231,6 +235,66 @@ test('Biz answering the report with reauthorize_required: the profile grant is r
   assert.equal(output.status, 0, output.stderr);
   assert.equal(work.pending().grant, 'profile');
   assert.deepEqual(work.digest(), before);
+});
+
+test('a profile grant that is saved but expired with no refresh token waits for consent; a project that never connected does not', async t => {
+  const biz = await fakeBiz({accepted: ['stale']});
+  t.after(() => biz.close());
+  const work = workspace(t, biz, {profile: {accessToken: 'profile-old', refreshToken: null, expiresAt: Date.now() - 1000}});
+  const before = work.digest();
+  const output = await hook(work);
+  assert.equal(output.status, 0, output.stderr);
+  assert.match(output.stderr, /reauthorize the profile grant/);
+  assert.deepEqual(work.pending(), {reason: 'reauthorize_required', grant: 'profile', since: work.pending().since});
+  assert.equal(resultOf(output).pending.action, 'reauthorize-profile');
+  assert.deepEqual(work.digest(), before);
+  assert.equal(biz.count('initialize'), 0);
+  // Never connected: no profile grant on disk, so nothing is recorded and the delivery keeps its current behavior.
+  const never = await fakeBiz({accepted: ['stale']});
+  t.after(() => never.close());
+  const fresh = workspace(t, never, {profile: null});
+  const kept = await hook(fresh);
+  assert.equal(kept.status, 0, kept.stderr);
+  assert.equal(fresh.pending(), null);
+  assert.doesNotMatch(kept.stderr, /pending reauthorization/);
+  assert.equal(resultOf(kept).managed, true);
+});
+
+// A team pull reads the project's git state; the isolation preload blocks real git, so a clean one is stubbed.
+const cleanGit = () => '';
+const runWithTeams = work => runHook(work, {deliverTeams: options => require('../extensions/biz/managed-teams.cjs').deliver({...options, git: cleanGit})});
+
+test('a 401 reauthorize_required on exportar_equipo after initialize renews the agent grant and, when consent is needed, waits', async t => {
+  // Renewal works and the renewed grant is accepted for the team export: the delivery goes through.
+  const recovers = await fakeBiz({accepted: ['stale'], acceptedProfile: ['profile-stale'], teams: true, refuseExport: ['stale']});
+  t.after(() => recovers.close());
+  const renewable = workspace(t, recovers);
+  const ok = await runWithTeams(renewable);
+  assert.equal(ok.code, 0, ok.lines.join('\n'));
+  assert.doesNotMatch(ok.lines.join('\n'), /managed teams failed/);
+  assert.equal(renewable.pending(), null);
+  assert.deepEqual(recovers.log.filter(entry => entry.what === 'refresh').map(entry => entry.clientId), ['agent-client']);
+  assert.equal(renewable.saved('oauth.json').accessToken, 'renewed-1');
+
+  // The renewal is refused: only the person can recover it, and the wait is recorded.
+  const refused = await fakeBiz({accepted: ['stale'], acceptedProfile: ['profile-stale'], teams: true, refuseExport: ['stale'], refresh: 'refused'});
+  t.after(() => refused.close());
+  const work = workspace(t, refused);
+  const before = work.digest();
+  const output = await runWithTeams(work);
+  assert.equal(output.code, 0, output.lines.join('\n'));
+  assert.doesNotMatch(output.lines.join('\n'), /managed teams failed|biz_http_error/);
+  assert.match(output.lines.join('\n'), /extension installed; team sync pending reauthorization.*agent grant/i);
+  assert.equal(work.pending().grant, 'agent');
+  assert.deepEqual(work.digest(), before);
+
+  // The renewed grant is refused again on the export: still a wait, not a failure.
+  const again = await fakeBiz({accepted: ['stale'], acceptedProfile: ['profile-stale'], teams: true, refuseExport: ['stale', 'renewed-1']});
+  t.after(() => again.close());
+  const stuck = workspace(t, again);
+  const second = await runWithTeams(stuck);
+  assert.equal(second.code, 0, second.lines.join('\n'));
+  assert.equal(stuck.pending().grant, 'agent');
 });
 
 test('failures that are not a refused grant still fail the hook', async t => {
@@ -419,9 +483,15 @@ test('resume: one delivery at a time, only the delivery script runs, and the loc
   assert.deepEqual([options.cwd, options.detached, child.unrefed], ['/project', true, true]);
   assert.equal(fs.existsSync(lock), true);
   child.emit('exit', 0);
+  // The second trigger's consent arrived during the run and the marker is still pending: one more delivery, with the new grant.
+  assert.equal(spawned.length, 2, 'the consent that arrived during the run is not lost');
+  assert.equal(fs.existsSync(lock), true);
+  spawned[1].child.emit('exit', 0);
   assert.equal(await first.done, 0);
   child.emit('error', Error('late'));
+  assert.equal(spawned.length, 2, 'once per consent: no further run');
   assert.equal(fs.existsSync(lock), false);
+  assert.equal(fs.existsSync(path.join(env.FYSO_DATA, 'ext', 'biz', pending.AGAIN)), false);
 
   // Whoever held the lock before may have just delivered: under the lock the marker is looked at again.
   fs.mkdirSync(lock);
@@ -449,6 +519,18 @@ test('resume: one delivery at a time, only the delivery script runs, and the loc
   assert.equal(reclaimed.status, 'started');
   spawned.at(-1).child.emit('exit', 0);
   await reclaimed.done;
+  assert.equal(fs.existsSync(path.join(env.FYSO_DATA, 'ext', 'biz', pending.AGAIN)), false);
+
+  // A consent during a run whose delivery succeeds (the marker is gone) needs no second run, and the flag is dropped.
+  const runs = spawned.length;
+  const busy = resume(), late = resume();
+  assert.deepEqual([busy.status, late.status], ['started', 'running']);
+  pending.clear(env);
+  spawned.at(-1).child.emit('exit', 0);
+  assert.equal(await busy.done, 0);
+  assert.equal(spawned.length, runs + 1);
+  assert.equal(fs.existsSync(path.join(env.FYSO_DATA, 'ext', 'biz', pending.AGAIN)), false);
+  assert.equal(fs.existsSync(lock), false);
 });
 
 test('forced renewal: a refused token is renewed once under the lock; a renewal that already happened is reused', async t => {
