@@ -129,7 +129,7 @@ test('with several profile sessions for one web user the scope is the one of the
     const unresolved = api({env:environment(), transport:fakeBiz().transport, viewer:req => viewer({...req, headers:{'remote-user':user, cookie}})});
     assert.deepEqual(await request(unresolved, 'GET', '/context?department=dA'), {error:'department_not_allowed'}, label);
     assert.deepEqual(await request(unresolved, 'POST', '/work', {title:'T', instructions:'I', department:'dA'}), {error:'department_not_allowed'}, label);
-    assert.deepEqual(await request(unresolved, 'POST', '/dispatch/config', {target:'', departments:{}}), {error:'department_not_allowed'}, label);
+    assert.deepEqual(await request(unresolved, 'POST', '/dispatch/config', {target:'', departments:{}, revision:''}), {error:'department_not_allowed'}, label);
   }
 });
 

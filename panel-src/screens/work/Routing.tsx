@@ -25,7 +25,7 @@ export function Routing({status, departments, reload}:{status:WorkStatus; depart
   const save = async () => {
     setBusy(true); setError(''); setSaved(false);
     const departments = Object.fromEntries(Object.entries(bots).filter(([, bot]) => bot));
-    const result = await fetch('/api/ext/biz/dispatch/config', {method: 'POST', credentials: 'same-origin', headers: {'Content-Type': 'application/json', Accept: 'application/json'}, body: JSON.stringify({target: fallback, departments})})
+    const result = await fetch('/api/ext/biz/dispatch/config', {method: 'POST', credentials: 'same-origin', headers: {'Content-Type': 'application/json', Accept: 'application/json'}, body: JSON.stringify({target: fallback, departments, revision: status.revision ?? ''})})
       .then(response => response.json() as Promise<{ok?:boolean; error?:string}>).catch(() => null);
     setBusy(false);
     if (!result?.ok) { setError(result?.error === 'department_not_allowed' ? 'workConfigNotAllowed' : result?.error === 'config_changed' ? 'workConfigChanged' : result ? 'workConfigError' : 'teamErrors.workflow_not_started'); return; }

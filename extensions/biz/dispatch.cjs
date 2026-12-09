@@ -103,7 +103,9 @@ function status(env = process.env) {
   try { files = fs.readdirSync(dir(env)).filter(f => /^[a-f0-9]{64}\.json$/.test(f)); } catch (e) { if (e.code !== 'ENOENT') throw e; }
   try { skipped = JSON.parse(fs.readFileSync(path.join(dir(env), 'skipped.json'), 'utf8')).items.filter(item => typeof item?.id === 'string'); } catch { /* none recorded yet */ }
   const entries = files.map(f => { try { return JSON.parse(fs.readFileSync(path.join(dir(env),f),'utf8')); } catch { return null; } }).filter(Boolean);
-  return {enabled:!!routes, target:routes?.default ?? null, default:routes?.default ?? null, departments:routes?.departments ?? {}, skipped:routes ? skipped : [],
+  // Lazy: dispatch-config.cjs (SQLite lock) is only needed by the panel's save, not by the polling workflow.
+  let text = null; try { text = fs.readFileSync(path.join(env.FYSO_ROOT, 'project/biz-dispatch.json'), 'utf8'); } catch { /* none: revision '' */ }
+  return {revision:require('./dispatch-config.cjs').revisionOf(text), enabled:!!routes, target:routes?.default ?? null, default:routes?.default ?? null, departments:routes?.departments ?? {}, skipped:routes ? skipped : [],
     entries:entries.sort((a,b) => String(b.at).localeCompare(String(a.at))).slice(0,100)};
 }
 if (require.main === module) dispatch().then(r => console.log(JSON.stringify(r))).catch(e => { console.error(`Biz dispatch: ${e.message}`); process.exitCode = 1; });

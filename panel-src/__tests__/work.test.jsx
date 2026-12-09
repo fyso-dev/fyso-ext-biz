@@ -29,7 +29,7 @@ function setup({ departments, work = status(), list = { requests: [], truncated:
 beforeEach(() => vi.resetModules());
 
 test('routing lists one bot per department plus the default and saves department:bot pairs, keeping departments it does not show', async () => {
-  await setup({ work: status({ departments: { d1: { kind: 'bot', target: 'agent' }, hidden: { kind: 'bot', target: 'other' } } }) });
+  await setup({ work: status({ revision: 'rev-1', departments: { d1: { kind: 'bot', target: 'agent' }, hidden: { kind: 'bot', target: 'other' } } }) });
   await flush();
   const routing = screen.getByRole('region', { name: t('biz.workRoutingTitle') });
   expect(within(routing).getByText(t('biz.workRoutingIntro', { identity: 'Fyso project' }))).toBeTruthy();
@@ -42,7 +42,7 @@ test('routing lists one bot per department plus the default and saves department
   fireEvent.click(within(routing).getByRole('button', { name: t('biz.workSaveRouting') }));
   await flush();
   const call = fakeFetch.mock.calls.find(([url]) => url === '/api/ext/biz/dispatch/config');
-  expect(JSON.parse(call[1].body)).toEqual({ target: '', departments: { d1: 'agent', d2: 'agent', hidden: 'other' } });
+  expect(JSON.parse(call[1].body)).toEqual({ target: '', departments: { d1: 'agent', d2: 'agent', hidden: 'other' }, revision: 'rev-1' });
   expect(screen.getByText(t('biz.workRoutingSaved'))).toBeTruthy();
 });
 

@@ -201,11 +201,11 @@ function api({env = process.env, transport = fetch, now = Date.now, viewer = asy
       if (!req.headers['content-type']?.startsWith('application/json')) throw Error('invalid_input');
       let body = ''; for await (const chunk of req) { body += chunk; if (body.length > 20000) throw Error('invalid_input'); }
       const data = JSON.parse(body);
-      if (typeof data?.target !== 'string' || !data.departments || typeof data.departments !== 'object' || Array.isArray(data.departments)) throw Error('invalid_input');
+      if (typeof data?.target !== 'string' || !data.departments || typeof data.departments !== 'object' || Array.isArray(data.departments) || typeof data.revision !== 'string') throw Error('invalid_input');
       const scope = await scopeOf(req);
       if (scope && !scope.departments.size) throw refuse();
       // One at a time, as the workflow's max_active_runs: each reads the file the previous one committed.
-      const run = configuring.then(() => require('./dispatch-config.cjs').configure(env, {scope, request:{target:data.target, departments:data.departments}}));
+      const run = configuring.then(() => require('./dispatch-config.cjs').configure(env, {scope, request:{target:data.target, departments:data.departments, revision:data.revision}}));
       configuring = run.catch(() => {});
       send(200, await run);
     } catch (error) {

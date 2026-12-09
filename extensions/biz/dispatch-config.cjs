@@ -1,4 +1,4 @@
-const fs = require('node:fs'), path = require('node:path'), {execFileSync} = require('node:child_process'), {DatabaseSync} = require('node:sqlite');
+const fs = require('node:fs'), path = require('node:path'), {createHash} = require('node:crypto'), {execFileSync} = require('node:child_process'), {DatabaseSync} = require('node:sqlite');
 const ID = /^[A-Za-z0-9_-]{1,200}$/;
 /**
  * `project/biz-dispatch.json` maps each Biz department to the project bot that receives its requests, plus a default
@@ -16,6 +16,8 @@ function departmentsOf(raw) {
 function textOf(absolute) {
   try { return fs.readFileSync(absolute, 'utf8'); } catch { return null; }
 }
+/** What a form was loaded from: the digest of the file's text (`''` when there is none). `status` reports it and `configure` compares it. */
+const revisionOf = text => typeof text === 'string' ? createHash('sha256').update(text).digest('hex') : '';
 function existing(text) {
   try { return JSON.parse(text); } catch { return null; }
 }
@@ -73,12 +75,17 @@ function unlock({db}) {
   try { db.exec('ROLLBACK'); } catch {}
   db.close();
 }
-/** `request`: `{target, departments: {<id>: <bot>}}`, or read from the Dagu parameters. `scope`: the viewer's (see `limit`). */
+/**
+ * `request`: `{target, departments: {<id>: <bot>}, revision?}`, or read from the Dagu parameters. `scope`: the viewer's (see `limit`).
+ * `revision` is the file's revision (`status`) the form was loaded from: when given and the file is no longer that, the save is
+ * `config_changed` instead of silently reverting what was saved since. Without it (the workflow) only a change during this call is caught.
+ */
 async function configure(env = process.env, {scope = null, request, lockWait = 10000} = {}) {
   const root = env.FYSO_ROOT, port = env.FYSO_OMB_PORT;
   const asked = request ?? {target:env.FYSO_BIZ_TARGET || '', departments:departmentsOf(env.FYSO_BIZ_DEPARTMENTS)};
   const target = asked.target || '';
   if (!root || !/^\d+$/.test(port || '') || +port < 1 || +port > 65535 || typeof target !== 'string' || (target && !ID.test(target)) ||
+      (asked.revision !== undefined && typeof asked.revision !== 'string') ||
       !asked.departments || Object.entries(asked.departments).some(([id, bot]) => !ID.test(id) || typeof bot !== 'string' || !ID.test(bot))) throw Error('invalid_input');
   const file = 'project/biz-dispatch.json', absolute = path.join(root, file);
   // A room set before the panel offered bots only stays as it is while the person leaves it selected.
@@ -98,8 +105,9 @@ async function configure(env = process.env, {scope = null, request, lockWait = 1
   // Held from the last check to the commit: another writer (the workflow runs in its own process) cannot commit in between and be overwritten.
   const mine = await lock(lockPathOf(root), lockWait);
   try {
-    // It may also have committed while the bots were checked, before the lock was ours: do not overwrite it.
-    if (textOf(absolute) !== before) throw Error('config_changed');
+    // It may also have committed while the bots were checked, before the lock was ours, or since the form was loaded: do not overwrite it.
+    const current = textOf(absolute);
+    if (current !== before || (asked.revision !== undefined && revisionOf(current) !== asked.revision)) throw Error('config_changed');
     const git = args => execFileSync('git', args, {cwd:root, encoding:'utf8', stdio:['ignore','pipe','pipe']});
     if (git(['status','--porcelain','--',file]).trim()) throw Error('uncommitted_changes');
     if (fs.existsSync(absolute) && !fs.lstatSync(absolute).isFile()) throw Error('invalid_config_file');
@@ -114,4 +122,4 @@ async function configure(env = process.env, {scope = null, request, lockWait = 1
   } finally { unlock(mine); }
 }
 if (require.main === module) configure().then(r=>console.log(JSON.stringify(r))).catch(e=>{console.error(e.message);process.exitCode=1;});
-module.exports = {configure, limit, lock, unlock, lockPathOf};
+module.exports = {configure, limit, lock, unlock, lockPathOf, revisionOf};

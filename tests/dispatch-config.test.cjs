@@ -5,7 +5,7 @@ const os = require('node:os');
 const path = require('node:path');
 const {execFileSync} = require('node:child_process');
 const {spawn, spawnSync} = require('node:child_process');
-const {configure, lock, unlock, lockPathOf} = require('../extensions/biz/dispatch-config.cjs');
+const {configure, lock, unlock, lockPathOf, revisionOf} = require('../extensions/biz/dispatch-config.cjs');
 const {tempProject} = require('./helpers/index.cjs');
 const {Readable} = require('node:stream');
 const {api} = require('../extensions/biz/api.cjs');
@@ -146,8 +146,9 @@ test('routing: a viewer saves only the departments they write in, keeps the rest
   const file = () => JSON.parse(project.readFile('project/biz-dispatch.json'));
   // Leader of d1, read only in d2, nothing in d3.
   const handler = api({env:environment, viewer:scoped({admin:false, departments:[named('d1', 2), named('d2', 1)]})});
+  // The form was loaded from the file as it is now unless the test says otherwise.
   const saveRouting = (h, body) => new Promise(resolve => {
-    const req = Readable.from([JSON.stringify(body)]); req.method = 'POST'; req.url = '/dispatch/config'; req.headers = {'content-type':'application/json'};
+    const req = Readable.from([JSON.stringify({revision:revisionOf(project.readFile('project/biz-dispatch.json')), ...body})]); req.method = 'POST'; req.url = '/dispatch/config'; req.headers = {'content-type':'application/json'};
     h(req, {writeHead() {}, end(text) { resolve(JSON.parse(text)); }});
   });
   // Changing d1 and sending the others as they are: only d1 changes; the others keep their rule.
@@ -167,6 +168,39 @@ test('routing: a viewer saves only the departments they write in, keeps the rest
   // Unrestricted (an administrator, a local caller) sets everything, the default included.
   assert.deepEqual(await saveRouting(api({env:environment, viewer:scoped({admin:true, departments:[]})}), {target:'bot-1', departments:{d3:'bot-3'}}), {ok:true});
   assert.deepEqual(file(), {enabled:true, default:'bot-1', departments:{d3:'bot-3'}});
+});
+
+test('a form loaded before another save cannot revert it: its revision is stale, so the save is config_changed and the route survives', async t => {
+  const {project, git, env} = fixture(t);
+  t.mock.method(globalThis, 'fetch', async () => Response.json({bots: [{id: 'bot-1'}, {id: 'bot-2'}, {id: 'bot-3'}]}));
+  const {status} = require('../extensions/biz/dispatch.cjs');
+  const none = status(env).revision;
+  assert.equal(none, '', 'no file, no revision');
+  // Forms A and B load the same file; A saves d1 -> bot-2.
+  const save = (revision, departments) => configure(env, {request: {target: 'bot-1', departments, revision}});
+  assert.deepEqual(await save(none, {d1: 'bot-2'}), {ok: true});
+  const saved = status(env).revision;
+  assert.equal(saved, revisionOf(project.readFile(config)));
+  assert.notEqual(saved, none);
+  // B still has the revision it loaded and sends d1 as it was (unset) with its own change to d2.
+  const head = git('rev-parse', 'HEAD');
+  await assert.rejects(save(none, {d2: 'bot-3'}), {message: 'config_changed'});
+  assert.deepEqual(JSON.parse(project.readFile(config)).departments, {d1: 'bot-2'});
+  assert.equal(git('rev-parse', 'HEAD'), head);
+  // Reloaded, B saves on top of A's route; a request without a revision (the workflow) and a non-string one behave as documented.
+  assert.deepEqual(await save(saved, {d1: 'bot-2', d2: 'bot-3'}), {ok: true});
+  assert.deepEqual(JSON.parse(project.readFile(config)).departments, {d1: 'bot-2', d2: 'bot-3'});
+  assert.deepEqual(await configure(env, {request: {target: 'bot-1', departments: {d1: 'bot-2'}}}), {ok: true});
+  for (const revision of [1, null, {}]) await assert.rejects(save(revision, {}), {message: 'invalid_input'});
+  // The same through the API: a body without a revision is refused, a stale one is config_changed.
+  const handler = api({env: {...env, BOT_FYSO_BIZ_TOKEN: 'TEST_ONLY', FYSO_BIZ_URL: 'https://biz.example.invalid'}, viewer: scoped({admin: true, departments: []})});
+  const post = body => new Promise(resolve => {
+    const req = Readable.from([JSON.stringify(body)]); req.method = 'POST'; req.url = '/dispatch/config'; req.headers = {'content-type': 'application/json'};
+    handler(req, {writeHead() {}, end(text) { resolve(JSON.parse(text)); }});
+  });
+  assert.deepEqual(await post({target: 'bot-1', departments: {}}), {error: 'invalid_input'});
+  assert.deepEqual(await post({target: 'bot-1', departments: {}, revision: none}), {error: 'config_changed'});
+  assert.deepEqual(await post({target: 'bot-1', departments: {}, revision: revisionOf(project.readFile(config))}), {ok: true});
 });
 
 test('a second save keeps the room as the default, whichever shape the previous file has', async t => {

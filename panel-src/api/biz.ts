@@ -51,7 +51,7 @@ export type BizAccess = {admin:boolean; departments:BizAccessDepartment[]; polic
 export type DispatchTarget = {kind:"bot"|"room"; target:string};
 export type DispatchEntry = {id:string; state:"sent"|"uncertain"; at:string; department?:string; target:DispatchTarget};
 /** `GET /work`: the department → bot map, what was delivered and what could not be, and this environment's Biz identity. */
-export type WorkStatus = {error?:string; identity?:string; enabled:boolean; default?:DispatchTarget|null; departments?:Record<string,DispatchTarget>;
+export type WorkStatus = {error?:string; identity?:string; revision?:string; enabled:boolean; default?:DispatchTarget|null; departments?:Record<string,DispatchTarget>;
   skipped?:{id:string; department:string; reason:string}[]; entries?:DispatchEntry[]};
 export type RequestState = "pending"|"in_progress"|"question"|"done"|"failed";
 /** One request of a department in `GET /requests`. */
