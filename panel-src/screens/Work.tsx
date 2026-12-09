@@ -13,11 +13,13 @@ import {Routing} from './work/Routing';
  */
 export function Work({anchor}:{anchor?:{department:string; objective:string; lever:string}} = {}) {
   const {t} = useTranslation();
+  const [preset, setPreset] = useState(anchor);
   const [data, setData] = useState<WorkStatus>(), [context, setContext] = useState<BizSnapshot>();
   const [department, setDepartment] = useState(''), [ready, setReady] = useState(false), [error, setError] = useState(''), [refresh, setRefresh] = useState(0), [scope, setScope] = useState(0);
   const contextEpoch = useRef(0), workEpoch = useRef(0);
   // A refusal means the person's scope is not what the screen shows: drop the context and remount the list, open detail and form and what is remembered.
-  const deny = () => { contextEpoch.current++; workEpoch.current++; setScope(n => n + 1); forget('context'); setData(undefined); setContext(undefined); setDepartment(''); setReady(false); };
+  // The preselection goes too: it was chosen under the old scope, and reapplying it on the recovered department would be refused again, in a loop.
+  const deny = () => { setPreset(undefined); contextEpoch.current++; workEpoch.current++; setScope(n => n + 1); forget('context'); setData(undefined); setContext(undefined); setDepartment(''); setReady(false); };
   // A refused read: forget what is shown and read again the departments the person still has.
   const denied = () => { deny(); void load(); void loadContext(''); };
   const load = async () => {
@@ -46,7 +48,7 @@ export function Work({anchor}:{anchor?:{department:string; objective:string; lev
     {uncertain > 0 && <Notice tone="warn">{t('biz.workUncertainNotice', {count: uncertain})}</Notice>}
     <Routing status={data} departments={readable} reload={load} />
     <Requests key={`requests-${scope}`} departments={readable} entries={entries} refresh={refresh} onDenied={denied} />
-    <NewRequest key={`new-${scope}`} context={context} departments={readable} preset={anchor} onDenied={denied} identity={data.identity} department={department} ready={ready}
+    <NewRequest key={`new-${scope}`} context={context} departments={readable} preset={preset} onDenied={denied} identity={data.identity} department={department} ready={ready}
       onDepartment={id => { setDepartment(id); if (id) void loadContext(id); else setReady(false); }}
       onCreated={async () => { setRefresh(n => n + 1); await load(); }} />
   </>;

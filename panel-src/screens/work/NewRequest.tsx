@@ -31,7 +31,8 @@ export function NewRequest({context, departments, preset, identity, department, 
     if (value?.objectiveId === id) setPlan(value);
   };
   // From a lever's detail: its objective and the lever itself come preselected once the department is loaded.
-  useEffect(() => { if (!preset || !ready || applied.current) return; applied.current = true; void chooseObjective(preset.objective).then(() => setAnchor(`lever:${preset.lever}`)); }, [ready]);
+  // Only if that department is the one loaded and the objective is still among the person's own: otherwise the read would be refused.
+  useEffect(() => { if (!preset || !ready || applied.current) return; applied.current = true; if (department !== preset.department || !context.objectives.some(o => o.id === preset.objective)) return; void chooseObjective(preset.objective).then(() => setAnchor(`lever:${preset.lever}`)); }, [ready]);
   const submit = async (event:React.FormEvent) => {
     event.preventDefault(); if (!ready || !department || readOnly) return;
     setBusy(true); setError(''); setCreated('');

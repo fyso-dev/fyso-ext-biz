@@ -144,6 +144,41 @@ test('a lever preselected from the lever detail comes with its objective and is 
   expect(JSON.parse(post[1].body)).toMatchObject({ department: 'd1', objective: 'o1', lever: 'p1' });
 });
 
+const reads = prefix => fakeFetch.mock.calls.filter(([url]) => url.startsWith(`/api/ext/biz/${prefix}`)).length;
+
+test('a preselection whose department was revoked is dropped when access recovers: no objective query and no loop', async () => {
+  route('GET', '/api/ext/biz/work', status());
+  route('GET', '/api/ext/biz/context?department=d1', { error: 'tool_denied' });
+  route('GET', '/api/ext/biz/context?department=', context('d2', [objective]));
+  route('GET', listUrl('d1'), { requests: [], truncated: false });
+  route('GET', listUrl('d2'), { requests: [], truncated: false });
+  route('GET', listUrl(''), { requests: [], truncated: false });
+  const { Work } = await import('../screens/Work');
+  render(<Work anchor={{ department: 'd1', objective: 'o1', lever: 'p1' }} />);
+  await flush(); await flush(); await flush();
+  const form = screen.getByRole('region', { name: t('biz.workNew') });
+  expect(within(form).getByLabelText(t('biz.department')).value).toBe('d2');
+  expect(within(form).getByLabelText(t('biz.workObjective')).value).toBe('');
+  expect(reads('objective')).toBe(0);
+  expect(reads('context')).toBe(2);
+  expect(reads('work')).toBeLessThanOrEqual(2);
+});
+
+test('a preselected objective that is no longer among the department\'s objectives is not applied', async () => {
+  route('GET', '/api/ext/biz/work', status());
+  route('GET', '/api/ext/biz/context?department=d1', context('d1', []));
+  route('GET', listUrl('d1'), { requests: [], truncated: false });
+  route('GET', listUrl(''), { requests: [], truncated: false });
+  const { Work } = await import('../screens/Work');
+  render(<Work anchor={{ department: 'd1', objective: 'o1', lever: 'p1' }} />);
+  await flush(); await flush(); await flush();
+  const form = screen.getByRole('region', { name: t('biz.workNew') });
+  expect(within(form).getByLabelText(t('biz.department')).value).toBe('d1');
+  expect(within(form).getByLabelText(t('biz.workObjective')).value).toBe('');
+  expect(within(form).getByLabelText(t('biz.workAnchor')).value).toBe('');
+  expect(reads('objective')).toBe(0);
+});
+
 test('a new request for this environment keeps its agent; one for the department sends no destination and anchors to a key result or a recurring lever', async () => {
   await setup();
   await flush();
