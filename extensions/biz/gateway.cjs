@@ -39,7 +39,7 @@ function server({env = process.env, auth = store({env}), now = Date.now} = {}) {
       }
       res.writeHead(404).end();
     } catch (error) {
-      const known = ['invalid_origin', 'connection_failed', 'oauth_not_supported', 'registration_failed', 'access_denied', 'remote_unavailable', 'invalid_callback'];
+      const known = ['invalid_origin', 'connection_failed', 'oauth_not_supported', 'registration_failed', 'registration_pending', 'access_denied', 'remote_unavailable', 'invalid_callback'];
       page(res, 502, known.includes(error.message) ? error.message : 'connection_failed');
     }
   });
@@ -97,13 +97,16 @@ if (require.main === module) {
   const socket = process.env.FYSO_EXT_SOCKET, loopback = process.env.FYSO_EXT_LISTEN;
   if (socket || loopback) {
     const api = require('./api.cjs').api();
-    const profiles = require('./profile-session.cjs').profileSessions();
-    const policy = require('./project-policy.cjs').projectPolicy({profiles});
+    // Native sign-in (D113): the bearer sessions of desktop helpers, beside the panel's cookie sessions.
+    const native = require('./native-sign-in.cjs').nativeSessions();
+    const profiles = require('./profile-session.cjs').profileSessions({native});
+    const policy = require('./project-policy.cjs').projectPolicy({profiles, native});
     const mcp = require('./mcp-policy.cjs').mcpPolicy({profiles});
     const handler = async (req, res) => {
       const pathname = new URL(req.url, 'http://localhost').pathname;
       if (req.method === 'POST' && pathname === '/mcp-access/check') return mcp(req, res);
       if (req.method === 'GET' && pathname === '/project-access/check') return policy(req, res);
+      if (await native.handle(req, res)) return;
       if (!await profiles.handle(req, res)) await api(req, res);
     };
     (loopback ? listenLoopback(handler, loopback, process.env.FYSO_EXT_TOKEN) : listenPrivate(handler, socket))

@@ -284,6 +284,7 @@ function setup({env = process.env, root = process.cwd(), access, store, run = de
 
   async function token() {
     try { return await store.profileAccessToken(); } catch (error) {
+      if (error?.message === 'state_unavailable') throw error;   // a failed read of the grant is retryable, not "not connected"
       // The renewal was refused: the credential is spent, the person must authorize again. Not "not connected".
       throw Object.assign(Error(['access_denied', 'invalid_profile_token'].includes(error?.message) ? 'reauthorize_required' : 'not_connected'), {cause: error});
     }
