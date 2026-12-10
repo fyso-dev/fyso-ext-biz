@@ -435,7 +435,13 @@ test('the agent grant is independent of the people\'s sign-in: nothing reads it,
   assert.deepEqual(h.biz.callsTo().filter(call => call.token === 'agent-token'), []);
   assert.deepEqual(h.biz.callsTo('identity').map(call => call.token), ['tok-1']);
   // The agent's own login on the biz. host stays a separate permission of the person's session.
-  assert.equal((await gate('biz', '/login', ana)).status, 403, 'without a session of their own nothing opens: the agent grant does not stand in');
+  // Without a session of their own nothing opens (the agent grant does not stand in): the login is sent to the panel's sign-in,
+  // coming back to itself, and nothing else is answered at all.
+  const noSession = await gate('biz', '/login', ana);
+  assert.equal(noSession.status, 303, 'without a session of their own nothing opens: the agent grant does not stand in');
+  assert.match(noSession.location, /\/api\/ext\/biz\/profile\/login\?return_to=/);
+  assert.equal((await gate('biz', '/callback', ana)).status, 403);
+  assert.equal((await gate('biz', '/login', ana, {method: 'POST'})).status, 403);
   enroll('sub-ana', ['app:panel', 'action:biz:connect-agent']);
   const admin = await signIn(ana);
   assert.equal((await gate('biz', '/login', ana)).status, 204);

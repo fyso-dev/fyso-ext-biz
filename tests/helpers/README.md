@@ -26,6 +26,11 @@ Scripts: `queue(route, ...specs)` one per call then back to default; `always(rou
 `hold(route)` pauses calls until `gate.release()` (single-flight); `person(token, {scenario})` per-token report;
 `revoke(token)` 401s. Specs: `ok(body)`, `http(status[, body])`, `reply(status, body, headers)`, `staleBase(current)`,
 `versionConflict(current)`, `hang()` (honours the AbortSignal), `timedOut()` (immediate TimeoutError), `networkError()`.
+The agent's MCP route (`/mcp`, `/api/mcp`: `initialize`, `tools/list`, `contexto`) answers any token; `biz.expire(token)` makes it answer that token
+`reauthorize_required` (401, or 403 with `biz.reauthorizeStatus = 403`). `biz.consent(authorizationUrl)` is the person's consent: it returns the
+address Biz sends the browser back to (`redirect_uri?code&state`), and the token endpoint then issues a fresh grant (the code is single use and
+bound to client, redirect and PKCE verifier; `biz.strictCodes = true` refuses codes `consent` did not issue). `await serveBiz()` is the same fake on
+loopback HTTP (`biz.url`, `biz.close()`), for what runs as its own process, such as `node extensions/biz/biz.cjs`.
 Setup state: `biz.setup`, `biz.etag`, `biz.recipientList`, `biz.pendingRecipients(n)`, `biz.refreshRefused`.
 
 ## fakeRunner: the `run` and `sleep` of `managed-setup`'s `setup()`
@@ -57,6 +62,7 @@ const project = tempProject(t);                          // removed by t.after; 
 project.writeState({connected: true, version: 'v2'});    // .data/ext/biz/setup.json
 project.makePublisher({commit: 'v3'});                   // .copier-answers.dist.yml + project/distribution.yaml (repo: biz)
 setup({env: project.env, root: project.root, yaml: project.yaml});  // project.yaml: no `yaml` CLI needed
+project.writeAgentGrant({accessToken: 'old'});           // .data/ext/biz/oauth.json, the grant of `biz:check` (readAgentGrant)
 ```
 
 ## harness: all of it wired
