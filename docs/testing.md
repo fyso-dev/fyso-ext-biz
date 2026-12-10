@@ -102,8 +102,15 @@ The local tiers cannot prove production: the local stack uses a fake Fyso and pl
 6. **Read-only member.** On the Teams tab the member sees the teams, disabled actions and a line explaining the read-only access, with no red error.
 7. **Overlapping operations.** While a publish runs, Preview and Disconnect answer that another change is in progress.
 8. **Expired credential.** After the Biz credential expires (8 hours), the panel offers **Authorize again** and the sync resumes after signing in.
+9. **Update waiting for consent.** In a disposable project whose agent grant Biz refuses (`reauthorize_required`), confirm a setup update from the Setup tab. Record, and attach to the pull request:
+   - the hook output `extension installed; team sync pending reauthorization` and the marker `.data/ext/biz/managed-teams-pending.json`;
+   - the Teams tab, the agents, `project/bots/team.yaml`, `project/biz-teams.json` and the team ownership record, unchanged while the marker exists;
+   - after **Authorize again**, a single team sync with the new grant (one `initialize` in the Biz log), the marker gone, and no second `dist:update` in the panel log;
+   - a second consent that finds nothing pending.
 
-Items 4, 5 and 8 depend on Biz, item 3 on the framework release that returns the preview fingerprint.
+   The unit test `panel path` in `tests/managed-teams-reauthorize.test.cjs` covers the same sequence with a counted `dist:update`; this item is the evidence from a real panel run.
+
+Items 4, 5, 8 and 9 depend on Biz, item 3 on the framework release that returns the preview fingerprint.
 
 ## If something fails
 
