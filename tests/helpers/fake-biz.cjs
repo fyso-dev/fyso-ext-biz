@@ -3,7 +3,7 @@
 // projectAccess({transport}) and auth.store({transport}). Bodies follow what the production code
 // parses today (project-access.cjs fetchReport/setupOf/recipients, auth.cjs OAuth) and what the
 // Biz handler sends (ADR 0134: the setup GET/PUT used by the framework's dist.cjs).
-const crypto = require('node:crypto');
+const crypto = require('node:crypto'), nodeHttp = require('node:http');
 const {matches} = require('../../extensions/biz/department-capabilities.cjs');
 
 // Bech32 alphabet (no 1, b, i, o) and exactly 58 characters, as the Biz handler (setup-framework-handler.ts) checks it.
@@ -68,7 +68,7 @@ const timedOut = () => ({kind: 'throw', error: () => new DOMException('The opera
 /** The connection fails: rejects with a TypeError('fetch failed'), like undici. */
 const networkError = (message = 'fetch failed') => ({kind: 'throw', error: () => new TypeError(message)});
 
-const ROUTES = ['identity', 'report', 'decision', 'recipient', 'recipients', 'setup.get', 'setup.put', 'oauth.metadata', 'oauth.register', 'oauth.token', 'method', 'unknown'];
+const ROUTES = ['identity', 'report', 'decision', 'recipient', 'recipients', 'setup.get', 'setup.put', 'oauth.metadata', 'oauth.register', 'oauth.token', 'mcp', 'method', 'unknown'];
 
 function routeOf(method, pathname, query) {
   switch (`${method} ${pathname}`) {
@@ -81,6 +81,7 @@ function routeOf(method, pathname, query) {
   case 'GET /.well-known/oauth-authorization-server': return 'oauth.metadata';
   case 'POST /oauth/register': return 'oauth.register';
   case 'POST /oauth/token': return 'oauth.token';
+  case 'POST /mcp': case 'POST /api/mcp': return 'mcp';
   default: return ALLOWED[pathname] ? 'method' : 'unknown';
   }
 }
@@ -112,6 +113,9 @@ function fakeBiz({url = 'https://biz.test', organization = 'acme', scenario = 'm
   const people = new Map();    // token -> {sub, body}
   const revoked = new Set();
   const issued = new Set();   // tokens the token endpoint handed out or `person` registered
+  const expired = new Set();  // tokens whose grant Biz answers `reauthorize_required` (an expired embedded Fyso credential)
+  const spent = new Set();    // codes already exchanged: a code works once
+  const codes = new Map();    // authorization code -> {clientId, redirectUri, challenge}, from `consent`
   let reportSerial = 1, tokenSerial = 0;
 
   const biz = {
@@ -124,6 +128,10 @@ function fakeBiz({url = 'https://biz.test', organization = 'acme', scenario = 'm
     refreshRefused: false,
     /** true: only tokens the token endpoint issued (or `person` registered) are valid, like the real Biz; false (default): any bearer token is, so tests can say 'tok'. */
     strictTokens: false,
+    /** Status the MCP route answers for an `expire`d token: 401 (default) or 403, always with `{error: 'reauthorize_required'}`. */
+    reauthorizeStatus: 401,
+    /** true: an authorization code the token endpoint did not get from `consent` is refused (400 `invalid_grant`); false (default): any code is accepted. */
+    strictCodes: false,
     /** The published setup `{version, etag, published_at, size, sha256}` the report describes, or null. */
     setup: null,
     /** The bytes `GET .../setup` serves (set by `publish`/PUT). */
@@ -145,6 +153,22 @@ function fakeBiz({url = 'https://biz.test', organization = 'acme', scenario = 'm
   biz.report = (over = {}) => { defaultBody = {...defaultBody, ...over}; return biz; };
   /** Give a token its own person: biz.person('admin-token', {scenario: 'admin', sub: 'p-admin', ...wireOverrides}). */
   biz.person = (token, {scenario: name = 'member', sub = `person-${people.size + 1}`, ...over} = {}) => { people.set(token, {sub, body: {...SCENARIOS[name](), ...over}}); issued.add(token); return biz; };
+  /** After this, the MCP route answers the token `reauthorize_required` (see `reauthorizeStatus`): a grant whose embedded Fyso credential expired. A new grant is only issued through `consent`. */
+  biz.expire = token => { expired.add(token); return biz; };
+  /**
+   * What a person's consent in the browser does: from the authorization address the project opened, the address Biz sends the browser back to
+   * (`redirect_uri?code&state`), or null when Biz refuses it. The code is single use and bound to the client, redirect and PKCE challenge,
+   * and the token endpoint then issues a fresh grant: the new credential is valid on every route, whatever the old one was.
+   */
+  biz.consent = authorizationUrl => {
+    const query = new URL(authorizationUrl).searchParams, redirectUri = query.get('redirect_uri');
+    if (!query.get('client_id') || !redirectUri || query.get('response_type') !== 'code' || query.get('code_challenge_method') !== 'S256' || !query.get('code_challenge')) return null;
+    const code = `code-${codes.size + 1}-${crypto.randomBytes(6).toString('hex')}`;
+    codes.set(code, {clientId: query.get('client_id'), redirectUri, challenge: query.get('code_challenge')});
+    const back = new URL(redirectUri);
+    back.searchParams.set('code', code); back.searchParams.set('state', query.get('state') ?? '');
+    return back.toString();
+  };
   /** After this, the token is answered 401 on every authenticated route (a revoked grant). */
   biz.revoke = token => { revoked.add(token); return biz; };
   /** Change what the report's `etag` says. Without an argument it counts up: e2, e3, ... */
@@ -253,9 +277,34 @@ function fakeBiz({url = 'https://biz.test', organization = 'acme', scenario = 'm
     'oauth.register': call => json(201, {client_id: 'client-1', ...(call.body && typeof call.body === 'object' ? call.body : {}), client_id_issued_at: Math.floor(clock.now() / 1000)}),
     'oauth.token': call => {
       if (call.body?.grant_type === 'refresh_token' && biz.refreshRefused) return json(400, {error: 'invalid_grant', error_description: 'Invalid refresh token'});
+      if (call.body?.grant_type === 'authorization_code') {
+        const issuedFor = codes.get(call.body.code), spentBefore = spent.has(call.body.code);
+        codes.delete(call.body.code); if (issuedFor) spent.add(call.body.code);
+        const verified = issuedFor && issuedFor.clientId === call.body.client_id && issuedFor.redirectUri === call.body.redirect_uri &&
+          crypto.createHash('sha256').update(String(call.body.code_verifier ?? '')).digest('base64url') === issuedFor.challenge;
+        if (!verified && (issuedFor || spentBefore || biz.strictCodes)) return json(400, {error: 'invalid_grant', error_description: 'Invalid authorization code'});
+      }
       const n = ++tokenSerial;
       issued.add(`access-${n}`);
       return json(200, {access_token: `access-${n}`, token_type: 'bearer', expires_in: biz.credentialExpiresIn, scope: 'framework_access', refresh_token: `refresh-${n}`});
+    },
+    // The agent's MCP endpoint (`/mcp` for OAuth grants, `/api/mcp` for personal tokens): the context read of `biz:check` and `biz:context`.
+    mcp: call => {
+      if (expired.has(call.token) || people.get(call.token)?.body.reauthorize_required === true) {
+        return json(biz.reauthorizeStatus, {error: 'reauthorize_required'}, biz.reauthorizeStatus === 401 ? {'WWW-Authenticate': WWW_AUTHENTICATE} : {});
+      }
+      const {id, method, params} = call.body ?? {};
+      if (id === undefined) return reply(202);
+      const answer = result => json(200, {jsonrpc: '2.0', id, result}, method === 'initialize' ? {'Mcp-Session-Id': 'session-1'} : {});
+      const text = data => ({content: [{type: 'text', text: JSON.stringify(data)}]});
+      if (method === 'initialize') return answer({protocolVersion: '2025-03-26', capabilities: {tools: {}}, serverInfo: {name: 'fake-biz', version: '0'}});
+      if (method === 'tools/list') return answer({tools: [{name: 'contexto'}, {name: 'listar_solicitudes'}]});
+      if (method === 'tools/call' && params?.name === 'contexto') {
+        return answer(text(params.arguments?.departamento_id ? {organizacion: organization, departamento: {id: 'd1', nombre: 'Ventas'}, kpis: [], objetivos: []}
+          : {organizacion: organization, departamentos_disponibles: [{id: 'd1', nombre: 'Ventas'}]}));
+      }
+      if (method === 'tools/call' && params?.name === 'listar_solicitudes') return answer(text({local: [], cloud: []}));
+      return json(200, {jsonrpc: '2.0', id, error: {code: -32601, message: 'method_not_found'}});
     },
     method: call => reply(405, {error: 'method_not_allowed'}, {Allow: ALLOWED[call.path]}),
     unknown: () => json(404, {error: 'not_found'}),
@@ -346,6 +395,33 @@ function fakeBiz({url = 'https://biz.test', organization = 'acme', scenario = 'm
   return biz;
 }
 
-Object.assign(fakeBiz, {SCENARIOS, ROUTES, reply, ok, http, staleBase, versionConflict, hang, timedOut, networkError});
+/**
+ * The same fake behind a real loopback HTTP server, for what runs as its own process (`node extensions/biz/biz.cjs`, whose `fetch` is
+ * the global one). Resolves a fakeBiz whose `url` is `http://127.0.0.1:<port>` (HTTP is valid for the Biz origin only on loopback)
+ * with `close()` added; the isolation preload allows loopback connections. `GET /oauth/authorize` answers the approval's 303 for a browser.
+ */
+async function serve(options = {}) {
+  const server = nodeHttp.createServer(async (req, res) => {
+    // The authorization page for a person Biz already knows: it approves at once and sends the browser back (see `biz.consent`), as a browser follows it.
+    if (req.method === 'GET' && req.url.startsWith('/oauth/authorize?')) {
+      const back = biz.consent(`${biz.url}${req.url}`);
+      res.writeHead(back ? 303 : 400, back ? {Location: back} : {'Content-Type': 'application/json'});
+      return res.end(back ? '' : JSON.stringify({error: 'invalid_request'}));
+    }
+    const chunks = [];
+    for await (const chunk of req) chunks.push(chunk);
+    try {
+      const response = await biz.fetch(`${biz.url}${req.url}`, {method: req.method, headers: req.headers, body: chunks.length ? Buffer.concat(chunks) : undefined});
+      res.writeHead(response.status, Object.fromEntries(response.headers));
+      res.end(Buffer.from(await response.arrayBuffer()));
+    } catch { res.destroy(); }
+  });
+  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+  const biz = fakeBiz({...options, url: `http://127.0.0.1:${server.address().port}`});
+  biz.close = () => new Promise(resolve => { server.close(resolve); server.closeAllConnections(); });
+  return biz;
+}
 
-module.exports = {fakeBiz, SCENARIOS, ROUTES, reply, ok, http, staleBase, versionConflict, hang, timedOut, networkError, LIBRE, EQUILIBRADO, VENTAS};
+Object.assign(fakeBiz, {SCENARIOS, ROUTES, serve, reply, ok, http, staleBase, versionConflict, hang, timedOut, networkError});
+
+module.exports = {fakeBiz, serve, SCENARIOS, ROUTES, reply, ok, http, staleBase, versionConflict, hang, timedOut, networkError, LIBRE, EQUILIBRADO, VENTAS};

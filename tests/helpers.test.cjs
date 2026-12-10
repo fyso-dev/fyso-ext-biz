@@ -2,7 +2,7 @@
 // production modules, and one smoke per seam shows a helper driving a real production module.
 const {test} = require('node:test');
 const assert = require('node:assert/strict');
-const fs = require('node:fs'), path = require('node:path');
+const fs = require('node:fs'), path = require('node:path'), crypto = require('node:crypto');
 const {fakeBiz, fakeRunner, fakeClock, tempProject, harness, WINDOWS, CMD, AGE_KEY, PLAN, MACHINE_PATHS, SECRETS} = require('./helpers/index.cjs');
 const {projectAccess} = require('../extensions/biz/project-access.cjs');
 const {store} = require('../extensions/biz/auth.cjs');
@@ -365,6 +365,49 @@ test('fake-biz: a request outside the known routes is a 404 and the organization
   assert.equal((await biz.fetch('/oauth/framework-access', {headers: {Authorization: 'Bearer t'}})).status, 400);
   assert.equal((await biz.fetch('/oauth/framework-access?organization=acme')).status, 401);
   assert.deepEqual(fakeBiz.ROUTES.slice(0, 3), ['identity', 'report', 'decision']);
+});
+
+test('fake-biz: an expired grant is refused on the MCP route until a consent issues a new one', async () => {
+  const biz = fakeBiz();
+  const rpc = (token, method, params, id = 1) => biz.fetch('/mcp', {method: 'POST', headers: {Authorization: `Bearer ${token}`, 'Content-Type': 'application/json'}, body: JSON.stringify({jsonrpc: '2.0', id, method, params})});
+  const answer = async response => (await response.json()).result;
+  assert.equal((await answer(await rpc('any', 'initialize', {}))).protocolVersion, '2025-03-26');
+  assert.deepEqual((await answer(await rpc('any', 'tools/list', {}))).tools.map(tool => tool.name), ['contexto', 'listar_solicitudes']);
+  assert.equal(JSON.parse((await answer(await rpc('any', 'tools/call', {name: 'contexto', arguments: {}}))).content[0].text).organizacion, 'acme');
+  biz.expire('old');
+  for (const status of [401, 403]) {
+    biz.reauthorizeStatus = status;
+    const refused = await rpc('old', 'initialize', {});
+    assert.deepEqual([refused.status, await refused.json()], [status, {error: 'reauthorize_required'}]);
+  }
+  // The consent's code is single use and bound to the client, the redirect and the PKCE verifier; the new grant is valid.
+  const verifier = 'verifier', challenge = crypto.createHash('sha256').update(verifier).digest('base64url');
+  const authorize = `https://biz.test/oauth/authorize?${new URLSearchParams({response_type: 'code', client_id: 'client-1', redirect_uri: 'https://app.test/callback', state: 's', code_challenge: challenge, code_challenge_method: 'S256'})}`;
+  const exchange = (code, over = {}) => biz.fetch('/oauth/token', {method: 'POST', headers: {'Content-Type': 'application/x-www-form-urlencoded'},
+    body: new URLSearchParams({grant_type: 'authorization_code', code, client_id: 'client-1', redirect_uri: 'https://app.test/callback', code_verifier: verifier, ...over}).toString()});
+  const back = new URL(biz.consent(authorize));
+  assert.deepEqual([back.origin + back.pathname, back.searchParams.get('state')], ['https://app.test/callback', 's']);
+  assert.equal((await exchange(back.searchParams.get('code'), {code_verifier: 'other'})).status, 400, 'a wrong verifier burns the code');
+  assert.equal((await exchange(back.searchParams.get('code'))).status, 400, 'single use');
+  const fresh = await (await exchange(new URL(biz.consent(authorize)).searchParams.get('code'))).json();
+  assert.equal((await rpc(fresh.access_token, 'initialize', {})).status, 200);
+  assert.equal((await exchange('made-up')).status, 200, 'codes not from consent are accepted unless strictCodes');
+  biz.strictCodes = true;
+  assert.equal((await exchange('made-up')).status, 400);
+  assert.equal(biz.consent('https://biz.test/oauth/authorize?client_id=x'), null);
+});
+
+test('fake-biz: serve answers over loopback HTTP and temp-project writes the agent grant', async t => {
+  const biz = await fakeBiz.serve();
+  t.after(() => biz.close());
+  assert.match(biz.url, /^http:\/\/127\.0\.0\.1:\d+$/);
+  const metadata = await (await fetch(`${biz.url}/.well-known/oauth-authorization-server`)).json();
+  assert.equal(metadata.token_endpoint, `${biz.url}/oauth/token`);
+  assert.equal(biz.count('oauth.metadata'), 1);
+  const project = tempProject(t, {seed: false, bizUrl: biz.url});
+  assert.equal(project.readAgentGrant(), null);
+  project.writeAgentGrant({accessToken: 'agent-x'});
+  assert.equal(await store({env: project.env}).accessToken(), 'agent-x');
 });
 
 // ---- fake-runner -----------------------------------------------------------------------------------
