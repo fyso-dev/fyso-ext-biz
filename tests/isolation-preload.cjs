@@ -66,6 +66,10 @@ function checkCommand(file, args, options = {}) {
   if (!options.shell && file === process.execPath) return;
   // The team and sync tests load the real YAML parser via the installed CLI's location.
   if (!options.shell && file === 'which' && args.length === 1 && args[0] === 'yaml') return;
+  // The browser regression launches Playwright's own Chromium (from its browsers cache, or the binary FYSO_BIZ_TEST_CHROMIUM names),
+  // which only talks to the test over a pipe and only reaches the test's own loopback server (the project's hosts are mapped to 127.0.0.1).
+  if (!options.shell && process.argv[1] === path.join(root, 'tests/reauthorize-browser.test.cjs') && path.isAbsolute(file) &&
+      /chrom/i.test(path.basename(file)) && (file.split(path.sep).includes('ms-playwright') || file === process.env.FYSO_BIZ_TEST_CHROMIUM)) return;
   const searchPath = options.env?.PATH?.split(path.delimiter)[0];
   // The native dispatch test launches its temporary receipt-printing stub through PATH.
   if (!options.shell && file === 'openmausbot' && process.argv[1] === path.join(root, 'tests/dispatch.test.cjs') &&

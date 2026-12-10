@@ -234,7 +234,17 @@ function failureOf(error, {panel = false} = {}) {
   const said = [code === 'biz_http_error' ? `HTTP ${error.status}` : null, error?.bizCode].filter(Boolean).join(', ');
   return {code, detail: said ? ` (${said})` : ''};
 }
-Object.assign(module.exports, {failureOf});
+/**
+ * How to authorize again, for the failure that needs it: Biz refused the project's OAuth grant with `reauthorize_required`
+ * (its embedded credential expired). The grant is replaced at the project's login (auth.cjs `addresses`); a personal token
+ * has no such page. Null for every other failure, which keeps its code alone.
+ */
+function reauthorizeHint(error, env = process.env) {
+  if (error?.message !== 'access_denied' || error.bizCode !== 'reauthorize_required' || env.BOT_FYSO_BIZ_TOKEN) return null;
+  let login = null; try { login = auth.addresses(env).login; } catch { /* no gateway address */ }
+  return `Fyso Biz: the project's authorization expired. Authorize again at ${login || 'the Fyso Biz page of the panel'} (Connect to Fyso Business), then run this command again.`;
+}
+Object.assign(module.exports, {failureOf, reauthorizeHint});
 
 /**
  * Whether this environment's own connection still reaches Biz, asked live (GET /access on the panel socket; the desktop
@@ -321,6 +331,8 @@ if (require.main === module) (async()=>{
 })().catch(error=>{
   const {code, detail} = failureOf(error, {panel: true});
   console.error(`Fyso Biz: ${code}${error.bot ? ` (${error.bot})` : detail}`);
+  const again = reauthorizeHint(error);
+  if (again) console.error(again);
   // Panel actions read a structured failure from the output.
   if (['teams','team-prepare','team-sync','team-publish','team-propose','team-rename','status','logout'].includes(commandOf(process.argv))) console.log(JSON.stringify({error:code, ...(error.bot && {bot:error.bot}), ...(commandOf(process.argv) === 'teams' && {connection:statusOf()})}));
   else process.exitCode=1;

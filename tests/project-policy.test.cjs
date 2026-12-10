@@ -320,6 +320,25 @@ test('app hosts without a live profile session: 403, and a sign-in redirect to t
   assert.deepEqual(redirects, [[303, `http://panel.project.test:8080/api/ext/biz/profile/login?return_to=${encodeURIComponent('http://omb.project.test:8080/')}`]]);
 });
 
+test('biz. without a live profile session sends the agent login (not the callback) to the sign-in and back to itself', async () => {
+  const root = projectRoot();
+  const answers = async (path, method = 'GET') => {
+    const out = [];
+    const handler = projectPolicy({env: {...env, FYSO_HTTP_PORT: '8080'}, root, profiles: {forUser: () => null}});
+    await handler({headers: {'remote-user': 'ana', 'x-fyso-policy-host': 'biz.project.test', 'x-fyso-policy-path': path, 'x-forwarded-method': method}},
+      {writeHead: (status, headers) => { out.push(status, headers.Location); return {end() {}}; }});
+    return out;
+  };
+  const back = encodeURIComponent('http://biz.project.test:8080/login');
+  assert.deepEqual(await answers('/login'), [303, `http://panel.project.test:8080/api/ext/biz/profile/login?return_to=${back}`]);
+  fs.mkdirSync(path.join(root, 'framework/panel'), {recursive: true});
+  fs.writeFileSync(path.join(root, 'framework/panel/access-api.json'), '{"version":2}\n');
+  assert.deepEqual(await answers('/login'), [303, `http://panel.project.test:8080/extensions/biz/sign-in?auto=1&return_to=${back}`]);
+  assert.deepEqual(await answers('/callback'), [403, undefined]);
+  assert.deepEqual(await answers('/login', 'POST'), [403, undefined]);
+  assert.deepEqual(await answers('/'), [403, undefined]);
+});
+
 test('a frozen project allows reads on app hosts and refuses writes', async () => {
   const frozen = hostPolicy({report: {capabilities: [], frozen: true, admin: false, departments: [], policy: null}});
   assert.equal(await check(frozen.handler, '/', {host: 'omb.project.test'}), 204);
@@ -413,7 +432,8 @@ test('host and path authorization by principal', async t => {
     ['dagu', 'GET', '/',                                [204, 403, 403, 204, 204, 403]],
     ['docs', 'HEAD', '/guide',                          [204, 204, 403, 204, 204, 403]],
     // The agent's connection is the administrator's: members reach the Biz page but not the agent login.
-    ['biz', 'GET', '/login',                            [204, 403, 403, 403, 403, 403]],
+    // A session Biz asks to authorize again is sent to the panel's sign-in, the only way to the agent login.
+    ['biz', 'GET', '/login',                            [204, 403, 403, 403, 403, 303]],
     ['biz', 'GET', '/callback',                         [204, 403, 403, 403, 403, 403]],
     ['biz', 'GET', '/',                                 [403, 403, 403, 403, 403, 403]],
     ['biz', 'GET', '/health',                           [403, 403, 403, 403, 403, 403]],

@@ -39,5 +39,5 @@ function harness(t, {scenario = 'member', grant = true, setupVersion = 'v2', pro
 }
 
 // Spec builders live on the factories to avoid name clashes: fakeBiz.http(503), fakeBiz.hang(), fakeRunner.exit(3), fakeRunner.CMD.publish.
-module.exports = {fakeClock: clock.fakeClock, WINDOWS: clock.WINDOWS, fakeBiz: biz.fakeBiz, fakeRunner: runner.fakeRunner, tempProject: project.tempProject, miniYaml: project.miniYaml, harness,
+module.exports = {fakeClock: clock.fakeClock, WINDOWS: clock.WINDOWS, fakeBiz: biz.fakeBiz, serveBiz: biz.serve, fakeRunner: runner.fakeRunner, tempProject: project.tempProject, miniYaml: project.miniYaml, harness,
   CMD: runner.CMD, AGE_KEY: runner.AGE_KEY, PLAN: runner.PLAN, DRY_RUN: runner.DRY_RUN, PUBLISHED: runner.PUBLISHED, MACHINE_PATHS: runner.MACHINE_PATHS, SECRETS: runner.SECRETS};

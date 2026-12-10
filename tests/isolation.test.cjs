@@ -49,6 +49,11 @@ const processAllowlist = {
     "const {spawn} = require('node:child_process');",
     "spawn(process.execPath, [script, ...args], {cwd, env, stdio: ['ignore', 'pipe', 'pipe']})",
   ],
+  'helpers/reauthorize.cjs': [
+    // The extension's own command in a Node process of its own, against the fake Biz on loopback.
+    "const {execFile} = require('node:child_process');",
+    "execFile(process.execPath, [BIZ_CLI, ...args], {env: {PATH: process.env.PATH, ...(env ?? project.env)}, encoding: 'utf8'},",
+  ],
   'regressions.test.cjs': [
     // Run each mapped Node regression by its exact title with the isolation preload.
     "{spawnSync} = require('node:child_process')",
@@ -60,6 +65,15 @@ const processAllowlist = {
 
 const productionHost = /https:\/\/(?:[\w-]+\.)*fyso\.biz\b|\bapi\.fyso\.dev\b/i;
 const networkAllowlist = {
+  'helpers.test.cjs': [
+    // the fake Biz's own loopback server (127.0.0.1, an ephemeral port)
+    "fetch(`${biz.url}/.well-known/oauth-authorization-server`)",
+  ],
+  'helpers/reauthorize.cjs': [
+    // the project's own login gateway on 127.0.0.1 (an ephemeral port): the person's browser going to /login and back to /callback
+    "fetch(`${base}/login`, {redirect: 'manual'})",
+    "fetch(`${base}/callback${back.search}`, {redirect: 'manual', headers: {cookie: start.headers.get('set-cookie').split(';')[0]}})",
+  ],
   'api.test.cjs': [
     // local unix socket in a temp dir; verifies real file mode
     "http.get({socketPath:socket, path:'/health'}, r => { r.resume(); resolve(r.statusCode); }).on('error', reject)",

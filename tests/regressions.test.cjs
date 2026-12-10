@@ -21,6 +21,7 @@ const regressions = [
   [11, 'panel-src/__tests__/setup.test.jsx', 'regression: a pause always offers a way out (%s)'],
   [11, 'tests/profile-session.test.cjs', 'sign-in saves the replacement credential and resumes the paused setup sync'],
   [12, 'tests/managed-setup-publish.test.cjs', 'regression: extension status picks up a newer version from local distribution answers'],
+  [13, 'tests/reauthorize-recovery.test.cjs', 'regression: a person with no panel session reaches the agent login through the sign-in, and the grant is replaced with no manual step'],
 ];
 
 // The repositories listed here verify their real CLI and service contracts in their own CI.

@@ -901,6 +901,46 @@ test('the reauthorization page shows a localized reason without starting a redir
   }
 });
 
+test('the sign-in page and its button carry a valid return_to to the callback, and drop an invalid one', async () => {
+  const profiles = loginSessions();
+  const back = 'https://biz.demo.test/login';
+  const page = await invoke(profiles, request(`/profile/sign-in?error=reauthorize_required&return_to=${encodeURIComponent(back)}`, 'ana'));
+  assert.equal(page.status, 200);
+  assert.match(page.body, new RegExp(`<form method="post" action="/api/ext/biz/profile/login\\?return_to=${encodeURIComponent(back)}">`));
+  // The button's POST (with or without the reconnect consent) comes back to it.
+  for (const query of [`return_to=${encodeURIComponent(back)}`, `consent=1&return_to=${encodeURIComponent(back)}`]) {
+    const login = await invoke(profiles, request(`/profile/login?${query}`, 'ana', {method: 'POST'}));
+    assert.equal(bizOf(login).searchParams.has('prompt'), query.startsWith('consent'));
+    const state = bizOf(login).searchParams.get('state');
+    const done = await invoke(profiles, request(`/profile/callback?state=${state}&code=c`, 'ana', {cookie: bindingOf(login)}));
+    assert.equal(done.headers.Location, back);
+  }
+  // A target outside the project is not carried: the page and the POST keep the plain behavior.
+  for (const bad of ['https://evil.test/login', '//evil.test/', '/api/ext/biz/profile/login']) {
+    const unsafe = await invoke(profiles, request(`/profile/sign-in?error=reauthorize_required&return_to=${encodeURIComponent(bad)}`, 'ana'));
+    assert.match(unsafe.body, /<form method="post" action="\/api\/ext\/biz\/profile\/login">/);
+    const login = await invoke(profiles, request(`/profile/login?return_to=${encodeURIComponent(bad)}`, 'ana', {method: 'POST'}));
+    const state = bizOf(login).searchParams.get('state');
+    const done = await invoke(profiles, request(`/profile/callback?state=${state}&code=c`, 'ana', {cookie: bindingOf(login)}));
+    assert.equal(done.headers.Location, '/#/extensions/biz/overview', bad);
+  }
+});
+
+test('the sign-in CSP form-action adds only the validated origin the callback returns to, never a wildcard', async () => {
+  const profiles = loginSessions();
+  const formAction = async returnTo => (await invoke(profiles, request(`/profile/sign-in${returnTo === undefined ? '' : `?return_to=${encodeURIComponent(returnTo)}`}`, 'ana')))
+    .headers['Content-Security-Policy'].match(/form-action ([^;]+);/)[1];
+  // Another host of the project: its exact origin (scheme and port included), once.
+  assert.equal(await formAction('https://biz.demo.test/login'), "'self' https://biz.test https://biz.demo.test");
+  assert.equal(await formAction('https://biz.demo.test/a/b?c=d#e'), "'self' https://biz.test https://biz.demo.test");
+  // The panel's own origin (a path or its absolute address), no return_to, or one that is refused: nothing is added.
+  for (const same of ['/#/extensions/biz/overview', 'https://panel.demo.test/x', undefined, 'https://evil.test/login', '//evil.test/', 'https://biz.demo.test.evil.test/', 'http://biz.demo.test/login', 'https://user@biz.demo.test/', '/api/ext/biz/profile/login']) {
+    assert.equal(await formAction(same), "'self' https://biz.test", String(same));
+  }
+  // When Biz itself is the return target its origin is not repeated.
+  assert.equal(await formAction('https://biz.test/x'), "'self' https://biz.test");
+});
+
 test('callback diagnostics distinguish exchange and profile failures, and a new login succeeds', async t => {
   const h = harness(t, {grant: false});
   const events = [];
