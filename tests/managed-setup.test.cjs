@@ -1082,7 +1082,8 @@ test('a team sync waiting for the profile grant keeps the new grant even when th
 test('the setup sync that delivers the teams settles the wait; one that does not leaves it', async t => {
   const pending = require('../extensions/biz/managed-teams-pending.cjs');
   const teams = require('../extensions/biz/managed-teams.cjs'), biz = require('../extensions/biz/biz.cjs');
-  const h = sharedHarness(t);
+  // Already up to date: no update runs, so a marker is not the one a connection hook has just left.
+  const h = sharedHarness(t, {runner: {plan: {...PLAN(), up_to_date: true}}});
   const outcomes = [{managed: true, teams: [{equipoId: 'e1', error: 'apply_failed'}]}, {managed: true, skipped: 'frozen', teams: []},
     {managed: true, unreadable: true, teams: []}, {managed: true, teams: [{equipoId: 'e1', applied: true}]}, {managed: false}];
   t.mock.method(biz, 'token', async () => ({token: 'agent', oauth: true}));
@@ -1099,6 +1100,30 @@ test('the setup sync that delivers the teams settles the wait; one that does not
     assert.equal(pending.read(h.env) === null, settled);
   }
   assert.equal(deliver.mock.callCount(), 5);
+});
+
+test('an update whose hook left the team sync pending reauthorization: the sync does not deliver again nor report it as failed', async t => {
+  const pending = require('../extensions/biz/managed-teams-pending.cjs');
+  const teams = require('../extensions/biz/managed-teams.cjs'), biz = require('../extensions/biz/biz.cjs');
+  const h = sharedHarness(t);
+  fs.writeFileSync(path.join(h.root, '.copier-answers.dist.yml'), '_src_path: gh:acme/setup\n');
+  t.mock.method(biz, 'token', async () => ({token: 'agent', oauth: true}));
+  t.mock.method(biz, 'client', () => ({}));
+  const deliver = t.mock.method(teams, 'deliver', async () => { throw Object.assign(Error('biz_http_error'), {status: 401}); });
+  // `dist:update` runs the extensions' connection hook, which records the wait when Biz asks to authorize again.
+  const run = (command, args, ...rest) => {
+    if (command === 'mise' && args.includes('dist:update')) pending.record('agent', {env: h.env});
+    return h.runner.run(command, args, ...rest);
+  };
+  const managed = setup({env: h.env, root: h.root, access: h.access, store: h.store, run, yaml: h.project.yaml, now: h.clock.now, sleep: h.runner.sleep});
+  h.connect({version: 'v2', etag: null});
+  const result = await managed.sync();
+  assert.equal(result.status, 'applied');
+  assert.equal(result.installed, true, 'the update ran');
+  assert.equal(deliver.mock.callCount(), 0, 'the teams are not requested again with the refused grant');
+  assert.deepEqual([result.teams.skipped, result.teams.teams, result.teams.pending.grant], ['reauthorize_required', [], 'agent']);
+  assert.equal(managed.status().notices.some(notice => notice.kind === 'failed'), false, 'no sync failure next to the pending state');
+  assert.equal(managed.status().teamSyncPending.grant, 'agent', 'the wait stays for the consent to resume');
 });
 
 test('apply cannot restore a setup whose grant and state were removed while it ran', async t => {

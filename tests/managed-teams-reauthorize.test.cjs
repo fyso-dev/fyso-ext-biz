@@ -20,9 +20,10 @@ const exported = ({equipo_id: id, nombre}) => ({equipo: {id, version: 3}, paquet
  * `accepted` holds the agent access tokens Biz still honours and `acceptedProfile` the profile ones; every
  * other bearer is answered 401. `refresh` decides how the token endpoint answers a refresh_token grant.
  */
-async function fakeBiz({accepted = [], acceptedProfile = [], refresh = 'ok', trustRenewed = true, unauthorized = 'reauthorize_required', initialize = null, organization = ORG, flagged = [], teams = false, refuseExport = [], refuseTeams = [], packages = false} = {}) {
+async function fakeBiz({accepted = [], acceptedProfile = [], refresh = 'ok', trustRenewed = true, unauthorized = 'reauthorize_required', initialize = null, organization = ORG, flagged = [], teams = false, refuseExport = [], refuseTeams = [], packages = false, dropExport = [], refuseInitializeAfter = null} = {}) {
+  // `dropExport` cuts the connection on the first export of those teams; `refuseInitializeAfter: n` answers every `initialize` after the n-th with the 401.
   // `teams` lists the departments' teams (`true`: just e2); `refuseTeams` narrows `refuseExport` to those teams; `packages` makes every export carry a package.
-  const state = {refuseExport: new Set(refuseExport), refuseTeams: new Set(refuseTeams), teams: teams === true ? [{equipo_id: 'e2', nombre: 'Ventas'}] : teams, accepted: new Set(accepted), acceptedProfile: new Set(acceptedProfile), refresh, trustRenewed, unauthorized, initialize, organization, flagged: new Set(flagged), log: [], issued: 0};
+  const state = {refuseExport: new Set(refuseExport), refuseTeams: new Set(refuseTeams), dropExport: new Set(dropExport), refuseInitializeAfter, teams: teams === true ? [{equipo_id: 'e2', nombre: 'Ventas'}] : teams, accepted: new Set(accepted), acceptedProfile: new Set(acceptedProfile), refresh, trustRenewed, unauthorized, initialize, organization, flagged: new Set(flagged), log: [], issued: 0};
   const count = what => state.log.filter(entry => entry.what === what).length;
   const server = http.createServer((req, res) => {
     let raw = '';
@@ -59,10 +60,12 @@ async function fakeBiz({accepted = [], acceptedProfile = [], refresh = 'ok', tru
         const message = JSON.parse(raw || '{}');
         state.log.push({what: message.method, bearer});
         if (!state.accepted.has(bearer)) return send(401, {error: state.unauthorized});
+        if (message.method === 'initialize' && state.refuseInitializeAfter !== null && count('initialize') > state.refuseInitializeAfter) return send(401, {error: state.unauthorized});
         if (message.method === 'initialize' && state.initialize) return send(state.initialize.status, state.initialize.body);
         if (message.method === 'notifications/initialized') return send(202);
         // A team's own request can be refused after `initialize` went through.
         const team = message.params?.arguments?.equipo_id;
+        if (message.params?.name === 'exportar_equipo' && state.dropExport.delete(team)) return req.socket.destroy();
         if (message.params?.name === 'exportar_equipo' && state.refuseExport.has(bearer) && (!state.refuseTeams.size || state.refuseTeams.has(team))) return send(401, {error: state.unauthorized});
         const result = {
           initialize: {protocolVersion: '2025-03-26', capabilities: {}},
@@ -353,6 +356,37 @@ test('two teams: Biz refusing the grant on the second one leaves the first one, 
   assert.equal(ok.pending(), null);
   assert.deepEqual(done.result.teams.map(team => [team.equipoId, team.department, team.applied]), [['e1', 'Ventas', true], ['e2', 'Soporte', true]]);
   assert.deepEqual(fs.readdirSync(AGENTS(ok.root)).sort(), ['Soporte.md', 'Ventas.md']);
+});
+
+test('two teams: nothing reaches Biz once the first team is written (no second initialize, no live retry of a prefetched failure)', async t => {
+  const {retryUnreachable} = require('../extensions/biz/managed-teams.cjs');
+  const runWithoutWait = work => runHook(work, {deliverTeams: options => require('../extensions/biz/managed-teams.cjs').deliver({...options, git: cleanGit,
+    tpl: teamsTpl(work.root), actions: teamsActions(work.root), retryPull: run => retryUnreachable(run, {wait: 0, sleep: async () => {}})})});
+
+  // (a) Biz would refuse a second `initialize`: the pull of each team no longer asks for one, so both teams are delivered.
+  const second = await fakeBiz({accepted: ['stale'], acceptedProfile: ['profile-stale'], teams: TWO, packages: true, refuseInitializeAfter: 1});
+  t.after(() => second.close());
+  const first = workspace(t, second);
+  const done = await runWithoutWait(first);
+  assert.equal(done.code, 0, done.lines.join('\n'));
+  assert.equal(first.pending(), null);
+  assert.equal(second.count('initialize'), 1, 'one initialize for the whole delivery');
+  assert.deepEqual(done.result.teams.map(team => [team.equipoId, team.applied]), [['e1', true], ['e2', true]]);
+
+  // (b) The second team's export fails to connect and its retry is refused: still one wait, and the first team was never written.
+  const refused = await fakeBiz({accepted: ['stale'], acceptedProfile: ['profile-stale'], teams: TWO, packages: true, dropExport: ['e2'], refuseExport: ['stale'], refuseTeams: ['e2'], refresh: 'refused'});
+  t.after(() => refused.close());
+  const work = workspace(t, refused);
+  const before = work.digest();
+  const output = await runWithoutWait(work);
+  assert.equal(output.code, 0, output.lines.join('\n'));
+  assert.doesNotMatch(output.lines.join('\n'), /managed teams failed|apply_failed|connection_failed/);
+  assert.equal(output.result.pending.grant, 'agent');
+  assert.equal(work.pending().grant, 'agent');
+  assert.deepEqual(work.digest(), before, 'the first team did not change the team file, the ownership or the pulled versions');
+  assert.equal(fs.existsSync(AGENTS(work.root)), false, 'no agent file of either team was written');
+  assert.equal(refused.count('initialize'), 1, 'no initialize after the first request');
+  assert.equal(refused.log.filter(entry => entry.what === 'tools/call').length, 5, 'departments, versions, e1, e2 and the retry of e2: all before anything was applied');
 });
 
 test('failures that are not a refused grant still fail the hook', async t => {

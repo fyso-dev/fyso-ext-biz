@@ -157,22 +157,23 @@ async function deliver({mcp, root, env = process.env, tpl, helper, actions, git,
     if (current) { owned.set(entry[0], record.bots || []); results.push({equipoId: team.equipoId, department: entry[0], version: record.version, applied: false}); }
     else todo.push(team);
   }
-  // Every team's package is requested before the first one is applied: Biz can refuse the grant on any of
-  // them, and a refusal must leave the project as it was. A pull writes the agents and each apply builds on
-  // the team file the previous one left, so the pulls themselves stay one per team; each consumes its
-  // package (or its error, which the pull's own retry then handles) from here, once.
+  // Every team's package is requested, with the pull's own single retry, before the first one is applied: Biz
+  // can refuse the grant on any of them, and a refusal must leave the project as it was. A pull writes the
+  // agents and each apply builds on the team file the previous one left, so the pulls themselves stay one per
+  // team; each reads its package (or its error) from here, as often as it asks, and never reaches the network
+  // (`mcp` is already initialized).
   const exported = new Map();
   for (const team of todo) {
-    try { exported.set(team.equipoId, {value: await mcp.call('exportar_equipo', {equipo_id: team.equipoId})}); }
+    try { exported.set(team.equipoId, {value: await retryPull(() => mcp.call('exportar_equipo', {equipo_id: team.equipoId}))}); }
     catch (error) {
       if (rejectGrant && refusedGrant(error)) throw error;
-      exported.set(team.equipoId, {error});
+      // Already retried above: the pull's own retry must not wait and ask again for the same answer.
+      exported.set(team.equipoId, {error: Object.assign(error, {retried: true})});
     }
   }
-  const download = {initialize: () => mcp.initialize(), call: (name, args) => {
+  const download = {initialize: async () => {}, call: (name, args) => {
     const fetched = name === 'exportar_equipo' ? exported.get(String(args?.equipo_id)) : undefined;
     if (!fetched) return mcp.call(name, args);
-    exported.delete(String(args.equipo_id));
     return fetched.error ? Promise.reject(fetched.error) : Promise.resolve(fetched.value);
   }};
   let ownershipWritten = false;
@@ -273,7 +274,7 @@ function deliveryError(error) {
 async function retryUnreachable(run, {wait = 2000, sleep = ms => new Promise(r => setTimeout(r, ms))} = {}) {
   try { return await run(); }
   catch (error) {
-    if (error.message !== 'connection_failed') throw error;
+    if (error.message !== 'connection_failed' || error.retried) throw error;
     console.error('Fyso Biz: managed teams: Fyso Biz did not answer; trying once more');
     await sleep(wait);
     return run();

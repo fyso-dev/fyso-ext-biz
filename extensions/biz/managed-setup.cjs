@@ -492,7 +492,7 @@ function setup({env = process.env, root = process.cwd(), access, store, run = de
     const withdrawIds = candidates.map(team => team.equipoId);
     let teams = null;
     try {
-      teams = deliverTeams ? await deliverTeams({bearer, withdrawIds}) : await defaultTeams(bearer, withdrawIds);
+      teams = deliverTeams ? await deliverTeams({bearer, withdrawIds}) : await defaultTeams(bearer, withdrawIds, installedNow);
     } catch (error) {
       teams = {error: String(error.message).slice(0, 100), ...(error.bizCode && {bizCode: error.bizCode})};
     }
@@ -522,7 +522,12 @@ function setup({env = process.env, root = process.cwd(), access, store, run = de
   }
 
   /** Managed teams with the agent grant (Biz MCP) and the profile token as the access guard. */
-  async function defaultTeams(bearer, withdrawIds) {
+  async function defaultTeams(bearer, withdrawIds, installedNow = false) {
+    // The update this run installed had its connection hook leave the sync waiting for a reauthorization: delivering
+    // again now would be refused the same way and read as a failure. The consent resumes it (managed-teams-pending.cjs);
+    // nothing is retired meanwhile (skipped, like any guard that blocks delivery).
+    const waiting = installedNow ? pendingTeams.read(env) : null;
+    if (waiting) return {managed: true, skipped: 'reauthorize_required', pending: waiting, teams: []};
     const biz = require('./biz.cjs');
     let credential;
     try { credential = await biz.token(env); } catch { return {skipped: 'agent_not_connected'}; }
