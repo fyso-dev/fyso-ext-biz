@@ -7,11 +7,16 @@
 // each step carries are the ones Caddy/Tinyauth forward, not ones the test makes up.
 //   managed: the extension's own session names the person (`/session/check` supplies Remote-User, Remote-Groups).
 //   local:   Tinyauth names the person (its Remote-User on every request, panel publication keeps it); the session is bound to it.
+//   no Biz:  the last test, an environment with no Biz organization or publication: Tinyauth's login opens everything, as before.
 // /api/session is the framework's endpoint, not this repository's: the stand-in answers it with the Remote-User the gateway
 // would hand it, and docs/testing.md lists the manual checks with the real clients.
 const {test} = require('node:test');
 const assert = require('node:assert/strict');
 const http = require('node:http');
+const fs = require('node:fs');
+const os = require('node:os');
+const path = require('node:path');
+const {bizManaged} = require('../extensions/biz/web-identity.cjs');
 const {profileSessions} = require('../extensions/biz/profile-session.cjs');
 const {projectPolicy} = require('../extensions/biz/project-policy.cjs');
 const {mcpPolicy} = require('../extensions/biz/mcp-policy.cjs');
@@ -231,4 +236,48 @@ test('managed mode: two windows of one person hold their own sessions, and omb. 
   assert.ok(a.panelToken && a.panelToken === a.ombToken, 'window one decides with its own grant on both hosts');
   assert.ok(b.panelToken && b.panelToken === b.ombToken, 'window two decides with its own grant on both hosts');
   assert.notEqual(a.panelToken, b.panelToken);
+});
+
+test('an environment without Biz keeps opening with its local Tinyauth account, through both client entry points', async t => {
+  const env = {FYSO_WEB_DOMAIN: DOMAIN, FYSO_WEB_SCHEME: 'https', FYSO_BIZ_URL: 'https://biz.test', FYSO_DATA: fs.mkdtempSync(path.join(os.tmpdir(), 'local-'))};
+  t.after(() => fs.rmSync(env.FYSO_DATA, {recursive: true, force: true}));
+  assert.equal(bizManaged(env), false);
+  const profiles = profileSessions({env, auth: {}, access: {}});
+  const policy = projectPolicy({env, profiles, access: {}, root: env.FYSO_DATA});
+  const server = http.createServer(panelHandler({api: (req, res) => res.writeHead(404).end(), profiles, policy, mcp: mcpPolicy({env, profiles, access: {}})}));
+  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+  t.after(() => server.close());
+  const {port} = server.address();
+  const admin = {'remote-user': 'admin', 'remote-email': 'admin@demo.test', 'remote-name': 'Admin'};
+
+  // Caddy's part: Tinyauth's Remote-User on every request, the policy, then the extension's route or the upstream.
+  const through = async (who, host, {method = 'GET', path: urlPath = '/'} = {}) => {
+    const cookie = who.cookies(host);
+    const pathname = urlPath.split(/[?#]/)[0];
+    const forwarded = {'x-forwarded-method': method, 'x-forwarded-host': host, 'x-forwarded-uri': urlPath, ...(cookie && {cookie}), ...admin};
+    const finish = response => { who.store(host, response.headers['set-cookie']); return response; };
+    const verdict = await send(port, {path: '/project-access/check', headers: {...forwarded, 'x-fyso-policy-host': host, 'x-fyso-policy-path': pathname}});
+    if (verdict.status < 200 || verdict.status > 299) return finish(verdict);
+    const route = host === PANEL && EXTENSION_ROUTES.map(([pattern, to]) => pattern.exec(pathname) && to(pattern.exec(pathname))).find(Boolean);
+    if (route) return finish(await send(port, {method, path: route + urlPath.slice(pathname.length), headers: {...(cookie && {cookie}), ...admin}}));
+    return {status: 200, headers: {}, body: '', json: () => ({host, user: admin['remote-user']})};
+  };
+
+  // Fyso Desktop: the panel window opens, the app's Biz entry points are not there.
+  const desktop = client();
+  assert.equal((await through(desktop, PANEL, {path: '/'})).status, 200);
+  assert.equal((await through(desktop, PANEL, {path: '/api/session'})).json().user, 'admin');
+  assert.equal((await through(desktop, PANEL, {path: '/api/omb/bots'})).status, 200);
+  assert.equal((await through(desktop, PANEL, {method: 'POST', path: `/api/ext/biz/profile/handoff?redirect_uri=${encodeURIComponent(REDIRECT)}`})).status, 404);
+  assert.equal((await through(desktop, PANEL, {path: '/api/ext/biz/profile/status'})).status, 404);
+  assert.equal((await through(desktop, PANEL, {path: '/api/panel-access'})).status, 204);
+  assert.equal(desktop.cookies(PANEL), '', 'no Biz cookie is set');
+
+  // Herdr: omb. opens for the local account, with no detour through sign-in or Biz.
+  const herdr = client();
+  const landing = await through(herdr, OMB, {path: '/'});
+  assert.equal(landing.status, 200);
+  assert.equal(landing.json().user, 'admin');
+  assert.equal((await through(herdr, OMB, {path: '/api/bots'})).status, 200);
+  assert.equal(herdr.cookies(OMB), '', 'no Biz cookie is set');
 });
