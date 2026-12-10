@@ -7,8 +7,9 @@
 // no token: opening a session needs the person's cookie or remote MCP token.
 // Next to the sessions, a refresh rotation (native sign-in) leaves one `<remote index>.rotation.json`: the pair being
 // handed out, sealed under a key derived from the old refresh token's digest (same invariant: the folder alone yields no token).
-// It outlives the exchange response (the client may never receive it) and is removed once the client uses the new pair, or when
-// the old session's lifetime ends (its `endsAt`).
+// It is removed, durably, before the exchange answers 200 (that is what spends the old refresh token); one that is still there
+// belongs to a refresh that never answered, and the retry with the old refresh token finishes it. An expired one (the old
+// session's `endsAt`) is dropped.
 // Without a folder (`dir` null) nothing is written: sessions live in the caller's memory only.
 const fs = require('node:fs'), path = require('node:path'), crypto = require('node:crypto');
 const {readText, listNames} = require('./read-state.cjs');
@@ -184,11 +185,19 @@ function profileStore({dir, now = Date.now}) {
         return {endsAt: record.endsAt, old: record.old, next: record.next, pair};
       } catch { return null; }
     },
-    /** Remove a rotation record durably (delete, fsync the folder); throws when that fails. */
-    removeRotation(remote) {
+    /** Remove a rotation record durably (delete, fsync the folder); throws when that fails. Then, with `restore` (the default), the record stays:
+     *  when the delete had already taken effect it is put back as it was (best effort, not fsynced: a record that does not survive reads as "none",
+     *  never as a pair). Without it the record is only dropped, as when a record that could not be written is cleaned up. */
+    removeRotation(remote, {restore = true} = {}) {
       if (!dir) return;
-      fs.rmSync(rotationFile(remote), {force: true});
-      syncFolder();
+      const target = rotationFile(remote), text = restore ? slurp(target) : null;
+      try {
+        fs.rmSync(target, {force: true});
+        syncFolder();
+      } catch (error) {
+        if (text !== null) try { if (!fs.existsSync(target)) fs.writeFileSync(target, text, {mode: 0o600}); } catch { /* the retry finds no record */ }
+        throw error;
+      }
     },
     /** The pending rotations in the folder, from their plaintext part (no token): `{remote, endsAt, old, next}`; malformed ones have `endsAt` 0 and no indexes. Throws when the folder or a record cannot be read: a failed listing is not "no rotations". */
     rotations() {

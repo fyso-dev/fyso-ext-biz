@@ -36,14 +36,32 @@ const sha256 = value => createHash('sha256').update(value).digest('hex');
 
 const fail = (status, error) => Object.assign(Error(error), {status, expose: error});
 
-// A fixed window: at most `max` calls per `ms` (the route is public, so one bucket for everybody).
-function limiter(max, ms, now) {
-  let start = 0, count = 0;
-  return () => {
-    if (now() - start >= ms) { start = now(); count = 0; }
-    return ++count <= max;
+const CLIENT_IP = 'x-fyso-client-ip';
+const LIMIT_KEYS = 4096;
+
+// A fixed window per client: at most `max` calls per `ms` for each key. The routes are public, so the quota is per client origin, as the
+// gateway verified it (native-sign-in.caddy sets X-Fyso-Client-Ip from the connection, overwriting what the client sent): one client
+// exhausting its quota never stops the others. A call without a key (no gateway, a direct socket) shares one bucket. Memory is bounded:
+// expired windows are pruned, and at `keys` entries the oldest window is evicted.
+function limiter(max, ms, now, keys = LIMIT_KEYS) {
+  const windows = new Map();   // key -> {start, count}; oldest window first (a reset window is re-inserted)
+  return key => {
+    const at = now();
+    for (const [name, window] of windows) { if (at - window.start >= ms) windows.delete(name); else break; }
+    let window = windows.get(key);
+    if (!window) {
+      if (windows.size >= keys) windows.delete(windows.keys().next().value);
+      windows.set(key, window = {start: at, count: 0});
+    }
+    return ++window.count <= max;
   };
 }
+
+/** The client key of a request: the gateway's X-Fyso-Client-Ip, or null when it carries none. */
+const clientOf = req => {
+  const value = req?.headers?.[CLIENT_IP];
+  return typeof value === 'string' && value ? value.slice(0, 64) : null;
+};
 
 /** The bearer token of a request, or null when it carries none of this form. */
 function bearerOf(req) {
@@ -63,38 +81,22 @@ function nativeSessions({env = process.env, auth, access, now = Date.now, transp
   const cache = new Map();      // index -> session (the file is the truth; this saves a decrypt per request)
   const renewing = new Map();   // index -> Promise: one Biz refresh at a time, Biz rotates refresh tokens
   const refreshing = new Set(); // refresh digests being spent: a second request with the same one is refused
-  const ended = new Set();      // indexes of sessions dropped here, or with a rotation pending (their bearer is refused for good): an in-flight renewal must not bring them back
+  const ended = new Set();      // indexes of sessions dropped here, or with a rotation record (their bearer is refused for good): an in-flight renewal must not bring them back
   const undone = new Map();     // index -> session whose file logout could not make unopenable: the next logout retries it
   const tokenLimit = limiter(30, 60_000, now), logoutLimit = limiter(60, 60_000, now);
 
-  const pending = new Map();    // new session index -> remote index of the rotation record that holds its pair, until the helper is known to have it
-
-  /** The helper has the pair once it uses it (the new access token opens, or the new refresh token is spent): the record can go.
-   *  Not best effort: while the record is on disk the old refresh token still recovers the pair (`complete`, also after a restart), so
-   *  the first use is confirmed only once its removal is durable. A failure is a retryable 500 and `pending` stays: the next use retries. */
-  function settle(index) {
-    const remote = pending.get(index);
-    if (remote === undefined) return;
-    try { sessions.removeRotation(remote); } catch { throw fail(500, 'server_error'); }
-    pending.delete(index);
-  }
-  function unpend(remote) {
-    for (const [index, owner] of pending) if (owner === remote) pending.delete(index);
-  }
-
-  // A rotation record on disk means its old session must never open again, whatever state the old file is in. Where the new
-  // session is there, the old file can go now. The record stays until the helper uses the new pair (or the old session would have
-  // ended): it holds the pair of a response the helper may never have received.
-  // Until this has completed nothing may be confirmed, spent or accepted: a failed listing is not "no rotations pending" (the first use
-  // of a new bearer would be confirmed without removing its record, and the old refresh token would keep returning the pair). A failure
-  // is a retryable 500 on every request that depends on it, and the next request retries it. Idempotent (it only adds to `pending`, `ended`).
+  // A rotation record on disk means a refresh that never answered 200 (the record is removed, durably, before every 200): its old session
+  // must never open again, whatever state the old file is in. Where the new session is there, the old file can go now. The record stays:
+  // the retry with the old refresh token finishes the rotation (`complete`) and returns the pair nobody received.
+  // Until this has completed nothing may be accepted: a failed listing is not "no rotations pending" (the old bearer of a half-done
+  // rotation would open again). A failure is a retryable 500 on every request that depends on it, and the next request retries it.
+  // Idempotent (it only adds to `ended`).
   let recovered = false;
   function recover() {
     if (recovered) return;
     try {
       for (const rotation of sessions.rotations()) {
         if (!rotation.old) continue;
-        pending.set(rotation.next, rotation.remote);
         ended.add(rotation.old);
         if (sessions.exists(rotation.next)) try { sessions.discard(rotation.old); } catch { /* the next refresh with the old token retries it */ }
       }
@@ -131,11 +133,11 @@ function nativeSessions({env = process.env, auth, access, now = Date.now, transp
     }
     // Rotations past their end (or malformed) can no longer be completed: drop them.
     try {
-      for (const rotation of sessions.rotations()) if (rotation.endsAt <= now()) try { sessions.removeRotation(rotation.remote); unpend(rotation.remote); } catch { /* the next sweep retries */ }
+      for (const rotation of sessions.rotations()) if (rotation.endsAt <= now()) try { sessions.removeRotation(rotation.remote); } catch { /* the next sweep retries */ }
     } catch { /* a listing that fails drops nothing: the next sweep retries */ }
   }
 
-  /** The session of an opaque access token, or null: unknown, ended or past its access lifetime. Throws a retryable 500 while the startup recovery has not completed, when a file cannot be read, or when the first use of a new pair cannot be made durable (`settle`). */
+  /** The session of an opaque access token, or null: unknown, ended or past its access lifetime. Throws a retryable 500 while the startup recovery has not completed or when a file cannot be read. */
   function lookup(token) {
     if (!enabled || typeof token !== 'string' || !OPAQUE.test(token)) return null;
     recover();
@@ -145,7 +147,6 @@ function nativeSessions({env = process.env, auth, access, now = Date.now, transp
     if (!session) return null;
     if (session.endsAt <= now()) { drop(session); return null; }
     if (!(session.bearerExpiresAt > now())) return null;
-    settle(index);   // the helper holds the new pair: its rotation record is no longer needed, and must be gone before this use is confirmed
     cache.set(index, session);
     return session;
   }
@@ -206,15 +207,15 @@ function nativeSessions({env = process.env, auth, access, now = Date.now, transp
     return session;
   }
 
-  /** The live session a request's bearer opens, with a usable Biz token, or null. May throw when Biz cannot be reached, or when the first use of a new pair cannot be made durable (a retryable error: callers answer 5xx). */
+  /** The live session a request's bearer opens, with a usable Biz token, or null. May throw when Biz cannot be reached or a file cannot be read (a retryable error: callers answer 5xx). */
   async function current(req) {
     const token = bearerOf(req);
     const session = token && lookup(token);
     return session ? fresh(session) : null;
   }
 
-  async function exchange(body) {
-    if (!tokenLimit()) throw fail(429, 'rate_limited');
+  async function exchange(body, client) {
+    if (!tokenLimit(client)) throw fail(429, 'rate_limited');
     recover();
     if (body.grant_type === 'refresh_token') return refresh(body.refresh_token);
     if (body.grant_type !== undefined && body.grant_type !== 'authorization_code') throw fail(400, 'unsupported_grant_type');
@@ -250,22 +251,24 @@ function nativeSessions({env = process.env, auth, access, now = Date.now, transp
     return issued.body;
   }
 
-  /** Finish a rotation whose record is pending, with the old refresh token that opened it: the new session there, the old gone, and the same pair returned. Idempotent; any failure is a 500 that leaves the record.
-   *  The record is not removed here: the helper may lose this response too. It goes once the new pair is used (`settle`) or the old session's lifetime ends (`sweep`). */
+  /** Finish a rotation whose record is on disk, with the old refresh token that opened it: the new session there, the old gone, the record
+   *  removed durably, and the pair returned. The record means an earlier attempt never answered 200 (the helper holds no pair), so this
+   *  answer is the one that spends the old refresh token: the record goes before it is sent, and nothing recovers the pair afterwards.
+   *  Idempotent until then; any failure (a record that cannot be removed included) is a 500 that leaves the record for the next retry. */
   function complete(digest, rotation) {
     const {pair} = rotation, remote = sessions.remoteIndex(digest);
+    ended.add(rotation.old);
+    cache.delete(rotation.old);
     try {
       if (!sessions.fromCookie(pair.access_token)) {
         // The new session never made it: the old one is still there (it goes only after the new one), so recreate it with the same pair.
         const old = sessions.fromRemote(digest);
-        if (!old) { sessions.removeRotation(remote); unpend(remote); throw fail(400, 'invalid_grant'); }   // nothing left to recreate it from
+        if (!old) { sessions.removeRotation(remote); throw fail(400, 'invalid_grant'); }   // nothing left to recreate it from
         issue(carry(old), pair);
       }
       sessions.discard(rotation.old);
+      sessions.removeRotation(remote);
     } catch (error) { throw error.expose ? error : fail(500, 'server_error'); }
-    pending.set(rotation.next, remote);
-    ended.add(rotation.old);
-    cache.delete(rotation.old);
     return pair;
   }
 
@@ -281,24 +284,22 @@ function nativeSessions({env = process.env, auth, access, now = Date.now, transp
       if (rotation && rotation.endsAt > now()) return complete(digest, rotation);
       const session = enabled ? sessions.fromRemote(digest) : null;
       if (!session || ended.has(session.index) || session.endsAt <= now()) { if (session) drop(session); throw fail(400, 'invalid_grant'); }
-      settle(session.index);   // spending the new refresh token shows the helper holds that pair: its rotation record must go first (a failure is a 500 before anything is spent)
       let live;
       try { live = await fresh(cache.get(session.index) ?? session); } catch { throw fail(502, 'server_error'); }
       if (!live || ended.has(live.index)) throw fail(400, 'invalid_grant');
       // The opaque refresh token is single-use: the first spend replaces the session, a replay finds nothing.
-      // Three steps, with a write-ahead record (profile-store.cjs) of the pair and of both sessions: 1. the record durable (a failure
-      // here changes nothing: the old session stays usable), 2. the new session durable, 3. the old one unopenable.
-      // From the record on, the old bearer is refused and any failure answers 500 leaving the record: the retry with the same refresh
-      // token finishes the rotation and returns the same pair (see `complete`). The new session is never deleted on an error path.
-      // The record outlives the response (the helper may never receive it): it is removed once the helper uses the new pair (`settle`),
-      // or when the old session would have ended (`endsAt` is the old one's, `sweep` drops it). Until then a retry with the old
-      // refresh token returns the same pair; it never reactivates the old session nor mints a second pair.
+      // Four steps, with a write-ahead record (profile-store.cjs) of the pair and of both sessions: 1. the record durable (a failure
+      // here changes nothing: the old session stays usable), 2. the new session durable, 3. the old one unopenable, 4. the record removed,
+      // durably: that is the spend, and it happens before the 200. We keep no copy of a pair after answering it, so a helper that loses
+      // the 200 has nothing to recover: the old refresh token is `invalid_grant` from then on (here and after a restart) and it signs in again.
+      // From the record on, the old bearer is refused and any failure (the removal of the record included) answers 500 leaving the
+      // record: the helper never got a 200, and the retry with the same refresh token finishes the rotation and returns the same pair
+      // (see `complete`). The new session is never deleted on an error path.
       const body = mint(), remote = sessions.remoteIndex(digest), next = sessions.cookieIndex(body.access_token);
       try {
         sessions.writeRotation(digest, {endsAt: live.endsAt, old: live.index, next, pair: body});
-        pending.set(next, remote);   // from here the record is on disk: the first use of the new pair settles it, whatever happens below
       } catch {
-        try { sessions.removeRotation(remote); } catch { /* a record that survives is finished by the retry */ }
+        try { sessions.removeRotation(remote, {restore: false}); } catch { /* a record that survives is finished by the retry */ }
         throw fail(500, 'server_error');
       }
       // The Biz access token moves to the new session: it is not invalidated here.
@@ -307,13 +308,14 @@ function nativeSessions({env = process.env, auth, access, now = Date.now, transp
       try {
         issue(carry(live), body);
         sessions.discard(live.index);
+        sessions.removeRotation(remote);
       } catch { throw fail(500, 'server_error'); }
       return body;
     } finally { refreshing.delete(digest); }
   }
 
   async function logout(req) {
-    if (!logoutLimit()) throw fail(429, 'rate_limited');
+    if (!logoutLimit(clientOf(req))) throw fail(429, 'rate_limited');
     recover();
     const token = bearerOf(req);
     // A session whose earlier logout failed is already ended in memory: the same bearer retries making it durable.
@@ -376,7 +378,7 @@ function nativeSessions({env = process.env, auth, access, now = Date.now, transp
           'Remote-Email': headerText(session.subject), 'Remote-Groups': headerText(session.organization || '')}), true;
       }
       if (pathname === '/native/discovery' && req.method === 'GET') return send(200, await discovery()), true;
-      if (pathname === '/native/token' && req.method === 'POST') return send(200, await exchange(await readJson(req))), true;
+      if (pathname === '/native/token' && req.method === 'POST') return send(200, await exchange(await readJson(req), clientOf(req))), true;
       if (pathname === '/native/logout' && req.method === 'POST') return await logout(req), send(204), true;
       send(404);
     } catch (error) {

@@ -2,11 +2,14 @@
 # document a desktop helper reads first, the code exchange and the logout. The extension answers
 # each itself (native-sign-in.cjs): the exchange is the sign-in, and the logout carries the very
 # bearer it revokes. `route` keeps them ahead of the panel's `handle` blocks.
+# These routes are public, so the extension rate limits them per client. `request_header` sets (overwrites) X-Fyso-Client-Ip
+# with {client_ip}, which Caddy resolves from the connection and the server's trusted_proxies, so a client cannot choose its key.
 @bizNativeDiscovery {
 	method GET
 	path /.well-known/fyso-native-sign-in
 }
 route @bizNativeDiscovery {
+	request_header X-Fyso-Client-Ip {client_ip}
 	rewrite * /native/discovery
 {% if framework_api >= 6 %}
 	import fyso_ext_upstream biz
@@ -19,6 +22,7 @@ route @bizNativeDiscovery {
 	path /extensions/biz/native/token
 }
 route @bizNativeToken {
+	request_header X-Fyso-Client-Ip {client_ip}
 	rewrite * /native/token
 {% if framework_api >= 6 %}
 	import fyso_ext_upstream biz
@@ -31,6 +35,7 @@ route @bizNativeToken {
 	path /extensions/biz/native/logout
 }
 route @bizNativeLogout {
+	request_header X-Fyso-Client-Ip {client_ip}
 	rewrite * /native/logout
 {% if framework_api >= 6 %}
 	import fyso_ext_upstream biz
