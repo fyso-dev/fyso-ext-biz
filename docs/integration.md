@@ -137,10 +137,11 @@ The extension registers one public OAuth client per Biz origin and callback at B
 - Biz refuses the registration (4xx other than 408 and 429): nothing was issued, the pending file is removed and `registration_failed` is returned.
 - The pending file cannot be written: `state_unavailable`, and Biz is not called. A pending file for another origin or callback belongs to another configuration and is replaced.
 - A valid client file always wins over a pending file, which is then removed.
+- Reading the pending file and writing the new one happen under a lock folder, `<name>.pending.lock` (created with `mkdir`, released before Biz is called), so two processes sharing the data folder never both register. A process that finds the lock taken fails with `registration_pending` without calling Biz; one that takes it afterwards finds the pending file. A lock that cannot be created for another reason is `state_unavailable`, and Biz is not called. The lock is never removed automatically: one left by a crash during those milliseconds is treated like a pending file of unknown outcome.
 
 Writes of these files (and every other private file) are durable: the temporary file is fsynced before the rename and the folder after it, where the platform allows it.
 
-**Manual recovery from `registration_pending`.** Check in Biz whether a client was registered for this environment (its name is `Fyso project <project>` or `Fyso sign-in <project>`) and revoke it if so, then delete `.data/ext/biz/<name>.pending.json`. The next sign-in registers a fresh client.
+**Manual recovery from `registration_pending`.** Check in Biz whether a client was registered for this environment (its name is `Fyso project <project>` or `Fyso sign-in <project>`) and revoke it if so, then delete `.data/ext/biz/<name>.pending.json`. A leftover `.data/ext/biz/<name>.pending.lock` folder (only after a crash) is removed the same way (`rmdir`) once no other process of this environment is starting a sign-in. The next sign-in registers a fresh client.
 
 ## Native sign-in for remote environments (D113)
 

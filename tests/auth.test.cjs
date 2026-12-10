@@ -1,7 +1,7 @@
 const {test} = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs'), os = require('node:os'), path = require('node:path');
-const {spawnSync} = require('node:child_process');
+const {spawn, spawnSync} = require('node:child_process');
 const {origin, addresses, store} = require('../extensions/biz/auth.cjs');
 
 const BIZ = 'https://biz.example.invalid';
@@ -404,6 +404,93 @@ test('a registration whose outcome is unknown blocks new ones after a restart: r
     assert.deepEqual([third.status, third.clientId, third.registered], [0, 'client-2', 2], behavior);
     assert.equal(exists(e, 'client.pending.json'), false);
   }
+});
+
+/** `count` processes of `restart` at once over the same FYSO_DATA, started at the same instant; resolves with each one's result. */
+async function restartTogether(e, count, behavior = {}) {
+  const countFile = path.join(e.FYSO_DATA, 'registrations.log');
+  const goAt = Date.now() + 1500;   // after every process has loaded
+  const children = Array.from({length: count}, () => new Promise(resolve => {
+    const child = spawn(process.execPath, [CHILD], {env: {...e, PATH: process.env.PATH, RESTART_COUNT_FILE: countFile, RESTART_GO_AT: String(goAt),
+      ...Object.fromEntries(Object.entries(behavior).map(([name, value]) => [`RESTART_${name}`, value]))}});
+    let stdout = '', stderr = '';
+    child.stdout.on('data', chunk => { stdout += chunk; });
+    child.stderr.on('data', chunk => { stderr += chunk; });
+    child.on('close', status => resolve({...JSON.parse(stdout.trim().split('\n').pop() || '{}'), status, stderr}));
+  }));
+  const results = await Promise.all(children);
+  const registered = fs.existsSync(countFile) ? fs.readFileSync(countFile, 'utf8').split('\n').filter(Boolean).length : 0;
+  return {results, registered};
+}
+
+test('processes that start together on one data folder register one client: the others get registration_pending, Biz is called once', async t => {
+  const e = env();
+  t.after(() => fs.rmSync(e.FYSO_DATA, {recursive: true, force: true}));
+  const {results, registered} = await restartTogether(e, 4, {DELAY: '600'});
+  assert.equal(registered, 1, 'Biz registered exactly one client');
+  const winners = results.filter(result => result.clientId), losers = results.filter(result => !result.clientId);
+  assert.equal(winners.length, 1, JSON.stringify(results));
+  assert.equal(winners[0].clientId, 'client-1');
+  for (const loser of losers) assert.deepEqual([loser.error, loser.status], ['registration_pending', 1], loser.stderr);
+  assert.equal(readFile(e, 'client.json').clientId, 'client-1');
+  assert.equal(exists(e, 'client.pending.json'), false);
+  assert.equal(exists(e, 'client.pending.lock'), false, 'the lock is released');
+  // Afterwards everyone reuses the one client.
+  assert.deepEqual([restart(e).clientId, restart(e).registered], ['client-1', 1]);
+});
+
+test('a lock folder taken by another process is registration_pending and Biz is not called; removed, registration works', t => {
+  const e = env();
+  t.after(() => fs.rmSync(e.FYSO_DATA, {recursive: true, force: true}));
+  fs.mkdirSync(path.join(bizFolder(e), 'client.pending.lock'), {recursive: true});
+  const blocked = restart(e);
+  assert.deepEqual([blocked.status, blocked.error, blocked.registered], [1, 'registration_pending', 0]);
+  assert.equal(exists(e, 'client.pending.json'), false, 'nothing was reserved');
+  assert.equal(exists(e, 'client.pending.lock'), true, 'a lock that is not ours is left alone');
+  fs.rmdirSync(path.join(bizFolder(e), 'client.pending.lock'));
+  const freed = restart(e);
+  assert.deepEqual([freed.status, freed.clientId, freed.registered], [0, 'client-1', 1]);
+  assert.equal(exists(e, 'client.pending.lock'), false);
+});
+
+test('a lock folder that cannot be created is state_unavailable and Biz is not called; the lock is released before Biz is asked', async t => {
+  const e = env(), {transport, calls} = server();
+  t.after(() => fs.rmSync(e.FYSO_DATA, {recursive: true, force: true}));
+  const auth = store({env: e, transport, now: () => 1000});
+  const mkdir = fs.mkdirSync;
+  const fault = t.mock.method(fs, 'mkdirSync', function (target, ...rest) {
+    if (String(target).endsWith('client.pending.lock')) throw Object.assign(Error('EACCES: permission denied'), {code: 'EACCES'});
+    return mkdir.call(this, target, ...rest);
+  });
+  await assert.rejects(auth.begin(addresses(e).callback), error => error.message === 'state_unavailable' && error.cause.code === 'EACCES');
+  assert.equal(registrations(calls), 0);
+  fault.mock.restore();
+  // Healthy again: while Biz is being asked the lock is already gone and the pending file is in place.
+  const seen = [];
+  const watching = async (url, options) => {
+    if (url.endsWith('/oauth/register')) seen.push([exists(e, 'client.pending.lock'), exists(e, 'client.pending.json')]);
+    return transport(url, options);
+  };
+  assert.equal((await store({env: e, transport: watching, now: () => 1000}).begin(addresses(e).callback)).clientId, 'client-1');
+  assert.deepEqual(seen, [[false, true]]);
+});
+
+test('a client another process saved between the first read and the lock is reused: no Biz call, no pending file left', async t => {
+  const e = env(), {transport, calls} = server();
+  t.after(() => fs.rmSync(e.FYSO_DATA, {recursive: true, force: true}));
+  const auth = store({env: e, transport, now: () => 1000});
+  const mkdir = fs.mkdirSync;
+  t.mock.method(fs, 'mkdirSync', function (target, ...rest) {
+    if (String(target).endsWith('client.pending.lock')) {   // the other process finishes just before this one takes the lock
+      fs.writeFileSync(path.join(bizFolder(e), 'client.json'), JSON.stringify({origin: BIZ, redirectUri: addresses(e).callback, clientId: 'client-other'}));
+      fs.writeFileSync(path.join(bizFolder(e), 'client.pending.json'), JSON.stringify({origin: BIZ, redirectUri: addresses(e).callback, nonce: 'n', startedAt: 'then'}));
+    }
+    return mkdir.call(this, target, ...rest);
+  });
+  assert.equal((await auth.begin(addresses(e).callback)).clientId, 'client-other');
+  assert.equal(registrations(calls), 0);
+  assert.equal(exists(e, 'client.pending.json'), false);
+  assert.equal(exists(e, 'client.pending.lock'), false);
 });
 
 test('a refusal by Biz issued nothing: the pending file is removed and the next start registers', t => {

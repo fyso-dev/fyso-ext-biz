@@ -102,6 +102,10 @@ function store({env = process.env, transport = fetch, now = Date.now} = {}) {
    * - a pending file without one (the outcome of an earlier call is unknown) throws `registration_pending` and never
    *   registers again; removing it is a manual decision (docs/integration.md);
    * - a pending file that cannot be written is `state_unavailable`: Biz is not called;
+   * - reading and reserving the pending file happen under a lock folder (`client.pending.lock`, created with mkdir, released before
+   *   Biz is called), so two processes on one data folder never both register: the one that finds the lock taken throws
+   *   `registration_pending` (Biz is not called), and the one that takes it afterwards finds the pending file. The lock is never
+   *   removed automatically: one left by a crash is like a pending file of unknown outcome and is removed by hand (docs/integration.md);
    * - a refusal by Biz (4xx other than 408/429) issued nothing and removes the pending file; a network error, a timeout,
    *   a 5xx or an answer without client_id keeps it.
    * If saving fails after Biz issued the client, the id is kept in memory (`issued`) and added to the pending file,
@@ -129,20 +133,33 @@ function store({env = process.env, transport = fetch, now = Date.now} = {}) {
     try { preparePrivate(dir); } catch (cause) { throw unavailable(cause); }   // never ask Biz for a client that cannot be kept
     let clientId = issued.get(key), pending = null;
     if (!clientId) {
-      const earlier = readJson(pendingFile);
-      // Present but unreadable as a record: what it held is unknown, so it blocks like one without a client_id.
-      if (earlier === null ? fs.existsSync(pendingFile) : (typeof earlier !== 'object' || Array.isArray(earlier))) throw Error('registration_pending');
-      if (earlier?.origin === bizUrl && earlier.redirectUri === redirectUri) {
-        if (typeof earlier.clientId !== 'string' || !earlier.clientId) throw Error('registration_pending');
-        const cause = saveClient(earlier.clientId);
-        if (cause) throw unavailable(cause);
-        return earlier.clientId;
-      }
-      // Another environment configuration's leftover (never a matching one): replaced by this attempt.
-      pending = {origin: bizUrl, redirectUri, nonce: crypto.randomUUID(), startedAt: new Date(now()).toISOString()};
-      try { writePrivate(pendingFile, pending); } catch (cause) {   // durable before Biz can issue anything
-        clearPending();   // a failure after the rename (cleanup, folder sync) must not leave a record of a call that was never made
-        throw unavailable(cause);
+      // Read, decide and reserve (the pending file) are exclusive across processes: without it two processes that both found no
+      // pending file would both call Biz, and only the last client saved could redeem a code. A directory, because mkdir is atomic.
+      // All of it is synchronous and released before Biz is called; the next process then finds the pending file.
+      const lock = path.join(dir, `${path.basename(clientFile, '.json')}.pending.lock`);
+      try { fs.mkdirSync(lock, {mode: 0o700}); }
+      catch (cause) { throw cause?.code === 'EEXIST' ? Error('registration_pending') : unavailable(cause); }   // Biz is not called
+      try {
+        // Another process may have finished between the first read and the lock.
+        const current = readJson(clientFile);
+        if (current?.origin === bizUrl && current.redirectUri === redirectUri && current.clientId) { issued.delete(key); clearPending(); return current.clientId; }
+        const earlier = readJson(pendingFile);
+        // Present but unreadable as a record: what it held is unknown, so it blocks like one without a client_id.
+        if (earlier === null ? fs.existsSync(pendingFile) : (typeof earlier !== 'object' || Array.isArray(earlier))) throw Error('registration_pending');
+        if (earlier?.origin === bizUrl && earlier.redirectUri === redirectUri) {
+          if (typeof earlier.clientId !== 'string' || !earlier.clientId) throw Error('registration_pending');
+          const cause = saveClient(earlier.clientId);
+          if (cause) throw unavailable(cause);
+          return earlier.clientId;
+        }
+        // Another environment configuration's leftover (never a matching one): replaced by this attempt.
+        pending = {origin: bizUrl, redirectUri, nonce: crypto.randomUUID(), startedAt: new Date(now()).toISOString()};
+        try { writePrivate(pendingFile, pending); } catch (cause) {   // durable before Biz can issue anything
+          clearPending();   // a failure after the rename (cleanup, folder sync) must not leave a record of a call that was never made
+          throw unavailable(cause);
+        }
+      } finally {
+        try { fs.rmdirSync(lock); } catch { /* a leftover lock folder is removed by hand, like the pending file */ }
       }
       let response;
       try {
