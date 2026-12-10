@@ -170,6 +170,8 @@ class Packaging(unittest.TestCase):
                 self.assertIn(forward, authorize)
                 self.assertIn('header_up X-Fyso-Policy-Path {path}', authorize)
                 self.assertIn('@bizStripProfileCookie', authorize)
+                # The strip exceptions are the panel host's only (the managed session cookie is domain-wide).
+                self.assertRegex(authorize, r'@bizStripProfileCookie \{\s+not \{\s+host panel\.\{\$FYSO_WEB_DOMAIN\}\s+path /api/panel-access ')
                 self.assertIn(upstream, (project / 'extensions/biz/panel-access.caddy').read_text())
                 # The managed session: the gateway asks the extension who this browser is, and the extension ends it.
                 session = (project / 'extensions/biz/session.caddy').read_text()

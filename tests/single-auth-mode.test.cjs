@@ -220,33 +220,42 @@ test('Desktop entry: the handoff and the claimed grant open a session of the sam
   assert.deepEqual(JSON.parse((await ask(biz('sub-bob', {'remote-email': 'bob@example.com'}), '/profile/status', {cookie})).body), {connected: false});
 
   // POST /profile/handoff/claim: the grant the app left at creation.
-  const leave = (accessToken, subject) => {
+  const CLAIM = 'k'.repeat(43), mine = {'x-fyso-grant-claim': CLAIM}, grantFile = h.project.path('.data/ext/biz/panel-grant.json');
+  const leave = (accessToken, subject, extra = {claimSecret: CLAIM}) => {
     h.biz.person(accessToken, {scenario: 'member', sub: subject, capabilities: PERSON});
     h.project.writeFile('.data/ext/biz/panel-grant.json', {origin: 'https://biz.test', clientId: 'app-client', accessToken, refreshToken: 'app-refresh',
-      expiresAt: h.clock.now() + 3_600_000, connectedAt: new Date(h.clock.now()).toISOString()});
+      expiresAt: h.clock.now() + 3_600_000, connectedAt: new Date(h.clock.now()).toISOString(), ...extra});
   };
+  // Whoever lacks the window's secret gets the same 404 as "nothing to claim", and the grant stays.
   leave('grant-ana', 'sub-ana');
-  const claimed = await ask(ana, '/profile/handoff/claim', {method: 'POST'});
+  assert.equal((await ask(ana, '/profile/handoff/claim', {method: 'POST'})).status, 404, 'no secret');
+  assert.equal((await ask({...ana, 'x-fyso-grant-claim': 'z'.repeat(43)}, '/profile/handoff/claim', {method: 'POST'})).status, 404, 'wrong secret');
+  assert.ok(fs.existsSync(grantFile), 'not consumed');
+  leave('grant-ana', 'sub-ana', {});
+  assert.equal((await ask({...ana, ...mine}, '/profile/handoff/claim', {method: 'POST'})).status, 404, 'a file without claimSecret');
+  assert.ok(fs.existsSync(grantFile));
+  leave('grant-ana', 'sub-ana');
+  const claimed = await ask({...ana, ...mine}, '/profile/handoff/claim', {method: 'POST'});
   assert.equal(claimed.status, 204);
   const claimCookie = claimed.headers['Set-Cookie'].split(';')[0];
   assert.equal((await profiles.current({headers: {...ana, cookie: claimCookie}})).subject, 'sub-ana');
   assert.equal((await gate('omb', '/', ana)).status, 204);
-  assert.equal((await ask(ana, '/profile/handoff/claim', {method: 'POST'})).status, 404, 'one use');
+  assert.equal((await ask({...ana, ...mine}, '/profile/handoff/claim', {method: 'POST'})).status, 404, 'one use');
   // A grant of another subject does not open this web login's session.
   leave('grant-bob', 'sub-bob');
-  assert.equal((await ask(ana, '/profile/handoff/claim', {method: 'POST'})).status, 403);
+  assert.equal((await ask({...ana, ...mine}, '/profile/handoff/claim', {method: 'POST'})).status, 403);
 });
 
 test('Desktop entry: a local Admin gets neither the handoff nor the claim, and a grant is not consumed by it', async t => {
   const {h, ask, gate, profiles} = environment(t);
   h.project.writeFile('.data/ext/biz/panel-grant.json', {origin: 'https://biz.test', clientId: 'app-client', accessToken: 'grant-ana', refreshToken: 'r',
-    expiresAt: h.clock.now() + 3_600_000, connectedAt: new Date(h.clock.now()).toISOString()});
+    expiresAt: h.clock.now() + 3_600_000, connectedAt: new Date(h.clock.now()).toISOString(), claimSecret: 'k'.repeat(43)});
   h.biz.person('grant-ana', {scenario: 'member', sub: 'admin', capabilities: PERSON}); // even a grant whose subject is called "admin"
   const handoff = await ask(admin, '/profile/handoff?redirect_uri=http://127.0.0.1:53111/callback', {method: 'POST'});
   assert.equal(handoff.status, 403);
   assert.equal(handoff.headers['Set-Cookie'], undefined);
   assert.equal(h.biz.count('oauth.metadata'), 0, 'nothing was started at Biz');
-  const claim = await ask(admin, '/profile/handoff/claim', {method: 'POST'});
+  const claim = await ask({...admin, 'x-fyso-grant-claim': 'k'.repeat(43)}, '/profile/handoff/claim', {method: 'POST'});
   assert.equal(claim.status, 403);
   assert.equal(claim.headers['Set-Cookie'], undefined);
   assert.ok(fs.existsSync(h.project.path('.data/ext/biz/panel-grant.json')), 'the grant is left for the person it belongs to');

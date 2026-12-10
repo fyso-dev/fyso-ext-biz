@@ -160,6 +160,7 @@ test('the desktop app signs in through the person\'s browser and brings the code
 
 test('the panel grant the desktop app left opens its window\'s session once, with the callback\'s checks', async () => {
   let left = [];
+  const SECRET = 'c'.repeat(40);
   const grant = (subject = 'person-1') => {
     const token = {accessToken: `token-${subject}`, expiresAt: 7000};
     Object.defineProperties(token, {refreshToken: {value: 'refresh'}, clientId: {value: 'app-client'}, lifetime: {value: 6000}});
@@ -167,13 +168,17 @@ test('the panel grant the desktop app left opens its window\'s session once, wit
   };
   const profiles = profileSessions({
     env, now: () => 1000,
-    auth: {async claimPanelGrant() { return left.shift() ?? null; }},
+    auth: {async claimPanelGrant(presented) { return presented === SECRET ? left.shift() ?? null : null; }},
     access: {invalidate() {}, async identity(token) { return {subject: token.slice('token-'.length)}; }},
     sessionStore: {create: (secret, fields) => ({index: secret.slice(0, 8), ...fields}), write() {}, remove() {}, cookieIndex: () => null},
   });
-  const claim = (user, headers) => invoke(profiles, request('/profile/handoff/claim', user, {method: 'POST', headers}));
+  const claim = (user, headers = {'x-fyso-grant-claim': SECRET}) => invoke(profiles, request('/profile/handoff/claim', user, {method: 'POST', headers}));
   assert.equal((await claim('person-1')).status, 404, 'nothing left');
   left = [grant()];
+  // The window's secret travels in X-Fyso-Grant-Claim; without it or with another the grant stays.
+  assert.equal((await claim('person-1', {})).status, 404, 'no secret');
+  assert.equal((await claim('person-1', {'x-fyso-grant-claim': 'wrong'})).status, 404, 'wrong secret');
+  assert.equal(left.length, 1, 'not consumed');
   const claimed = await claim('person-1');
   assert.equal(claimed.status, 204);
   assert.match(claimed.headers['Set-Cookie'], /^__Secure-fyso_biz_profile=[^;]+; Path=\/; Domain=demo\.test; HttpOnly; SameSite=Lax/);

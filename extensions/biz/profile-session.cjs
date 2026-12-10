@@ -405,10 +405,11 @@ function profileSessions({env = process.env, auth = store({env}), access = proje
 
   /**
    * The panel grant the Fyso desktop app left when it created this environment opens this window's
-   * session (auth.claimPanelGrant), with the same checks as the callback. 404 when there is none.
+   * session (auth.claimPanelGrant), with the same checks as the callback. 404 when there is none or the window's
+   * `X-Fyso-Grant-Claim` secret is missing or wrong (the grant stays).
    */
   async function claimGrant(req, res, user) {
-    const token = await auth.claimPanelGrant?.();
+    const token = await auth.claimPanelGrant?.(req.headers['x-fyso-grant-claim']);
     if (!token) { respond(res, 404); return; }
     const opened = await openSession(req, user, token);
     if (opened.error) { respond(res, 403); return; }

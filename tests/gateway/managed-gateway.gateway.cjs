@@ -267,6 +267,12 @@ test('a managed gateway runs on the extension\'s own session: Tinyauth opens not
     assert.equal(got['remote-groups'], 'acme');
     assert.doesNotMatch(got.cookie ?? '', /fyso_biz_profile|tinyauth/);
     assert.equal(got.authorization, 'Bearer omb-token');
+    // The cookie-strip exceptions are the panel host's alone: an app host never receives the domain-wide session cookie.
+    for (const path of ['/api/panel-access', '/api/ext/biz/profile/status', '/api/ext/biz/profile/login', '/api/ext/biz/profile/setup/status']) {
+      const seenByApp = await b.request(omb, {path});
+      assert.equal(seenByApp.status, 200, path);
+      assert.doesNotMatch(seenByApp.json().headers.cookie ?? '', /fyso_biz_profile/, path);
+    }
 
     // Another Fyso Business account cannot take over the live session: the grant is refused, Ana stays.
     enroll('sub-bruno');

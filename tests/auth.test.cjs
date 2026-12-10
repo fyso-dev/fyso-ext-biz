@@ -138,23 +138,35 @@ test('the panel grant the desktop app left is used once, only for this Biz and w
   const auth = store({env: e, transport, now: () => now});
   const dir = path.join(e.FYSO_DATA, 'ext', 'biz'), file = path.join(dir, 'panel-grant.json');
   fs.mkdirSync(dir, {recursive: true});
+  const secret = 's'.repeat(32);
   const leave = grant => fs.writeFileSync(file, JSON.stringify({origin: BIZ, clientId: 'app-client', accessToken: 'panel-access',
-    refreshToken: 'panel-refresh', expiresAt: now + 3600000, connectedAt: new Date(now).toISOString(), ...grant}));
-  assert.equal(await auth.claimPanelGrant(), null, 'none left');
+    refreshToken: 'panel-refresh', expiresAt: now + 3600000, connectedAt: new Date(now).toISOString(), claimSecret: secret, ...grant}));
+  assert.equal(await auth.claimPanelGrant(secret), null, 'none left');
+  // Only the holder of the claim secret consumes it: anything else leaves the file.
   leave({});
-  const grant = await auth.claimPanelGrant();
+  for (const presented of [undefined, '', 'x'.repeat(32), secret.slice(1), `${secret}x`, [secret]]) {
+    assert.equal(await auth.claimPanelGrant(presented), null, String(presented));
+    assert.ok(fs.existsSync(file), 'not consumed');
+  }
+  for (const claimSecret of [undefined, 'short', 's'.repeat(31)]) {
+    leave({claimSecret});
+    assert.equal(await auth.claimPanelGrant(claimSecret ?? secret), null, `secret ${claimSecret}`);
+    assert.ok(fs.existsSync(file), 'a file without a valid claimSecret is not consumed');
+  }
+  leave({});
+  const grant = await auth.claimPanelGrant(secret);
   assert.deepEqual(grant, {accessToken: 'panel-access', expiresAt: now + 3600000});
   assert.equal(grant.refreshToken, 'panel-refresh');
   assert.equal(grant.clientId, 'app-client');
   assert.equal(fs.existsSync(file), false, 'one use');
-  assert.equal(await auth.claimPanelGrant(), null);
+  assert.equal(await auth.claimPanelGrant(secret), null);
   for (const bad of [{origin: 'https://other.invalid'}, {connectedAt: new Date(now - 25 * 3600000).toISOString()}, {clientId: ''}]) {
     leave(bad);
-    assert.equal(await auth.claimPanelGrant(), null, JSON.stringify(bad));
+    assert.equal(await auth.claimPanelGrant(secret), null, JSON.stringify(bad));
     assert.equal(fs.existsSync(file), false);
   }
   leave({expiresAt: now + 1000});
-  const renewed = await auth.claimPanelGrant();
+  const renewed = await auth.claimPanelGrant(secret);
   assert.equal(renewed.accessToken, 'access-1');
   const form = new URLSearchParams(calls.at(-1).options.body);
   assert.deepEqual([form.get('grant_type'), form.get('refresh_token'), form.get('client_id')], ['refresh_token', 'panel-refresh', 'app-client']);

@@ -160,13 +160,17 @@ function store({env = process.env, transport = fetch, now = Date.now} = {}) {
    * The panel session grant the Fyso desktop app left when it created this environment
    * (`.data/ext/biz/panel-grant.json`): the person authorized it in the same browser tab as the
    * agent's connection, so opening the panel in the app needs no second trip to the browser.
-   * One use: the file is removed before anything else. Null when there is none, it is not for
-   * this Biz, or it is older than a day; an access token about to expire is renewed first.
+   * Only the app's window holds the file's `claimSecret` (random, >= 32 chars) and presents it: without the right one
+   * nothing happens and the file stays. One use: with it, the file is removed before anything else. Null when there is
+   * none, the secret is missing or wrong, it is not for this Biz, or it is older than a day; an access token about to
+   * expire is renewed first.
    */
-  async function claimPanelGrant() {
+  async function claimPanelGrant(presented) {
     const file = path.join(dir, 'panel-grant.json');
     const saved = readJson(file);
-    if (!saved) return null;
+    if (!saved || typeof saved.claimSecret !== 'string' || saved.claimSecret.length < 32 || typeof presented !== 'string') return null;
+    const digest = (value) => crypto.createHash('sha256').update(value).digest();
+    if (!crypto.timingSafeEqual(digest(saved.claimSecret), digest(presented))) return null;
     fs.rmSync(file, {force: true});
     const left = typeof saved.connectedAt === 'string' ? Date.parse(saved.connectedAt) : NaN;
     if (saved.origin !== bizOrigin() || typeof saved.clientId !== 'string' || !saved.clientId ||
