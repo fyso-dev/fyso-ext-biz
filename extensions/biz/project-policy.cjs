@@ -15,6 +15,8 @@ const profileRoutes = new Map([
   ['/api/panel-access', ['GET']],
   // GET goes straight to Biz (the policy's redirect); POST is the sign-in page's button.
   [apiLogin, ['GET', 'POST']],
+  // The sign-in page's "use another account": ends the session and starts a login for whichever account the person picks.
+  ['/api/ext/biz/profile/switch-account', ['POST']],
   // The Fyso desktop app's panel sign-in in the person's browser (profile-session.cjs, handoff).
   ['/api/ext/biz/profile/handoff', ['POST']],
   ['/api/ext/biz/profile/handoff/claim', ['POST']],
@@ -243,11 +245,14 @@ function projectPolicy({env = process.env, profiles, access = projectAccess({env
   /**
    * Another host of the project (omb., dagu., docs., biz., an app's own). The UIs behind them have
    * their own per-request semantics, so any method and path is allowed when the person holds
-   * `app:panel` and the host's app capability. The gateway's `Remote-User` finds the person's latest live profile
-   * session (which was bound to that same user when it was created; in a managed environment that user is the Biz
-   * subject and the session is of the subject the gateway's session check just read from the person's cookie, which
-   * covers every host). No session: 403, and a sign-in redirect to the panel for a navigation to `/`. A frozen
-   * project allows reads only.
+   * `app:panel` and the host's app capability. In a Biz-managed environment the session is the one the request's own
+   * cookie opens (`profiles.current`, the panel's own lookup): the managed cookie covers every host (`Domain=<web domain>`),
+   * the gateway forwards it with the check, and `current` verifies it against the `Remote-User` the session check read from
+   * that same cookie. Looking the person up by subject instead could pick another live session of the same subject
+   * (two grants with different permissions) and let the panel and these hosts decide differently. Otherwise the cookie is
+   * host-only on the panel and never reaches these hosts, so the gateway's `Remote-User` finds the person's latest live
+   * session (bound to that same user when it was created). No session: 403, and a sign-in redirect to the panel for a
+   * navigation to `/`. A frozen project allows reads only.
    */
   async function appHost(req, res, {sub, method, path, reply}) {
     // The login for the agent's own Biz connection (`/login`, then Biz returns to `/callback`): it
@@ -257,7 +262,7 @@ function projectPolicy({env = process.env, profiles, access = projectAccess({env
     // The agent's connection is the project's single grant (bots, Biz page reads): only a Biz administrator sets it.
     const permission = login ? 'action:biz:connect-agent' : hostCapability(sub);
     if (!permission) return reply(403);
-    const session = await profiles.forUser?.(req.headers['remote-user']) ?? null;
+    const session = (bizManaged(env) ? await profiles.current?.(req) : await profiles.forUser?.(req.headers['remote-user'])) ?? null;
     // Where the person comes back to once signed in: this host's own `/` (or the agent login for `biz.`).
     const backTo = (page, pathname) => { const back = new URL(pathname, page.origin); back.hostname = `${sub}.${env.FYSO_WEB_DOMAIN}`; return back.href; };
     const signIn = (returnPath, error) => {

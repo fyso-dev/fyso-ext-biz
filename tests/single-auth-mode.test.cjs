@@ -128,7 +128,7 @@ test('Biz mode: a local Tinyauth session opens no host and no path, only the sta
   for (const host of ['panel', 'omb', 'dagu', 'docs', 'biz']) {
     for (const [method, urlPath] of [['GET', '/api/session'], ['GET', '/config/project.json'], ['GET', '/assets/index.js'], ['POST', '/api/session/logout'],
       ['GET', '/api/omb/bots'], ['POST', '/api/dagu/dags/x/start'], ['GET', '/login'], ['GET', '/callback'], ['POST', '/'], ['GET', '/index.html'],
-      ['GET', '/api/ext/biz/profile/login'], ['POST', '/api/ext/biz/profile/login'], ['POST', '/api/ext/biz/profile/handoff'],
+      ['GET', '/api/ext/biz/profile/login'], ['POST', '/api/ext/biz/profile/login'], ['POST', '/api/ext/biz/profile/switch-account'], ['POST', '/api/ext/biz/profile/handoff'],
       ['POST', '/api/ext/biz/profile/handoff/claim'], ['GET', '/extensions/biz/oauth/callback'], ['GET', '/api/ext/biz/profile/status'],
       ['POST', '/api/ext/biz/profile/mcp-token'], ['POST', '/api/ext/biz/profile/logout'], ['POST', '/api/ext/biz/profile/setup/preview'],
       ['GET', '/api/ext/biz/profile/feedback'], ['GET', '/api/panel-access']]) {
@@ -168,7 +168,7 @@ test('Biz mode: a local Admin, even with an Admin profile cookie, reaches nothin
 
   // The profile routes tell a local session what happened and sign nobody in.
   for (const [method, url] of [['GET', '/profile/sign-in'], ['GET', '/profile/sign-in?auto=1'], ['GET', '/profile/login'], ['POST', '/profile/login'],
-    ['POST', '/profile/login?consent=1'], ['GET', '/profile/callback?state=s&code=c']]) {
+    ['POST', '/profile/login?consent=1'], ['POST', '/profile/switch-account'], ['GET', '/profile/callback?state=s&code=c']]) {
     const page = await ask(admin, url, {method, cookie, language: 'en'});
     assert.equal(page.status, 403, `${method} ${url}`);
     assert.equal(page.headers.Location, undefined);
@@ -212,7 +212,7 @@ test('Desktop entry: the handoff and the claimed grant open a session of the sam
   assert.equal((await profiles.forUser('sub-ana')).subject, 'sub-ana');
   // The panel and omb. open for that subject; the identity shows with the email Biz sent for the web login.
   assert.equal((await gate('panel', '/', ana, {cookie})).status, 204);
-  assert.equal((await gate('omb', '/', ana)).status, 204);
+  assert.equal((await gate('omb', '/', ana, {cookie})).status, 204);
   assert.deepEqual(JSON.parse((await ask(ana, '/profile/status', {cookie})).body),
     {connected: true, subject: 'sub-ana', email: 'ana@example.com', name: 'Ana Pérez'});
   // Without them, only the subject; never another person's address.
@@ -239,7 +239,7 @@ test('Desktop entry: the handoff and the claimed grant open a session of the sam
   assert.equal(claimed.status, 204);
   const claimCookie = claimed.headers['Set-Cookie'].split(';')[0];
   assert.equal((await profiles.current({headers: {...ana, cookie: claimCookie}})).subject, 'sub-ana');
-  assert.equal((await gate('omb', '/', ana)).status, 204);
+  assert.equal((await gate('omb', '/', ana, {cookie: claimCookie})).status, 204);
   assert.equal((await ask({...ana, ...mine}, '/profile/handoff/claim', {method: 'POST'})).status, 404, 'one use');
   // A grant of another subject does not open this web login's session.
   leave('grant-bob', 'sub-bob');
@@ -276,10 +276,10 @@ test('Herdr entry: the sign-in navigation goes to Biz and back with a session fo
     assert.equal(callback.headers.Location, start[1].includes('return_to') ? 'https://omb.demo.test/' : '/#/extensions/biz/overview');
     assert.equal((await gate('panel', '/', ana, {cookie})).status, 204);
     assert.equal((await gate('panel', '/api/omb/bots', ana, {cookie})).status, 204);
-    assert.equal((await gate('omb', '/', ana)).status, 204);
-    assert.equal((await gate('omb', '/api/omb/bots', ana, {method: 'POST'})).status, 204);
+    assert.equal((await gate('omb', '/', ana, {cookie})).status, 204);
+    assert.equal((await gate('omb', '/api/omb/bots', ana, {method: 'POST', cookie})).status, 204);
     profiles.revoke({headers: {...ana, cookie}});
-    assert.equal((await gate('omb', '/', ana)).status, 303, 'signed out again');
+    assert.equal((await gate('omb', '/', ana, {cookie})).status, 303, 'signed out again');
   }
 });
 
@@ -290,20 +290,29 @@ test('every refusal state shows its own message and action in both languages, an
     access_denied: {en: /Fyso Biz did not authorize the sign-in/, es: /Fyso Biz no autorizó el ingreso/, action: /action="\/api\/ext\/biz\/profile\/login">.*Sign in again|Ingresar de nuevo/},
     biz_unavailable: {en: /Fyso Biz could not be reached/, es: /No se pudo contactar a Fyso Biz/, action: /action="\/api\/ext\/biz\/profile\/login">.*(Try again|Reintentar)/},
     reauthorize_required: {en: /authorization expired/, es: /autorización de Fyso Biz venció/, action: /action="\/api\/ext\/biz\/profile\/login\?consent=1">.*(Sign in again|Ingresar de nuevo)/},
-    identity_mismatch: {en: /not the person signed in/, es: /no es la persona que ingresó/, action: /action="\/api\/ext\/biz\/profile\/login">.*(Sign in again|Ingresar de nuevo)/},
+    identity_mismatch: {en: /not the person signed in/, es: /no es la persona que ingresó/, action: /action="\/api\/ext\/biz\/profile\/login">.*(Sign in again|Ingresar de nuevo)/, other: true},
+    panel_access_denied: {en: /does not have access to this project's panel/, es: /no tiene acceso al panel de este proyecto/, action: /action="\/api\/ext\/biz\/profile\/login">.*(Sign in again|Ingresar de nuevo)/, other: true},
     sign_in_refused: {en: /cannot open a session here/, es: /no puede abrir una sesión acá/, action: /action="\/api\/ext\/biz\/profile\/login">.*(Sign in again|Ingresar de nuevo)/},
   };
-  for (const [error, {en, es, action}] of Object.entries(states)) {
+  for (const [error, {en, es, action, other}] of Object.entries(states)) {
     for (const [language, message] of [['en', en], ['es', es]]) {
       const page = await ask(ana, `/profile/sign-in?error=${error}`, {language});
       assert.equal(page.status, 200, error);
       assert.equal(page.headers.Location, undefined, `${error} does not redirect`);
       assert.match(page.body, message, `${error} ${language}`);
       assert.match(page.body.replace(/\n/g, ''), action, `${error} ${language} action`);
+      // The refusals of the account itself also offer another account, as a separate action (the one above stays).
+      const switchForm = /<form method="post" action="\/api\/ext\/biz\/profile\/switch-account"><button class="secondary" type="submit">(Use another Fyso Biz account|Usar otra cuenta de Fyso Biz)<\/button><\/form>/;
+      assert.equal(switchForm.test(page.body), Boolean(other), `${error} ${language} another account`);
+      assert.equal((page.body.match(/<form/g) || []).length, other ? 2 : 1, `${error} ${language} forms`);
       assert.doesNotMatch(page.body, /<input|password|\/logout/i, `${error} never a local login`);
       assert.match(page.headers['Content-Security-Policy'], /default-src 'none'.*form-action 'self' https:\/\/biz\.test;/);
     }
   }
+  // The other account's form comes back to where the person was sent from, like the first one.
+  const back = await ask(ana, '/profile/sign-in?error=panel_access_denied&return_to=https%3A%2F%2Fomb.demo.test%2F', {language: 'en'});
+  assert.match(back.body, /action="\/api\/ext\/biz\/profile\/switch-account\?return_to=https%3A%2F%2Fomb\.demo\.test%2F"/);
+  assert.match(back.body, /action="\/api\/ext\/biz\/profile\/login\?return_to=https%3A%2F%2Fomb\.demo\.test%2F"/);
   // The local session's state: a link to the web login's sign-out (after which Tinyauth sends the person to Biz), no form.
   for (const [language, label] of [['en', 'Sign out of the local account'], ['es', 'Cerrar la sesión local']]) {
     const page = await ask(admin, '/profile/sign-in?error=local_session_refused', {language});
@@ -338,7 +347,7 @@ test('Biz unavailable while finishing a sign-in is told apart, asks to retry, an
   const ok = await signIn(ana);
   assert.equal(ok.back.status, 303);
   assert.equal((await profiles.current({headers: {...ana, cookie: ok.cookie}})).subject, 'sub-ana');
-  assert.equal((await gate('omb', '/', ana)).status, 204);
+  assert.equal((await gate('omb', '/', ana, {cookie: ok.cookie})).status, 204);
 });
 
 test('after a refusal the person signs in with Biz again and resumes, in the same environment', async t => {
@@ -367,7 +376,7 @@ test('after a refusal the person signs in with Biz again and resumes, in the sam
   const resumed = await signIn(ana);
   assert.equal(resumed.back.status, 303);
   assert.equal((await gate('panel', '/', ana, {cookie: resumed.cookie})).status, 204);
-  assert.equal((await gate('omb', '/', ana)).status, 204);
+  assert.equal((await gate('omb', '/', ana, {cookie: resumed.cookie})).status, 204);
   assert.ok(h.biz.count('identity') >= 2);
 });
 
@@ -377,15 +386,15 @@ test('account switch: a new Biz web login with another subject reuses nothing of
   enroll('sub-ana', ['app:panel', 'app:omb', 'action:bots:list']);
   const first = await signIn(ana);
   assert.equal((await gate('panel', '/api/omb/bots', ana, {cookie: first.cookie})).status, 204);
-  assert.equal((await gate('omb', '/', ana)).status, 204);
+  assert.equal((await gate('omb', '/', ana, {cookie: first.cookie})).status, 204);
 
   // The browser keeps Ana's panel cookie, but the web login is now Bob's.
   assert.equal(await profiles.current({headers: {...bob, cookie: first.cookie}}), null);
   assert.equal(await profiles.forUser('sub-bob'), null);
   assert.deepEqual(await gate('panel', '/', bob, {cookie: first.cookie}), {status: 303, location: '/api/ext/biz/profile/login'});
   assert.equal((await gate('panel', '/api/omb/bots', bob, {cookie: first.cookie})).status, 403);
-  assert.equal((await gate('omb', '/', bob)).status, 303);
-  assert.equal((await gate('omb', '/api/omb/bots', bob)).status, 403);
+  assert.equal((await gate('omb', '/', bob, {cookie: first.cookie})).status, 303);
+  assert.equal((await gate('omb', '/api/omb/bots', bob, {cookie: first.cookie})).status, 403);
   assert.deepEqual(JSON.parse((await ask(bob, '/profile/status', {cookie: first.cookie})).body), {connected: false});
   assert.deepEqual(JSON.parse((await ask(bob, '/profile/access', {cookie: first.cookie})).body).capabilities, []);
   // Signing out as Bob does not end Ana's session either.
@@ -404,7 +413,7 @@ test('account switch: a new Biz web login with another subject reuses nothing of
   assert.ok(!bobs.includes('app:omb'), 'nothing of Ana\'s permissions');
   assert.equal((await gate('panel', '/', bob, {cookie: second.cookie})).status, 204);
   assert.equal((await gate('panel', '/api/omb/bots', bob, {cookie: second.cookie})).status, 403);
-  assert.equal((await gate('omb', '/', bob)).status, 403);
+  assert.equal((await gate('omb', '/', bob, {cookie: second.cookie})).status, 403);
   // And Ana's cookie still does not open Bob's session, nor Bob's cookie Ana's.
   assert.equal(await profiles.current({headers: {...bob, cookie: first.cookie}}), null);
   assert.equal(await profiles.current({headers: {...ana, cookie: second.cookie}}), null);
@@ -412,6 +421,133 @@ test('account switch: a new Biz web login with another subject reuses nothing of
   assert.equal((await profiles.forUser('sub-ana')).subject, 'sub-ana');
   assert.ok((await granted(ana, first.cookie)).includes('app:omb'));
   });
+
+test('switch account: a person Biz denies the panel picks another Biz account, and the denied session is gone', async t => {
+  const {h, enroll, ask, gate, signIn, profiles} = environment(t);
+  const ana = biz('sub-ana'), bob = biz('sub-bob');
+  const back = 'https%3A%2F%2Fomb.demo.test%2F';
+  // Ana signs in, and Biz grants her no panel.
+  enroll('sub-ana', ['action:bots:list']);
+  const first = await signIn(ana);
+  assert.equal(first.back.status, 303);
+  assert.deepEqual(await gate('panel', '/', ana, {cookie: first.cookie}), {status: 303, location: '/api/ext/biz/profile/sign-in?error=panel_access_denied'});
+  // "Sign in again" is bound to her: Biz answering with Bob is refused, and her denied session stays (the reason for the new action).
+  enroll('sub-bob');
+  const again = await signIn(ana);
+  assert.equal(again.back.status, 403);
+  assert.match(again.back.body, /not the person signed in|no es la persona que ingresó/);
+  assert.equal((await profiles.current({headers: {...ana, cookie: first.cookie}})).subject, 'sub-ana');
+
+  // The page's other action: it is public for a person with no session (the callback arrives anonymous) and for the denied one.
+  assert.equal((await gate('panel', '/api/ext/biz/profile/switch-account', ana, {method: 'POST', cookie: first.cookie})).status, 204);
+  const switched = await ask(ana, `/profile/switch-account?return_to=${back}`, {method: 'POST', cookie: first.cookie});
+  assert.equal(switched.status, 303);
+  assert.equal(new URL(switched.headers.Location).origin, 'https://biz.test');
+  // The 303 carries both cookies: the cleared session (the whole domain's) and the new binding (host-only).
+  const [cleared, binding] = switched.headers['Set-Cookie'];
+  assert.match(cleared, /^__Secure-fyso_biz_profile=; Path=\/; Domain=demo\.test; .*Max-Age=0/);
+  assert.match(binding, /^__Host-fyso_biz_profile_state=[^;]+; Path=\/; HttpOnly/);
+  assert.doesNotMatch(binding, /Domain=/);
+  // Ana's session is gone, in memory and in the store.
+  assert.equal(await profiles.current({headers: {...ana, cookie: first.cookie}}), null);
+  assert.equal(await profiles.forUser('sub-ana'), null);
+  assert.equal((await checkSession(profiles, {cookie: first.cookie})).status, 303);
+  assert.equal((await gate('panel', '/', ana, {cookie: first.cookie})).status, 303, 'the old cookie is nothing');
+
+  // The browser has no session now: the callback reaches the extension with no Remote-User, and Biz signs in Bob.
+  const state = new URL(switched.headers.Location).searchParams.get('state');
+  enroll('sub-bob');
+  const done = await ask({}, `/profile/callback?state=${state}&code=c`, {cookie: binding.split(';')[0]});
+  assert.equal(done.status, 303, done.body?.match(/role="alert">([^<]*)</)?.[1]);
+  assert.equal(done.headers.Location, 'https://omb.demo.test/', 'back to where the person was sent from');
+  const cookie = done.headers['Set-Cookie'][1].split(';')[0];
+  assert.notEqual(cookie, first.cookie);
+  assert.equal((await profiles.current({headers: {...bob, cookie}})).subject, 'sub-bob');
+  assert.equal(await profiles.current({headers: {...ana, cookie}}), null, 'the new session is Bob\'s only');
+  assert.equal((await profiles.forUser('sub-bob')).subject, 'sub-bob');
+  assert.equal(await profiles.forUser('sub-ana'), null);
+  assert.deepEqual(JSON.parse((await ask(bob, '/profile/status', {cookie})).body), {connected: true, subject: 'sub-bob'});
+  assert.equal((await gate('panel', '/', bob, {cookie})).status, 204);
+  assert.equal((await gate('omb', '/', bob, {cookie})).status, 204);
+});
+
+test('switch account: the old session ends only once Biz is reachable, and a callback of another browser is not accepted', async t => {
+  const {h, enroll, ask, signIn, profiles} = environment(t);
+  const ana = biz('sub-ana');
+  enroll('sub-ana');
+  const {cookie} = await signIn(ana);
+  // Biz is down when the new sign-in starts: the page with its retry, and nothing of the session is lost.
+  h.biz.queue('oauth.metadata', fakeBiz.http(503));
+  const down = await ask(ana, '/profile/switch-account', {method: 'POST', cookie, language: 'en'});
+  assert.equal(down.status, 502);
+  assert.equal(down.headers['Set-Cookie'], undefined);
+  assert.match(down.body, /could not be reached/);
+  assert.equal((await profiles.current({headers: {...ana, cookie}})).subject, 'sub-ana');
+  // The callback of a switch started elsewhere (no binding cookie of its own) opens nothing.
+  const begun = await ask(ana, '/profile/switch-account', {method: 'POST', cookie});
+  assert.equal(begun.status, 303);
+  enroll('sub-bob');
+  const foreign = await ask({}, `/profile/callback?state=${new URL(begun.headers.Location).searchParams.get('state')}&code=c`);
+  assert.equal(foreign.status, 400);
+  assert.equal(foreign.headers['Set-Cookie'], undefined);
+});
+
+test('two live sessions of one subject: omb. follows the request\'s own cookie, and agrees with the panel for it', async t => {
+  const {enroll, gate, signIn} = environment(t);
+  const ana = biz('sub-ana');
+  // Two grants of Ana (two browsers, or a desktop window and a browser) whose permissions differ.
+  enroll('sub-ana', ['app:panel', 'app:omb', 'action:bots:list'], {departments: []});
+  const withOmb = await signIn(ana);
+  enroll('sub-ana', ['app:panel'], {departments: []});
+  const without = await signIn(ana);
+  assert.notEqual(withOmb.cookie, without.cookie);
+  // `without` was loaded last: a lookup by subject would answer with it for both cookies.
+  for (const [cookie, allowed] of [[withOmb.cookie, true], [without.cookie, false], [withOmb.cookie, true]]) {
+    const panel = (await gate('panel', '/api/omb/bots', ana, {cookie})).status;
+    const omb = (await gate('omb', '/', ana, {cookie})).status;
+    const chat = (await gate('omb', '/api/chat', ana, {cookie, method: 'POST'})).status;
+    assert.deepEqual([panel, omb, chat], allowed ? [204, 204, 204] : [403, 403, 403], `cookie of the session ${allowed ? 'with' : 'without'} app:omb`);
+  }
+  // A request that carries no cookie (nothing the managed gateway sends) is nobody here, however many sessions the subject holds.
+  assert.equal((await gate('omb', '/', ana)).status, 303);
+});
+
+test('local mode (panel publication): the profile cookie is host-only, so omb. finds the web login\'s session by Remote-User', async t => {
+  const {h, enroll} = environment(t);
+  const env = {...h.env, FYSO_PUBLICATION_SERVICE: 'https://publish.test'};
+  assert.equal(bizManaged(env), false);
+  const profiles = profileSessions({env, now: h.clock.now, access: h.access, auth: h.store, managedSetup: {}, log() {}});
+  const policy = projectPolicy({env, profiles, access: h.access, root: h.root, now: h.clock.now});
+  const gate = async (host, urlPath, headers) => {
+    const out = {};
+    await policy({headers: {...headers, 'x-fyso-policy-host': `${host}.demo.test`, 'x-fyso-policy-path': urlPath, 'x-forwarded-method': 'GET'}},
+      {writeHead(status) { out.status = status; return {end() {}}; }});
+    return out.status;
+  };
+  const call = async (url, method, headers, cookie) => {
+    const out = {};
+    await profiles.handle({url, method, headers: {...headers, cookie}}, {writeHead(status, responseHeaders) { Object.assign(out, {status, headers: responseHeaders}); return this; }, end() {}});
+    return out;
+  };
+  const person = {'remote-user': 'admin', 'remote-email': 'admin@demo.test'};
+  enroll('person-1');
+  const begun = await call('/profile/login', 'POST', person);
+  const done = await call(`/profile/callback?state=${new URL(begun.headers.Location).searchParams.get('state')}&code=c`, 'GET', person, begun.headers['Set-Cookie'].split(';')[0]);
+  const cookie = done.headers['Set-Cookie'][1].split(';')[0];
+  assert.match(done.headers['Set-Cookie'][1], /^__Host-fyso_biz_profile=/);
+  assert.equal(await gate('omb', '/', person), 204, 'no cookie reaches omb.: the session is found by the web login\'s user');
+  assert.equal(await gate('omb', '/', {'remote-user': 'someone-else'}), 303);
+  // The same person asks for another account: no session is left to be bound to, the new one is the web login's user again.
+  const switched = await call('/profile/switch-account', 'POST', person, cookie);
+  assert.equal(switched.status, 303);
+  assert.equal(await profiles.forUser('admin'), null);
+  assert.equal(await gate('omb', '/', person), 303);
+  enroll('person-2');
+  const finished = await call(`/profile/callback?state=${new URL(switched.headers.Location).searchParams.get('state')}&code=c`, 'GET', person, switched.headers['Set-Cookie'][1].split(';')[0]);
+  assert.equal(finished.status, 303);
+  assert.equal((await profiles.forUser('admin')).subject, 'person-2');
+  assert.equal(await gate('omb', '/', person), 204);
+});
 
 test('the agent grant is independent of the people\'s sign-in: nothing reads it, changes it, or opens a session with it', async t => {
   const {h, enroll, ask, gate, signIn, profiles} = environment(t);
@@ -434,7 +570,7 @@ test('the agent grant is independent of the people\'s sign-in: nothing reads it,
   // A person signs in, uses the panel and signs out.
   enroll('sub-ana');
   const {cookie} = await signIn(ana);
-  assert.equal((await gate('omb', '/', ana)).status, 204);
+  assert.equal((await gate('omb', '/', ana, {cookie})).status, 204);
   assert.equal((await ask(ana, '/profile/logout', {method: 'POST', cookie})).status, 204);
   assert.equal(await profiles.forUser('sub-ana'), null);
   // The agent grant is as it was, still the agent's, and was never sent to Biz for a person's questions.
@@ -453,9 +589,9 @@ test('the agent grant is independent of the people\'s sign-in: nothing reads it,
   assert.equal((await gate('biz', '/login', ana, {method: 'POST'})).status, 403);
   enroll('sub-ana', ['app:panel', 'action:biz:connect-agent']);
   const admin = await signIn(ana);
-  assert.equal((await gate('biz', '/login', ana)).status, 204);
-  assert.equal((await gate('biz', '/callback', ana)).status, 204);
-  assert.equal((await gate('biz', '/other', ana)).status, 403);
+  assert.equal((await gate('biz', '/login', ana, {cookie: admin.cookie})).status, 204);
+  assert.equal((await gate('biz', '/callback', ana, {cookie: admin.cookie})).status, 204);
+  assert.equal((await gate('biz', '/other', ana, {cookie: admin.cookie})).status, 403);
   assert.deepEqual(fs.readFileSync(file), before);
   assert.ok(admin.cookie);
 });
@@ -491,8 +627,8 @@ test('managed session: a person with no web identity signs in through the sign-i
   }
   // Only the sign-in routes of the panel host are let through without a person, and only those.
   const open = [['GET', '/extensions/biz/sign-in?auto=1'], ['GET', '/extensions/biz/oauth/callback?state=s&code=c'], ['GET', '/api/ext/biz/profile/sign-in?error=x'],
-    ['GET', '/api/ext/biz/profile/login'], ['POST', '/api/ext/biz/profile/login'], ['POST', '/api/ext/biz/profile/handoff?redirect_uri=x'],
-    ['POST', '/api/ext/biz/profile/handoff/claim'], ['GET', '/api/ext/biz/profile/status']];
+    ['GET', '/api/ext/biz/profile/login'], ['POST', '/api/ext/biz/profile/login'], ['POST', '/api/ext/biz/profile/switch-account?return_to=x'],
+    ['POST', '/api/ext/biz/profile/handoff?redirect_uri=x'], ['POST', '/api/ext/biz/profile/handoff/claim'], ['GET', '/api/ext/biz/profile/status']];
   for (const [method, uri] of open) {
     const out = await check({method, uri});
     assert.deepEqual([out.status, out.headers['X-Fyso-Session-Public'], out.headers['Remote-User']], [204, 'biz', undefined], `${method} ${uri}`);
@@ -507,6 +643,8 @@ test('managed session: a person with no web identity signs in through the sign-i
   const marked = {'x-fyso-session-public': 'biz'};
   assert.equal((await gate('panel', '/api/ext/biz/profile/status', marked)).status, 204);
   assert.equal((await gate('panel', '/api/ext/biz/profile/login', marked, {method: 'POST'})).status, 204);
+  assert.equal((await gate('panel', '/api/ext/biz/profile/switch-account', marked, {method: 'POST'})).status, 204);
+  assert.equal((await gate('panel', '/api/ext/biz/profile/switch-account', marked)).status, 401, 'a GET is no route');
   assert.equal((await gate('panel', '/api/ext/biz/profile/status', {})).status, 401, 'no mark, no person');
   assert.equal((await gate('panel', '/api/ext/biz/profile/status', {'x-fyso-session-public': 'other'})).status, 401);
   assert.equal((await gate('panel', '/api/ext/biz/profile/mcp-token', marked, {method: 'POST'})).status, 401);

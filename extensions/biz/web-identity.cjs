@@ -33,6 +33,7 @@ const PUBLIC_SIGN_IN = new Set([
   'GET /api/ext/biz/profile/sign-in',
   'GET /api/ext/biz/profile/login',
   'POST /api/ext/biz/profile/login',
+  'POST /api/ext/biz/profile/switch-account',
   'POST /api/ext/biz/profile/handoff',
   'POST /api/ext/biz/profile/handoff/claim',
   'GET /api/ext/biz/profile/status',

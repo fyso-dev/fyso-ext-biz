@@ -30,15 +30,18 @@ const random = () => randomBytes(32).toString('base64url');
 
 const messages = {
   en: {title: 'Sign in with Fyso Biz', description: 'Use your Fyso Biz account to access this project.', button: 'Continue with Fyso Biz',
-    retry: 'Try again', again: 'Sign in again', logout: 'Sign out of the local account',
+    retry: 'Try again', again: 'Sign in again', another: 'Use another Fyso Biz account', logout: 'Sign out of the local account',
     localDescription: 'This environment uses Fyso Biz accounts only.'},
   es: {title: 'Ingresá con Fyso Biz', description: 'Usá tu cuenta de Fyso Biz para acceder a este proyecto.', button: 'Continuar con Fyso Biz',
-    retry: 'Reintentar', again: 'Ingresar de nuevo', logout: 'Cerrar la sesión local',
+    retry: 'Reintentar', again: 'Ingresar de nuevo', another: 'Usar otra cuenta de Fyso Biz', logout: 'Cerrar la sesión local',
     localDescription: 'Este entorno usa solo cuentas de Fyso Biz.'},
 };
 // The action each refusal offers. Never a local login: a Biz environment has one way in.
 const retries = new Set(['biz_unavailable', 'sign_in_failed', 'invalid_state']);
 const again = new Set(['identity_mismatch', 'sign_in_refused', 'reauthorize_required', 'access_denied', 'panel_access_denied']);
+// Refusals of the account itself: signing in again as the same person cannot help, another Biz account can. The page offers that as
+// its own action (`/profile/switch-account`), which ends the refused session first instead of being bound to its subject.
+const another = new Set(['identity_mismatch', 'panel_access_denied']);
 // Why a sign-in ended without a session. The page shows it instead of redirecting again, so a refusal never loops.
 const errors = {
   en: {
@@ -83,6 +86,8 @@ p.error{color:var(--err)}
 form{margin:6px 0 0}
 button{appearance:none;width:100%;height:40px;padding:0 18px;border:0;border-radius:999px;background:var(--accent);color:#fff;font:inherit;font-weight:700;cursor:pointer;transition:background 220ms cubic-bezier(.6,0,.2,1)}
 button:hover{background:var(--accent-hover)}
+button.secondary{background:transparent;color:var(--text);box-shadow:inset 0 0 0 1px var(--line)}
+button.secondary:hover{background:var(--line)}
 button:focus-visible{outline:2px solid var(--focus);outline-offset:2px}
 a.button{display:flex;align-items:center;justify-content:center;height:40px;padding:0 18px;border-radius:999px;background:var(--accent);color:#fff;font-weight:700;text-decoration:none}
 a.button:hover{background:var(--accent-hover)}
@@ -111,10 +116,14 @@ function signInPage(req, res, bizOrigin, {status = 200, error, logout, returnTo 
   if (error === 'reauthorize_required') query.set('consent', '1');
   if (returnTo) query.set('return_to', returnTo);
   const action = `/api/ext/biz/profile/login${query.toString() ? `?${query}` : ''}`;
+  const switchQuery = returnTo ? `?${new URLSearchParams({return_to: returnTo})}` : '';
+  const other = another.has(error)
+    ? `<form method="post" action="/api/ext/biz/profile/switch-account${switchQuery}"><button class="secondary" type="submit">${text.another}</button></form>`
+    : '';
   const next = error === 'local_session_refused' && logout
     ? `<p><a class="button" href="${logout}">${text.logout}</a></p>`
     : error === 'local_session_refused' ? ''
-    : `<form method="post" action="${action}"><button type="submit">${label}</button></form>`;
+    : `<form method="post" action="${action}"><button type="submit">${label}</button></form>${other}`;
   // The form's navigation is 303 to Biz, then to the callback, then to `returnTo`; Chrome applies form-action to every hop, so when
   // `returnTo` is an address on another origin (already validated by the caller) that exact origin is allowed too.
   const formAction = new Set(["'self'", bizOrigin]);
@@ -137,11 +146,11 @@ function cookieValue(req, name) {
 }
 
 // The routes a person without a session needs (their public list, web-identity.cjs, is the same routes through the gateway).
-const SIGN_IN_ROUTES = new Set(['/profile/sign-in', '/profile/login', '/profile/callback', '/profile/handoff', '/profile/handoff/claim', '/profile/status']);
+const SIGN_IN_ROUTES = new Set(['/profile/sign-in', '/profile/login', '/profile/switch-account', '/profile/callback', '/profile/handoff', '/profile/handoff/claim', '/profile/status']);
 // What a header value may carry: no control characters, UTF-8 bytes (Node writes a header string as Latin-1).
 const headerText = value => Buffer.from(String(value).replace(/[\u0000-\u001f\u007f]/g, ''), 'utf8').toString('latin1');
 // The routes a browser navigates to (or submits the sign-in page to): a failure there is shown as the sign-in page.
-const BROWSER_ROUTES = new Set(['GET /profile/sign-in', 'GET /profile/login', 'POST /profile/login', 'GET /profile/callback']);
+const BROWSER_ROUTES = new Set(['GET /profile/sign-in', 'GET /profile/login', 'POST /profile/login', 'POST /profile/switch-account', 'GET /profile/callback']);
 const OFFLOADED_SETUP_ROUTES = new Set(['preview', 'confirm', 'publish-preview', 'publish', 'merge']);
 const {botModel} = require('./bot-model.cjs');
 const SETUP_OPS = new Map([['status', 'GET'], ['publication-pending', 'GET'], ['preview', 'POST'], ['publish-preview', 'POST'], ['confirm', 'POST'], ['cancel', 'POST'], ['publish', 'POST'], ['merge', 'POST'], ['disconnect', 'POST']]);
@@ -327,8 +336,11 @@ function profileSessions({env = process.env, auth = store({env}), access = proje
    * the app opens that page in the person's browser instead, where their Biz session already is,
    * receives the code on its loopback and brings it back to the callback below from its own window,
    * which holds the binding cookie. The answer is the page's address, as JSON.
+   * With `replacing` (the request of a person who has a session), that session ends once Biz's page is known, and the 303 clears
+   * its cookie together with setting the binding: the sign-in that follows is `user`'s (null in a managed environment, where
+   * the callback arrives anonymous), not bound to the session it replaces.
    */
-  async function startLogin(res, user, handoff = null, returnTo = null, consent = false) {
+  async function startLogin(res, user, handoff = null, returnTo = null, consent = false, replacing = null) {
     const request = handoff
       ? await auth.beginLoopbackProfile(handoff)
       : await auth.beginProfile(new URL('/extensions/biz/oauth/callback', addresses(env).page).href);
@@ -345,7 +357,9 @@ function profileSessions({env = process.env, auth = store({env}), access = proje
     pending.set(request.state, {request, user, binding, returnTo, expiresAt: now() + LOGIN_TTL});
     const bound = cookie(bindingCookie, binding, LOGIN_TTL);
     if (!handoff) {
-      res.writeHead(303, {'Cache-Control': 'no-store', Location: location, 'Set-Cookie': bound}).end();
+      // A failure above leaves the session as it was; from here the person is committed to choosing the account.
+      if (replacing) revoke(replacing);
+      res.writeHead(303, {'Cache-Control': 'no-store', Location: location, 'Set-Cookie': replacing ? [sessionSetCookie('', 0), bound] : bound}).end();
       return;
     }
     res.writeHead(200, {'Cache-Control': 'no-store', 'Content-Type': 'application/json', 'Set-Cookie': bound});
@@ -375,7 +389,9 @@ function profileSessions({env = process.env, auth = store({env}), access = proje
 
   async function finishLogin(req, res, url, user) {
     // A sign-in that ends without a session shows the page with the reason and never redirects again.
-    const refuse = (status, error) => signInPage(req, res, origin(env.FYSO_BIZ_URL || ''), {status, error});
+    // The page's actions come back to where this sign-in was going (set once the callback is known to be this browser's own).
+    let returnTo = null;
+    const refuse = (status, error) => signInPage(req, res, origin(env.FYSO_BIZ_URL || ''), {status, error, returnTo});
     const state = url.searchParams.get('state');
     const entry = pending.get(state);
     if (!entry || entry.user !== user || entry.binding !== cookieValue(req, bindingCookie)) {
@@ -383,6 +399,7 @@ function profileSessions({env = process.env, auth = store({env}), access = proje
       return;
     }
     pending.delete(state);
+    returnTo = entry.returnTo;
     if (url.searchParams.has('error')) { refuse(403, 'access_denied'); return; }
     const fail = (stage, error) => refuse(502, loginFailure(stage, error));
 
@@ -636,7 +653,7 @@ function profileSessions({env = process.env, auth = store({env}), access = proje
       await setupRoute(req, res, setupOp);
       return true;
     }
-    if (!['/profile/bot-model', '/profile/sign-in', '/profile/login', '/profile/handoff', '/profile/handoff/claim', '/profile/callback', '/profile/logout', '/profile/status', '/profile/mcp-token', '/profile/feedback', '/profile/access'].includes(url.pathname)) return false;
+    if (!['/profile/bot-model', '/profile/sign-in', '/profile/login', '/profile/switch-account', '/profile/handoff', '/profile/handoff/claim', '/profile/callback', '/profile/logout', '/profile/status', '/profile/mcp-token', '/profile/feedback', '/profile/access'].includes(url.pathname)) return false;
     if (!enabled) {
       respond(res, url.pathname === '/profile/access' ? 204 : 404);
       return true;
@@ -684,6 +701,12 @@ function profileSessions({env = process.env, auth = store({env}), access = proje
         break;
       case 'POST /profile/login':
         await startLogin(res, user, null, returnTarget(url.searchParams.get('return_to')), url.searchParams.get('consent') === '1');
+        break;
+      case 'POST /profile/switch-account':
+        // The remedy for a refused account (panel_access_denied, identity_mismatch): end the current session and ask Biz
+        // for whichever account the person picks. In a managed environment nobody is signed in by the time the callback
+        // arrives, so the login is not bound to a user; elsewhere it stays the web login's user.
+        await startLogin(res, managed ? null : user, null, returnTarget(url.searchParams.get('return_to')), false, req);
         break;
       case 'POST /profile/handoff': {
         const redirect = loopbackRedirect(url.searchParams.get('redirect_uri'));
@@ -775,9 +798,11 @@ function profileSessions({env = process.env, auth = store({env}), access = proje
 
   /**
    * The most recent live profile session of a web user, for requests that cannot carry the profile
-   * cookie (it is host-only on the panel, so other app hosts never receive it). The gateway's
-   * `Remote-User` is the credential; the session was bound to that user when it was created.
+   * cookie (outside a managed environment it is host-only on the panel, so other app hosts never receive it).
+   * The gateway's `Remote-User` is the credential; the session was bound to that user when it was created.
    * Only sessions opened since this process started are known: a stored one needs its cookie first.
+   * Not for a managed environment's policy: there the cookie covers every host and one subject may hold several
+   * live sessions (a grant each), so which one answers must be the one the request's cookie opens (`current`).
    */
   async function forUser(user) {
     if (typeof user !== 'string' || !user) return null;

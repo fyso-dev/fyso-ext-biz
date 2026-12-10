@@ -52,7 +52,7 @@ async function gateway(t, project) {
 
 /**
  * The person's panel as the project runs it: the real profile sessions (their sign-in, Biz's consent, their callback), and the real
- * forward-auth policy reading them through the gateway user, as it does for `biz.<domain>`. `browser` plays what the person's browser does.
+ * forward-auth policy reading them through the browser's cookie, as it does for `biz.<domain>`. `browser` plays what the person's browser does.
  */
 function panel(project, biz, user = 'person-1') {
   const access = projectAccess({env: project.env, transport: biz.fetch, root: project.root});
@@ -63,7 +63,9 @@ function panel(project, biz, user = 'person-1') {
   const groups = project.env.FYSO_BIZ_ACCESS_ORGANIZATION;
   const policy = async (pathname = '/login', method = 'GET', who = user) => {
     const answer = {};
-    await handler({headers: {'remote-user': who, 'remote-groups': groups, 'x-fyso-policy-host': `biz.${project.env.FYSO_WEB_DOMAIN}`, 'x-fyso-policy-path': pathname, 'x-forwarded-method': method}},
+    // The browser's cookies reach the policy check too: the managed session's cookie covers every host of the environment.
+    const cookie = [...jar].map(([name, value]) => `${name}=${value}`).join('; ');
+    await handler({headers: {'remote-user': who, 'remote-groups': groups, cookie, 'x-fyso-policy-host': `biz.${project.env.FYSO_WEB_DOMAIN}`, 'x-fyso-policy-path': pathname, 'x-forwarded-method': method}},
       {writeHead(status, headers) { Object.assign(answer, {status, location: headers?.Location}); return {end() {}}; }});
     return answer;
   };

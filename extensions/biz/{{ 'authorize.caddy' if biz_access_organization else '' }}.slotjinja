@@ -30,7 +30,7 @@ request_header @bizCatalogStart Content-Type application/json
 @bizStripProfileCookie {
 	not {
 		host panel.{$FYSO_WEB_DOMAIN}
-		path /api/panel-access /api/ext/biz/profile/login /extensions/biz/oauth/callback /api/ext/biz/profile/status /api/ext/biz/profile/logout /api/ext/biz/profile/mcp-token /api/ext/biz/profile/feedback /api/ext/biz/profile/setup/*
+		path /api/panel-access /api/ext/biz/profile/login /api/ext/biz/profile/switch-account /extensions/biz/oauth/callback /api/ext/biz/profile/status /api/ext/biz/profile/logout /api/ext/biz/profile/mcp-token /api/ext/biz/profile/feedback /api/ext/biz/profile/setup/*
 	}
 }
 request_header @bizStripProfileCookie Cookie "(^|;[ \t]*)(__Host-|__Secure-)?fyso_biz_profile(_state)?=[^;]*" ""

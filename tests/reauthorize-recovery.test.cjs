@@ -16,7 +16,7 @@ const SIGN_IN_REAUTHORIZE = `https://panel.demo.test/api/ext/biz/profile/sign-in
 
 /** The policy decision for the agent login (`biz.<domain>/login`), for a person whose panel session is `session()`. */
 function loginPolicy(project, biz, session) {
-  const handler = projectPolicy({env: project.env, root: project.root, profiles: {forUser: () => session()},
+  const handler = projectPolicy({env: project.env, root: project.root, profiles: {current: () => session()},
     access: projectAccess({env: project.env, transport: biz.fetch, root: project.root})});
   return async (pathname = '/login', method = 'GET') => {
     const answer = {};

@@ -348,6 +348,23 @@ test('a managed gateway shows Biz recovery states with an action, never an empty
     const app = await b.request(`omb.${DOMAIN}`, {path: '/', headers: ENGLISH});
     assert.equal(app.status, 303);
     assert.equal(app.headers.location, `http://${panel}:${port}${denied.headers.location}`);
+
+    // The page's other action, "use another account": the gateway lets the request through with the session cookie (it is on the
+    // cookie-strip exceptions), which ends the denied session, and Biz's callback then arrives with no session at all.
+    const another = /<form method="post" action="([^"]*switch-account[^"]*)"/.exec(deniedPage.body)?.[1];
+    assert.ok(another, 'the denied page offers another account');
+    const denies = b.cookie('fyso_biz_profile');
+    assert.ok(denies);
+    const switched = await b.request(panel, {method: 'POST', path: another});
+    assert.equal(switched.status, 303);
+    assert.match(switched.headers.location, /^https:\/\/biz\.test\/oauth\/authorize\?/);
+    assert.equal(b.cookie('fyso_biz_profile'), undefined, 'the session cookie is cleared with the 303');
+    assert.equal((await b.request(panel, {path: '/api/session', cookies: false, headers: {Cookie: `fyso_biz_profile=${denies}`}})).status, 401, 'the denied session is gone');
+    enroll('sub-bruno', {name: 'Bruno'});
+    const biz = new URL(switched.headers.location), callback = new URL(biz.searchParams.get('redirect_uri'));
+    const done = await b.request(panel, {path: `${callback.pathname}?state=${encodeURIComponent(biz.searchParams.get('state'))}&code=code`});
+    assert.equal(done.status, 303, /role="alert">([^<]*)/.exec(done.body)?.[1]);
+    assert.equal((await b.request(panel, {path: '/api/session'})).json().auth.username, 'sub-bruno');
   });
 
   await managedEnvironment(t, render(), async ({browser: b, port, enroll, panel, omb, h}) => {
