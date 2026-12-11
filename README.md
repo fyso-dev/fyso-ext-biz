@@ -17,8 +17,8 @@ Installation refuses an older framework before writing extension slots. Check `f
 ```sh
 # From the official catalog (latest release tag):
 mise run ext:add biz -- --defaults
-# Or pin this release explicitly:
-mise run ext:add gh:fyso-dev/fyso-ext-biz -- --vcs-ref v0.1.0 --defaults
+# Or pin a stable release explicitly:
+mise run ext:add gh:fyso-dev/fyso-ext-biz -- --vcs-ref v0.8.15 --defaults
 
 # Then open the panel → Fyso Biz → "Connect to Fyso Business".
 mise run biz:status
@@ -100,6 +100,12 @@ With the extension installed, the panel menu gets an **Identity** page (`extensi
 
 The editor is enabled only for a session opened with **Fyso Biz** (the `fyso-biz` login provider, `panel_publication=true`). With a local login the page shows a lock and a button that signs out so the person can sign in again with Fyso Biz.
 
+## Recovering from early panel sign-outs
+
+Check `_commit` in the generated project's `.copier-answers.ext-biz.yml`. On v0.8.11, an HTTP 408 while refreshing the panel's OAuth token can delete a renewable session. From the clean project root, run `mise run ext:update biz -- --defaults` and verify that the recorded release is v0.8.13 or later. This assumes the recorded source tracks the official release tags.
+
+Reopen the panel with the same browser or Desktop profile. An existing session can retry the refresh with its saved grant. If the old extension already deleted the session, sign in to the panel once to create a new one. The 30-day limit runs from sign-in.
+
 ## Updates and removal
 
 ```sh
@@ -108,6 +114,8 @@ mise run ext:remove biz
 ```
 
 Copier records the source and tag in `.copier-answers.ext-biz.yml`. Updates follow the framework's normal clean-tree lifecycle. Removal hides the page and deletes extension slots; it preserves the project-owned bot, runtime data and encrypted secret. Delete the bot explicitly through Bot Architect if desired.
+
+Releases v0.8.6 to v0.8.12, not only v0.8.11, can sign people out of the panel when a token renewal times out. To find out whether an installation is affected, which command updates it to v0.8.13 or later, and what happens to existing sessions, see [Upgrading from a release that lost panel sessions](docs/integration.md#upgrading-from-a-release-that-lost-panel-sessions).
 
 ## Privacy and behavior
 
@@ -156,7 +164,7 @@ To send a text email from an active bot mailbox, pass a JSON object containing `
 
 ### Signing in to the panel with managed access
 
-There is no shared account: each person signs in to the panel with their own Fyso Business account and gets the permissions configured in Biz. A person without a session is sent straight to Fyso Biz (`GET /api/ext/biz/profile/login`, no page to click) and comes back to where they started. The session survives stopping and starting the environment and renews on its own until Fyso Biz asks to sign in again (8 hours today); it ends after 7 days without use and at most 30 days after signing in, and when Biz refuses a renewal the next request signs in again. Sessions are stored encrypted in `.data/ext/biz/profile/` and can be opened only with the person's own browser cookie. When the web login names the person by email, Fyso Biz's account must have the same email (`identity_mismatch`, 403, otherwise; Biz does not send it yet, so today nothing is compared). See [the panel session](docs/integration.md#the-persons-panel-session) and [automatic login](docs/integration.md#automatic-login).
+There is no shared account: each person signs in to the panel with their own Fyso Business account and gets the permissions configured in Biz. A person without a session is sent straight to Fyso Biz (`GET /api/ext/biz/profile/login`, no page to click) and comes back to where they started. The session survives stopping and starting the environment and renews automatically while Fyso Biz accepts the grant; it ends after 7 days without use and at most 30 days after signing in, and when Biz refuses a renewal the next request signs in again. Sessions are stored encrypted in `.data/ext/biz/profile/` and can be opened only with the person's own browser cookie. When the web login names the person by email, Fyso Biz's account must have the same email (`identity_mismatch`, 403, otherwise; Biz does not send it yet, so today nothing is compared). See [the panel session](docs/integration.md#the-persons-panel-session) and [automatic login](docs/integration.md#automatic-login).
 
 The project's one **agent connection** (`.data/ext/biz/oauth.json`, connected at `biz.<domain>/login`, used by the bots and the Biz page's reads) is not a person's login. It is the connection of whoever installs and configures the extension: only a Biz administrator can connect or disconnect it, and everyone else sees the Biz page read-only by their levels, without those buttons.
 

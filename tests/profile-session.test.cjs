@@ -627,6 +627,30 @@ test('an outage keeps the panel session; Biz refusing the renewal ends it and it
   assert.equal(await restart(h).current(request('/', 'ana', {cookie})), null);
 });
 
+test('a v0.8.11 panel session survives a refresh timeout and recovers after restart', async t => {
+  const fs = require('node:fs');
+  // Captured from signedIn(harness(t, {grant: false})) on v0.8.11 using only fake Biz data.
+  const {cookie, filename, record} = require('./fixtures/profile-session-v0.8.11.json');
+  const h = harness(t, {grant: false});
+  const dir = h.project.path('.data/ext/biz/profile');
+  fs.mkdirSync(dir, {recursive: true});
+  fs.writeFileSync(h.project.path(`.data/ext/biz/profile/${filename}`), JSON.stringify(record));
+  const req = request('/', 'ana', {cookie});
+
+  h.clock.advance(3_600_000 - 60_000);
+  h.biz.queue('oauth.token', fakeBiz.http(408));
+  assert.equal((await restart(h).current(req))?.accessToken, 'access-1');
+
+  h.clock.advance(2 * 60_000);
+  h.biz.queue('oauth.token', fakeBiz.http(200, {
+    token_type: 'bearer', access_token: 'renewed-access', refresh_token: 'rotated-refresh', expires_in: 3600,
+  }));
+  assert.equal((await restart(h).current(req))?.accessToken, 'renewed-access');
+  assert.deepEqual(refreshes(h), ['refresh-1', 'refresh-1']);
+  assert.equal((await restart(h).current(req))?.accessToken, 'renewed-access');
+  assert.equal(refreshes(h).length, 2);
+});
+
 test('a temporary profile store read error keeps the persisted session available for retry', async t => {
   const fs = require('node:fs');
   const h = harness(t, {grant: false});
