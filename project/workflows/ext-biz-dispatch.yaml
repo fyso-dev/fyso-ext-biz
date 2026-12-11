@@ -1,6 +1,6 @@
 description: Deliver explicitly assigned Fyso Biz requests to the configured project agent
 working_dir: ../..
-schedule: "*/5 * * * *"
+schedule: "*/15 * * * *"
 catchup_window: "1m"
 overlap_policy: skip
 max_active_runs: 1
