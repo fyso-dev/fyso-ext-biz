@@ -11,6 +11,13 @@ const remote = requests => ({initialize:async()=>{},call:async()=>({agente:'Proj
 test('disabled unless explicitly configured',async()=>{
   const {env}=fixture(); assert.deepEqual(await dispatch({env}),{enabled:false,sent:0});
 });
+test('an empty poll does not wake the configured bot', async () => {
+  const {env, configure} = fixture();
+  configure({enabled:true, kind:'bot', target:'bot-id'});
+  const deliver = () => assert.fail('an empty poll must not dispatch');
+  assert.deepEqual(await dispatch({env, mcp:remote([]), deliver}), {enabled:true, sent:0, uncertain:0});
+  assert.deepEqual(status(env).entries, []);
+});
 test('only requests explicitly assigned to this identity are delivered once',async()=>{
   const {env,configure}=fixture(); configure({enabled:true,kind:'room',target:'room-id'}); const sent=[];
   const mcp=remote([{id:'1',agenteDestino:'Project A'},{id:'2',agenteDestino:null},{id:'3',agenteDestino:'Project B'}]);
