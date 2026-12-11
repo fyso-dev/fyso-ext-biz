@@ -102,7 +102,7 @@ The editor is enabled only for a session opened with **Fyso Biz** (the `fyso-biz
 
 ## Recovering from early panel sign-outs
 
-Check `_commit` in the generated project's `.copier-answers.ext-biz.yml`. On v0.8.11, an HTTP 408 while refreshing the panel's OAuth token can delete a renewable session. From the clean project root, run `mise run ext:update biz -- --defaults` and verify that the recorded release is v0.8.13 or later. This assumes the recorded source tracks the official release tags.
+Check `_commit` in the generated project's `.copier-answers.ext-biz.yml`. On v0.8.6 to v0.8.12 (v0.8.11 included), an HTTP 408 or another generic 4xx while refreshing the panel's OAuth token can delete a renewable session. From the clean project root, run `mise run ext:update biz -- --defaults --vcs-ref v0.8.15` (or any release from v0.8.13 on) and verify that the recorded release is v0.8.13 or later. This assumes the recorded source tracks the official release tags. Details: [Upgrading from a release that lost panel sessions](docs/integration.md#upgrading-from-a-release-that-lost-panel-sessions).
 
 Reopen the panel with the same browser or Desktop profile. An existing session can retry the refresh with its saved grant. If the old extension already deleted the session, sign in to the panel once to create a new one. The 30-day limit runs from sign-in.
 
