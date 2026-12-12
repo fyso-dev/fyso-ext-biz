@@ -309,12 +309,14 @@ function projectPolicy({env = process.env, profiles, native, access = projectAcc
   async function panelHost(req, res, {method, path, reply, bearer}) {
     // Opening the session renews its token; a session Biz ended reads as none, so `/` signs in again.
     // A native bearer (D113) is the session of its own.
-    const session = bearer ?? await profiles.current(req);
+    // A panel session that cannot be read is retryable, not a sign-in redirect or a denial.
+    let session;
+    try { session = bearer ?? await profiles.current(req); } catch { return reply(503); }
     if (method === 'GET' && path === '/' && !session) {
       return res.writeHead(303, {'Cache-Control': 'no-store', Location: signInOf(root)}).end();
     }
     if (method === 'POST' && path === '/api/session/logout') {
-      profiles.revoke(req);
+      try { profiles.revoke(req); } catch { return reply(503); }
       return reply(204);
     }
     if (profileRoutes.get(path)?.includes(method)) return reply(204);

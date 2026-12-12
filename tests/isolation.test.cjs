@@ -17,6 +17,13 @@ const processAllowlist = {
     "const childProcess = require('node:child_process');",
     "test.mock.method(childProcess, 'execFile', (...args) => exec(...args))",
   ],
+  'auth.test.cjs': [
+    // A fresh local Node process over the same data folder proves a restart keeps what a registration left (helpers/auth-restart-child.cjs).
+    "const {spawn, spawnSync} = require('node:child_process');",
+    "spawnSync(process.execPath, [CHILD], {encoding: 'utf8', env: {...e, PATH: process.env.PATH, RESTART_COUNT_FILE: countFile,",
+    // Several of them at once prove two processes never both register a client.
+    "spawn(process.execPath, [CHILD], {env: {...e, PATH: process.env.PATH, RESTART_COUNT_FILE: countFile, RESTART_GO_AT: String(goAt),",
+  ],
   'gateway.test.cjs': [
     // A local Node process holds the panel socket so the test can stop it with a signal.
     "const {spawn} = require('node:child_process');",
