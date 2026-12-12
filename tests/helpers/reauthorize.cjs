@@ -52,16 +52,20 @@ async function gateway(t, project) {
 
 /**
  * The person's panel as the project runs it: the real profile sessions (their sign-in, Biz's consent, their callback), and the real
- * forward-auth policy reading them through the gateway user, as it does for `biz.<domain>`. `browser` plays what the person's browser does.
+ * forward-auth policy reading them through the browser's cookie, as it does for `biz.<domain>`. `browser` plays what the person's browser does.
  */
-function panel(project, biz, user = 'ana') {
+function panel(project, biz, user = 'person-1') {
   const access = projectAccess({env: project.env, transport: biz.fetch, root: project.root});
   const profiles = profileSessions({env: project.env, auth: store({env: project.env}), access, managedSetup: {reauthorized: () => false}, log() {}});
   const handler = projectPolicy({env: project.env, root: project.root, profiles, access});
   const jar = new Map();
+  // A Biz web login: the subject as `Remote-User` and the organization among `Remote-Groups`.
+  const groups = project.env.FYSO_BIZ_ACCESS_ORGANIZATION;
   const policy = async (pathname = '/login', method = 'GET', who = user) => {
     const answer = {};
-    await handler({headers: {'remote-user': who, 'x-fyso-policy-host': `biz.${project.env.FYSO_WEB_DOMAIN}`, 'x-fyso-policy-path': pathname, 'x-forwarded-method': method}},
+    // The browser's cookies reach the policy check too: the managed session's cookie covers every host of the environment.
+    const cookie = [...jar].map(([name, value]) => `${name}=${value}`).join('; ');
+    await handler({headers: {'remote-user': who, 'remote-groups': groups, cookie, 'x-fyso-policy-host': `biz.${project.env.FYSO_WEB_DOMAIN}`, 'x-fyso-policy-path': pathname, 'x-forwarded-method': method}},
       {writeHead(status, headers) { Object.assign(answer, {status, location: headers?.Location}); return {end() {}}; }});
     return answer;
   };
@@ -71,7 +75,7 @@ function panel(project, biz, user = 'ana') {
     const answer = {};
     const res = {writeHead(status, headers) { Object.assign(answer, {status, headers}); return this; }, end(body) { answer.body = body; }};
     const cookie = [...jar].map(([name, value]) => `${name}=${value}`).join('; ');
-    assert.ok(await profiles.handle({url: url.pathname.replace('/api/ext/biz', '') + url.search, method, headers: {'remote-user': user, cookie}}, res), address);
+    assert.ok(await profiles.handle({url: url.pathname.replace('/api/ext/biz', '') + url.search, method, headers: {'remote-user': user, 'remote-groups': groups, cookie}}, res), address);
     for (const line of [answer.headers?.['Set-Cookie']].flat().filter(Boolean)) {
       const [pair] = line.split(';'), [name, value] = [pair.slice(0, pair.indexOf('=')), pair.slice(pair.indexOf('=') + 1)];
       if (/Max-Age=0\b/.test(line)) jar.delete(name); else jar.set(name, value);

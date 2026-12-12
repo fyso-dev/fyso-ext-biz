@@ -27,16 +27,19 @@ export function useBizAccess():BizAccess|null|undefined {
 /**
  * Whether Biz-managed access is configured here and whether this person has a profile session.
  * `GET /api/ext/biz/profile/status` answers 404 when `biz_access_organization` is not set, so a 200 is
- * what says "managed"; `connected` is the profile (framework_access) session. `undefined` while loading.
+ * what says "managed"; `connected` is the profile (framework_access) session, and `identity` who it is
+ * (name and email when Biz sent them, the Biz subject otherwise). `undefined` while loading.
  */
-export function useManagedAccess():{managed:boolean; connected:boolean}|undefined {
-  const [state, setState] = useState<{managed:boolean; connected:boolean}>();
+export function useManagedAccess():{managed:boolean; connected:boolean; identity?:string}|undefined {
+  const [state, setState] = useState<{managed:boolean; connected:boolean; identity?:string}>();
   useEffect(()=>{
     const controller = new AbortController();
     fetch("/api/ext/biz/profile/status", {cache:"no-store", signal:controller.signal}).then(async response => {
       if (!response.ok) return setState({managed:false, connected:false});
       const data = await response.json().catch(()=>null);
-      setState({managed:true, connected:data?.connected === true});
+      const text = (value:unknown) => typeof value === "string" && value ? value : undefined;
+      const who = [text(data?.name), text(data?.email)].filter(Boolean).join(" · ") || text(data?.subject);
+      setState({managed:true, connected:data?.connected === true, identity:data?.connected === true ? who : undefined});
     }).catch(()=>{ if (!controller.signal.aborted) setState({managed:false, connected:false}); });
     return ()=>controller.abort();
   }, []);

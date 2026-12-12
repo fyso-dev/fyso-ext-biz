@@ -12,8 +12,11 @@ const env = {
   FYSO_BIZ_ACCESS_PROJECT: 'project',
 };
 
-function request(path, user, {method = 'GET', cookie} = {}) {
-  return {url: path, method, headers: {'remote-user': user, cookie}};
+// A Biz web login by default: the subject as `Remote-User` and the organization as `Remote-Groups` (this file's
+// `org` and the harness project's `acme`). Pass `headers` to be something else.
+const BIZ_GROUPS = 'org, acme';
+function request(path, user, {method = 'GET', cookie, headers = {}} = {}) {
+  return {url: path, method, headers: {'remote-user': user, 'remote-groups': BIZ_GROUPS, cookie, ...headers}};
 }
 
 async function invoke(profiles, req) {
@@ -55,39 +58,41 @@ test('binds the one-time OAuth callback and session to the authenticated browser
       return {subject: 'person-1'};
     }},
   });
-  const login = await invoke(profiles, request('/profile/login', 'ana', {method: 'POST'}));
+  const login = await invoke(profiles, request('/profile/login', 'person-1', {method: 'POST'}));
   assert.equal(login.status, 303);
   assert.equal(login.headers.Location, 'https://biz.test/oauth/authorize?state=test-state&code_challenge=challenge');
   const binding = login.headers['Set-Cookie'];
   assert.match(binding, /^__Host-.*; Path=\/; HttpOnly; SameSite=Lax; Max-Age=600; Secure$/);
   const callback = '/profile/callback?state=test-state&code=oauth-code';
-  assert.equal((await invoke(profiles, request(callback, 'ana'))).status, 400);
+  assert.equal((await invoke(profiles, request(callback, 'person-1'))).status, 400);
   const cookie = binding.split(';')[0];
   assert.equal((await invoke(profiles, request(callback, 'luis', {cookie}))).status, 400);
-  const connected = await invoke(profiles, request(callback, 'ana', {cookie}));
+  const connected = await invoke(profiles, request(callback, 'person-1', {cookie}));
   assert.equal(connected.status, 303);
   assert.equal(connected.headers.Location, '/#/extensions/biz/overview');
-  assert.equal((await invoke(profiles, request(callback, 'ana', {cookie}))).status, 400);
+  assert.equal((await invoke(profiles, request(callback, 'person-1', {cookie}))).status, 400);
 
   const sessionCookie = connected.headers['Set-Cookie'][1];
-  assert.doesNotMatch(sessionCookie, /private-token|Domain=/);
+  // A Biz-managed environment's session covers every host (OpenMausBot, Dagu, the apps), so it is `__Secure-` with a Domain.
+  assert.match(sessionCookie, /^__Secure-fyso_biz_profile=[^;]+; Path=\/; Domain=demo\.test; HttpOnly; SameSite=Lax; Max-Age=\d+; Secure$/);
+  assert.doesNotMatch(sessionCookie, /private-token/);
   const session = sessionCookie.split(';')[0];
-  assert.equal((await profiles.current(request('/', 'ana', {cookie: session}))).subject, 'person-1');
+  assert.equal((await profiles.current(request('/', 'person-1', {cookie: session}))).subject, 'person-1');
   assert.equal((await profiles.current(request('/', 'luis', {cookie: session}))), null);
-  // `report` is the access report of a gateway user's live session (the extension routes get `Remote-User`, never the cookie).
-  assert.deepEqual((await profiles.report('ana')).departments, []);
+  // `report` is the access report of the live Biz subject, and profile/access checks the same cookie session.
+  assert.deepEqual((await profiles.report('person-1')).departments, []);
   assert.equal(await profiles.report('luis'), null);
-  const report = await invoke(profiles, request('/profile/access', 'ana', {cookie: session}));
+  const report = await invoke(profiles, request('/profile/access', 'person-1', {cookie: session}));
   assert.deepEqual(JSON.parse(report.body), {
     capabilities: ['app:panel', 'app:mcp'], remoteCredentialPath: '/api/ext/biz/profile/mcp-token',
     admin: false, departments: [], policy: null,
   });
-  const panelGrants = async () => JSON.parse((await invoke(profiles, request('/profile/access', 'ana', {cookie: session}))).body).capabilities;
+  const panelGrants = async () => JSON.parse((await invoke(profiles, request('/profile/access', 'person-1', {cookie: session}))).body).capabilities;
   capabilities = ['app:panel', 'workflow:*:run'];
   assert.deepEqual(await panelGrants(), ['app:panel', 'workflow:ext-biz-team:run', 'workflow:fyso-bots-plan:run', 'workflow:fyso-bots-apply:run']);
   capabilities = ['app:panel', '*'];
   assert.deepEqual(await panelGrants(), ['app:panel']);
-  const issue = () => invoke(profiles, request('/profile/mcp-token', 'ana', {method: 'POST', cookie: session}));
+  const issue = () => invoke(profiles, request('/profile/mcp-token', 'person-1', {method: 'POST', cookie: session}));
   const minted = await issue();
   const secret = JSON.parse(minted.body).token.split('.')[1];
   const digest = createHash('sha256').update(secret).digest('hex');
@@ -99,12 +104,12 @@ test('binds the one-time OAuth callback and session to the authenticated browser
   profiles.revoke(request('/', 'luis', {cookie: session}));
   assert.equal((await profiles.remote(replacementDigest)).subject, 'person-1');
   assert.deepEqual(invalidated, ['private-token']); // login
-  profiles.revoke(request('/', 'ana', {cookie: session}));
+  profiles.revoke(request('/', 'person-1', {cookie: session}));
   assert.deepEqual(invalidated, ['private-token', 'private-token']); // logout/revoke
-  assert.equal((await profiles.current(request('/', 'ana', {cookie: session}))), null);
+  assert.equal((await profiles.current(request('/', 'person-1', {cookie: session}))), null);
   assert.equal((await profiles.remote(replacementDigest)), null);
   now = 7000;
-  assert.equal((await profiles.current(request('/', 'ana', {cookie: session}))), null);
+  assert.equal((await profiles.current(request('/', 'person-1', {cookie: session}))), null);
 });
 
 for (const url of ['https://other.test/oauth/authorize', 'https://biz.test/other']) {
@@ -115,7 +120,7 @@ for (const url of ['https://other.test/oauth/authorize', 'https://biz.test/other
         return {state: 'test-state', url};
       }},
     });
-    const login = await invoke(profiles, request('/profile/login', 'ana', {method: 'POST'}));
+    const login = await invoke(profiles, request('/profile/login', 'person-1', {method: 'POST'}));
     assert.equal(login.status, 502);
     assert.equal(login.headers.Location, undefined);
     assert.equal(login.headers['Set-Cookie'], undefined);
@@ -140,11 +145,11 @@ test('the desktop app signs in through the person\'s browser and brings the code
     },
     access: {invalidate() {}, async identity() { return {subject: 'person-1'}; }},
   });
-  const handoff = (query, user = 'admin') => invoke(profiles, request(`/profile/handoff${query}`, user, {method: 'POST'}));
+  const handoff = (query, user = 'person-1') => invoke(profiles, request(`/profile/handoff${query}`, user, {method: 'POST'}));
   for (const bad of ['', '?redirect_uri=https://evil.test/callback', '?redirect_uri=http://127.0.0.1/callback']) {
     assert.equal((await handoff(bad)).status, 400, bad);
   }
-  assert.equal((await invoke(profiles, request('/profile/handoff?redirect_uri=http://127.0.0.1:53111/callback', 'admin'))).status, 405);
+  assert.equal((await invoke(profiles, request('/profile/handoff?redirect_uri=http://127.0.0.1:53111/callback', 'person-1'))).status, 405);
   const started = await handoff('?redirect_uri=http://127.0.0.1:53111/callback');
   assert.deepEqual(begun, ['http://127.0.0.1:53111/callback']);
   assert.equal(started.status, 200);
@@ -152,12 +157,13 @@ test('the desktop app signs in through the person\'s browser and brings the code
   const binding = started.headers['Set-Cookie'].split(';')[0];
   assert.match(binding, /^__Host-fyso_biz_profile_state=/);
   // The browser that received the code holds neither the binding nor the app's gateway user.
-  assert.equal((await invoke(profiles, request('/profile/callback?state=app-state&code=app-code', 'person-1'))).status, 400);
-  assert.equal((await invoke(profiles, request('/profile/callback?state=app-state&code=app-code', 'admin', {cookie: binding}))).status, 303);
+  assert.equal((await invoke(profiles, request('/profile/callback?state=app-state&code=app-code', 'person-2'))).status, 400);
+  assert.equal((await invoke(profiles, request('/profile/callback?state=app-state&code=app-code', 'person-1', {cookie: binding}))).status, 303);
 });
 
 test('the panel grant the desktop app left opens its window\'s session once, with the callback\'s checks', async () => {
   let left = [];
+  const SECRET = 'c'.repeat(40);
   const grant = (subject = 'person-1') => {
     const token = {accessToken: `token-${subject}`, expiresAt: 7000};
     Object.defineProperties(token, {refreshToken: {value: 'refresh'}, clientId: {value: 'app-client'}, lifetime: {value: 6000}});
@@ -165,21 +171,25 @@ test('the panel grant the desktop app left opens its window\'s session once, wit
   };
   const profiles = profileSessions({
     env, now: () => 1000,
-    auth: {async claimPanelGrant() { return left.shift() ?? null; }},
+    auth: {async claimPanelGrant(presented) { return presented === SECRET ? left.shift() ?? null : null; }},
     access: {invalidate() {}, async identity(token) { return {subject: token.slice('token-'.length)}; }},
     sessionStore: {create: (secret, fields) => ({index: secret.slice(0, 8), ...fields}), write() {}, remove() {}, cookieIndex: () => null},
   });
-  const claim = (user, headers = {}) => invoke(profiles, {url: '/profile/handoff/claim', method: 'POST', headers: {'remote-user': user, ...headers}});
-  assert.equal((await claim('admin')).status, 404, 'nothing left');
+  const claim = (user, headers = {'x-fyso-grant-claim': SECRET}) => invoke(profiles, request('/profile/handoff/claim', user, {method: 'POST', headers}));
+  assert.equal((await claim('person-1')).status, 404, 'nothing left');
   left = [grant()];
-  const claimed = await claim('admin');
+  // The window's secret travels in X-Fyso-Grant-Claim; without it or with another the grant stays.
+  assert.equal((await claim('person-1', {})).status, 404, 'no secret');
+  assert.equal((await claim('person-1', {'x-fyso-grant-claim': 'wrong'})).status, 404, 'wrong secret');
+  assert.equal(left.length, 1, 'not consumed');
+  const claimed = await claim('person-1');
   assert.equal(claimed.status, 204);
-  assert.match(claimed.headers['Set-Cookie'], /^__Host-fyso_biz_profile=[^;]+; Path=\/; HttpOnly; SameSite=Lax/);
-  assert.equal((await claim('admin')).status, 404, 'one use');
+  assert.match(claimed.headers['Set-Cookie'], /^__Secure-fyso_biz_profile=[^;]+; Path=\/; Domain=demo\.test; HttpOnly; SameSite=Lax/);
+  assert.equal((await claim('person-1')).status, 404, 'one use');
   // A web login made with Fyso Business must be the same person as the grant.
   left = [grant('person-2')];
-  assert.equal((await claim('person-1', {'remote-email': 'person-1'})).status, 403);
-  assert.equal((await invoke(profiles, request('/profile/handoff/claim', 'admin'))).status, 405);
+  assert.equal((await claim('person-1')).status, 403);
+  assert.equal((await invoke(profiles, request('/profile/handoff/claim', 'person-1'))).status, 405);
 });
 
 test('a panel grant file that cannot be read is a retryable 503, not "no grant", and stays for the retry', async t => {
@@ -214,13 +224,18 @@ test('a panel grant file that cannot be read is a retryable 503, not "no grant",
 
 test('requires a gateway identity on profile routes', async () => {
   const profiles = profileSessions({env, auth: {}, access: {}});
-  const result = await invoke(profiles, request('/profile/login', undefined, {method: 'POST'}));
-  assert.equal(result.status, 401);
+  // Everything but the sign-in routes needs the person the gateway names.
+  for (const [route, method] of [['/profile/logout', 'POST'], ['/profile/mcp-token', 'POST'], ['/profile/access', 'GET'], ['/profile/feedback', 'GET'], ['/profile/setup/status', 'GET']]) {
+    assert.equal((await invoke(profiles, request(route, undefined, {method}))).status, 401, route);
+  }
+  // Without Biz-managed access (panel publication keeps its web login) the sign-in routes need it too.
+  const publication = profileSessions({env: {...env, FYSO_PUBLICATION_SERVICE: 'https://publish.test'}, auth: {}, access: {}});
+  assert.equal((await invoke(publication, request('/profile/login', undefined, {method: 'POST'}))).status, 401);
 });
 
 test('renders a same-origin sign-in form in the browser language', async () => {
   const profiles = profileSessions({env, auth: {}, access: {}});
-  const req = request('/profile/sign-in', 'ana');
+  const req = request('/profile/sign-in?error=access_denied', 'person-1');
   req.headers['accept-language'] = 'en-US,en;q=0.9';
   const response = await invoke(profiles, req);
   assert.equal(response.status, 200);
@@ -232,7 +247,7 @@ test('renders a same-origin sign-in form in the browser language', async () => {
 
 test('the sign-in page is styled without loosening its policy: one stylesheet by hash, the mark inlined', async () => {
   const profiles = profileSessions({env, auth: {}, access: {}});
-  const response = await invoke(profiles, request('/profile/sign-in', 'ana'));
+  const response = await invoke(profiles, request('/profile/sign-in?error=access_denied', 'person-1'));
   const csp = response.headers['Content-Security-Policy'];
   const css = response.body.match(/<style>([\s\S]*?)<\/style>/)[1];
   const hash = require('node:crypto').createHash('sha256').update(css).digest('base64');
@@ -248,8 +263,8 @@ test('the sign-in page is styled without loosening its policy: one stylesheet by
 test('the sign-in CSP form-action covers the origin the login redirects to', async () => {
   const url = 'https://biz.test/oauth/authorize?state=s&code_challenge=c';
   const profiles = profileSessions({env, access: {}, auth: {async beginProfile() { return {state: 's', url}; }}});
-  const page = await invoke(profiles, request('/profile/sign-in', 'ana'));
-  const login = await invoke(profiles, request('/profile/login', 'ana', {method: 'POST'}));
+  const page = await invoke(profiles, request('/profile/sign-in?error=access_denied', 'person-1'));
+  const login = await invoke(profiles, request('/profile/login', 'person-1', {method: 'POST'}));
   assert.equal(login.status, 303);
   const sources = page.headers['Content-Security-Policy'].match(/form-action ([^;]+)/)[1].split(' ');
   assert.ok(sources.includes(new URL(login.headers.Location).origin));
@@ -268,24 +283,24 @@ test('the access report flags an old grant that must reconnect, so the panel doe
       async report() { return {capabilities: [], admin: false, departments: [], policy: null, reauthorizeRequired: true}; },
     },
   });
-  const login = await invoke(profiles, request('/profile/login', 'ana', {method: 'POST'}));
+  const login = await invoke(profiles, request('/profile/login', 'person-1', {method: 'POST'}));
   const cookie = login.headers['Set-Cookie'].split(';')[0];
-  const connected = await invoke(profiles, request('/profile/callback?state=s&code=x', 'ana', {cookie}));
+  const connected = await invoke(profiles, request('/profile/callback?state=s&code=x', 'person-1', {cookie}));
   const session = connected.headers['Set-Cookie'][1].split(';')[0];
-  const report = await invoke(profiles, request('/profile/access', 'ana', {cookie: session}));
+  const report = await invoke(profiles, request('/profile/access', 'person-1', {cookie: session}));
   assert.deepEqual(JSON.parse(report.body), {capabilities: [], admin: false, departments: [], policy: null, reauthorizeRequired: true});
 });
 
 test('the panel can tell managed access is configured and that no profile session exists yet', async () => {
   const profiles = profileSessions({env, auth: {}, access: {}});
-  const status = await invoke(profiles, request('/profile/status', 'ana'));
+  const status = await invoke(profiles, request('/profile/status', 'person-1'));
   assert.equal(status.status, 200);
   assert.deepEqual(JSON.parse(status.body), {connected: false});
   // Setup needs a session: without one the panel shows the Connect action instead.
-  assert.equal((await invoke(profiles, request('/profile/setup/status', 'ana'))).status, 403);
+  assert.equal((await invoke(profiles, request('/profile/setup/status', 'person-1'))).status, 403);
   // Not configured: the status route is 404, so the panel shows no Setup tab.
   const plain = profileSessions({env: {...env, FYSO_BIZ_ACCESS_ORGANIZATION: ''}, auth: {}, access: {}});
-  assert.equal((await invoke(plain, request('/profile/status', 'ana'))).status, 404);
+  assert.equal((await invoke(plain, request('/profile/status', 'person-1'))).status, 404);
 });
 
 test('the panel shows Setup with a Connect action when managed access has no profile session', () => {
@@ -308,12 +323,12 @@ async function failedPreview(t, error) {
     async beginProfile() { return {state: 's', url: 'https://biz.test/oauth/authorize?state=s'}; },
     async finishProfile() { return {accessToken: 't', expiresAt: Date.now() + 3600000}; }};
   const managedSetup = setup({env: project.env, store: authLogin, access: {async report() { throw error; }}});
-  const p = profileSessions({env, auth: authLogin, managedSetup, access: {async identity() { return {subject: 'x'}; }}});
-  const login = await invoke(p, request('/profile/login', 'ana', {method: 'POST'}));
+  const p = profileSessions({env, auth: authLogin, managedSetup, access: {async identity() { return {subject: 'person-1'}; }}});
+  const login = await invoke(p, request('/profile/login', 'person-1', {method: 'POST'}));
   const binding = login.headers['Set-Cookie'].split(';')[0];
-  const cb = await invoke(p, request('/profile/callback?state=s&code=c', 'ana', {cookie: binding}));
+  const cb = await invoke(p, request('/profile/callback?state=s&code=c', 'person-1', {cookie: binding}));
   const session = cb.headers['Set-Cookie'][1].split(';')[0];
-  const out = await invoke(p, request('/profile/setup/preview', 'ana', {method: 'POST', cookie: session}));
+  const out = await invoke(p, request('/profile/setup/preview', 'person-1', {method: 'POST', cookie: session}));
   return {logouts, status: out.status};
 }
 
@@ -332,20 +347,20 @@ test('the Setup panel previews before publishing and both languages have the pre
 });
 
 // A signed-in browser user and the setup routes with a fake managed setup.
-async function withSession(managedSetup, access = {async identity() { return {subject: 'x'}; }}) {
+async function withSession(managedSetup, access = {async identity() { return {subject: 'person-1'}; }}) {
   const authLogin = {saveProfile() {}, async beginProfile() { return {state: 's', url: 'https://biz.test/oauth/authorize?state=s'}; },
     async finishProfile() { return {accessToken: 't', expiresAt: Date.now() + 3600000}; }};
   const p = profileSessions({env, auth: authLogin, managedSetup, access});
-  const login = await invoke(p, request('/profile/login', 'ana', {method: 'POST'}));
-  const cb = await invoke(p, request('/profile/callback?state=s&code=c', 'ana', {cookie: login.headers['Set-Cookie'].split(';')[0]}));
+  const login = await invoke(p, request('/profile/login', 'person-1', {method: 'POST'}));
+  const cb = await invoke(p, request('/profile/callback?state=s&code=c', 'person-1', {cookie: login.headers['Set-Cookie'].split(';')[0]}));
   const cookie = cb.headers['Set-Cookie'][1].split(';')[0];
   const post = (op, body) => {
-    const req = request(`/profile/setup/${op}`, 'ana', {method: 'POST', cookie});
+    const req = request(`/profile/setup/${op}`, 'person-1', {method: 'POST', cookie});
     const raw = JSON.stringify(body ?? {});
     req[Symbol.asyncIterator] = async function* () { yield raw; };
     return invoke(p, req).then(out => ({...out, json: JSON.parse(out.body)}));
   };
-  return {p, post, status: async () => JSON.parse((await invoke(p, request('/profile/setup/status', 'ana', {cookie}))).body)};
+  return {p, post, status: async () => JSON.parse((await invoke(p, request('/profile/setup/status', 'person-1', {cookie}))).body)};
 }
 
 test('regression: the shown version is fresh after a publish through the gateway', async t => {
@@ -368,9 +383,9 @@ test('publish-preview and publish: only through a profile session; publish passe
     async publishPreview() { seen.push('preview'); return {version: 'v4', digest: 'd'}; },
     async publish(body) { seen.push(body); return {version: 'v4'}; }});
   // Without a session: refused, and nothing runs.
-  assert.equal((await invoke(p, request('/profile/setup/publish-preview', 'ana', {method: 'POST'}))).status, 403);
-  assert.equal((await invoke(p, request('/profile/setup/publish', 'ana', {method: 'POST'}))).status, 403);
-  assert.equal((await invoke(p, request('/profile/setup/publish-preview', 'ana'))).handled, false, 'POST only');
+  assert.equal((await invoke(p, request('/profile/setup/publish-preview', 'person-1', {method: 'POST'}))).status, 403);
+  assert.equal((await invoke(p, request('/profile/setup/publish', 'person-1', {method: 'POST'}))).status, 403);
+  assert.equal((await invoke(p, request('/profile/setup/publish-preview', 'person-1'))).handled, false, 'POST only');
   assert.deepEqual(seen, []);
   const preview = await post('publish-preview');
   assert.deepEqual([preview.status, preview.json], [200, {version: 'v4', digest: 'd'}]);
@@ -407,7 +422,7 @@ test('forUser finds the latest live session of a web user, for hosts that never 
       async beginProfile() { return {state: `s${now}`, url: 'https://biz.test/oauth/authorize?state=x'}; },
       async finishProfile() { return {accessToken: `token-${now}`, expiresAt: now + 60_000}; },
     },
-    access: {identity: async () => ({}), invalidate() {}},
+    access: {identity: async () => ({subject: 'person-1'}), invalidate() {}},
   });
   const login = async user => {
     const begun = await invoke(profiles, request('/profile/login', user, {method: 'POST'}));
@@ -415,16 +430,16 @@ test('forUser finds the latest live session of a web user, for hosts that never 
     const done = await invoke(profiles, request(`/profile/callback?state=s${now}&code=c`, user, {cookie: `__Host-fyso_biz_profile_state=${binding}`}));
     assert.equal(done.status, 303);
   };
-  assert.equal((await profiles.forUser('ana')), null);
-  await login('ana');
-  assert.equal((await profiles.forUser('ana')).accessToken, 'token-1000');
+  assert.equal((await profiles.forUser('person-1')), null);
+  await login('person-1');
+  assert.equal((await profiles.forUser('person-1')).accessToken, 'token-1000');
   now = 2000;
-  await login('ana');
-  assert.equal((await profiles.forUser('ana')).accessToken, 'token-2000');
+  await login('person-1');
+  assert.equal((await profiles.forUser('person-1')).accessToken, 'token-2000');
   assert.equal((await profiles.forUser('bob')), null);
   assert.equal((await profiles.forUser('')), null);
   now = 2000 + 61_000;
-  assert.equal((await profiles.forUser('ana')), null);
+  assert.equal((await profiles.forUser('person-1')), null);
 });
 
 test('signing in again after a paused sync clears the pause and starts a sync; a normal sign-in does neither', async () => {
@@ -434,9 +449,9 @@ test('signing in again after a paused sync clears the pause and starts a sync; a
       sync: async () => { calls.push(['sync']); return {status: 'noop'}; }};
     const auth = {async beginProfile() { return {state: 's', url: 'https://biz.test/oauth/authorize?state=s'}; },
       async finishProfile() { return {accessToken: 'renewed', expiresAt: Date.now() + 3600000}; }};
-    const p = profileSessions({env, auth, managedSetup, access: {async identity() { return {subject: 'x'}; }}});
-    const login = await invoke(p, request('/profile/login', 'ana', {method: 'POST'}));
-    const cb = await invoke(p, request('/profile/callback?state=s&code=c', 'ana', {cookie: login.headers['Set-Cookie'].split(';')[0]}));
+    const p = profileSessions({env, auth, managedSetup, access: {async identity() { return {subject: 'person-1'}; }}});
+    const login = await invoke(p, request('/profile/login', 'person-1', {method: 'POST'}));
+    const cb = await invoke(p, request('/profile/callback?state=s&code=c', 'person-1', {cookie: login.headers['Set-Cookie'].split(';')[0]}));
     assert.equal(cb.status, 303);
     assert.deepEqual(calls, [['reauthorized', 'renewed']], 'the pause is cleared before the redirect; the sync waits for the response');
     await new Promise(resolve => setImmediate(resolve));
@@ -476,11 +491,11 @@ test('the setup status carries the version Biz shows, and records a self-publish
   const managedSetup = {status: () => ({connected: true, version: 'v2', selfPublished: null, paused: null, notices: []}), noteReport: report => seen.push(report.setup.version)};
   const authLogin = {saveProfile() {}, async beginProfile() { return {state: 's', url: 'https://biz.test/oauth/authorize?state=s'}; },
     async finishProfile() { return {accessToken: 't', expiresAt: Date.now() + 3600000}; }};
-  const access = {async identity() { return {subject: 'x', name: 'Ana Pérez', organization: 'org'}; }, async report() { return {capabilities: [], admin: true, departments: [], policy: null, reauthorizeRequired: false, setup: {version: 'v3'}}; }};
+  const access = {async identity() { return {subject: 'person-1', name: 'Ana Pérez', organization: 'org'}; }, async report() { return {capabilities: [], admin: true, departments: [], policy: null, reauthorizeRequired: false, setup: {version: 'v3'}}; }};
   const p = profileSessions({env, auth: authLogin, managedSetup, access});
-  const login = await invoke(p, request('/profile/login', 'ana', {method: 'POST'}));
-  const cb = await invoke(p, request('/profile/callback?state=s&code=c', 'ana', {cookie: login.headers['Set-Cookie'].split(';')[0]}));
-  const out = await invoke(p, request('/profile/setup/status', 'ana', {cookie: cb.headers['Set-Cookie'][1].split(';')[0]}));
+  const login = await invoke(p, request('/profile/login', 'person-1', {method: 'POST'}));
+  const cb = await invoke(p, request('/profile/callback?state=s&code=c', 'person-1', {cookie: login.headers['Set-Cookie'].split(';')[0]}));
+  const out = await invoke(p, request('/profile/setup/status', 'person-1', {cookie: cb.headers['Set-Cookie'][1].split(';')[0]}));
   assert.equal(JSON.parse(out.body).bizVersion, 'v3');
   assert.deepEqual(JSON.parse(out.body).account, {name: 'Ana Pérez', organization: 'org'});
   assert.deepEqual(seen, ['v3']);
@@ -501,7 +516,7 @@ test('the Setup panel offers a sign-in when paused for reauthorization, keeps on
   for (const text of [en.errors.reauthorize_required, es.errors.reauthorize_required, ...Object.values(en.codes), ...Object.values(es.codes)]) assert.doesNotMatch(text, /reauthorize_required/);
 });
 
-function browserLogin(h, user = 'ana', managedSetup = h.managed, log) {
+function browserLogin(h, user = 'person-1', managedSetup = h.managed, log) {
   const profiles = profileSessions({env: h.env, auth: h.store, access: h.access, now: h.clock.now, managedSetup, log});
   const begin = async () => {
     const login = await invoke(profiles, request('/profile/login', user, {method: 'POST'}));
@@ -520,14 +535,14 @@ function browserLogin(h, user = 'ana', managedSetup = h.managed, log) {
 test('a busy gateway preview leaves the running setup credential in place', async t => {
   const fs = require('node:fs');
   const h = harness(t);
-  const {begin, profiles} = browserLogin(h, 'ana', null);
+  const {begin, profiles} = browserLogin(h, 'person-1', null);
   const callback = await begin();
   const signedIn = await callback();
   const cookie = signedIn.headers['Set-Cookie'][1].split(';')[0];
   const lock = h.project.path('.data/ext/biz/setup.lock');
   fs.mkdirSync(lock);
   const previous = h.project.readProfileGrant();
-  const out = await invoke(profiles, request('/profile/setup/preview', 'ana', {method: 'POST', cookie}));
+  const out = await invoke(profiles, request('/profile/setup/preview', 'person-1', {method: 'POST', cookie}));
   assert.deepEqual([out.status, JSON.parse(out.body).error], [409, 'busy']);
   assert.deepEqual(h.project.readProfileGrant(), previous);
 });
@@ -543,7 +558,7 @@ test('OAuth callback rejects missing and expired state before exchanging the cod
   assert.equal((await callback()).status, 400);
   assert.equal(h.biz.count('oauth.token'), 0);
   assert.equal(h.biz.count('identity'), 0);
-  assert.equal((await profiles.forUser('ana')), null);
+  assert.equal((await profiles.forUser('person-1')), null);
 });
 
 test('profile cookies are host-only on HTTPS and local HTTP', async t => {
@@ -556,17 +571,19 @@ test('profile cookies are host-only on HTTPS and local HTTP', async t => {
       assert.equal(result.status, 303);
       const [clear, session] = result.headers['Set-Cookie'];
       // The session renews with its refresh token, so its cookie lasts the session's upper bound (30 days).
-      const flags = ['Path=/', 'HttpOnly', 'SameSite=Lax', 'Max-Age=2592000'];
+      // Biz-managed: the session covers the environment's domain, so `__Secure-` over HTTPS (`__Host-` forbids a Domain).
+      const flags = ['Path=/', `Domain=${h.env.FYSO_WEB_DOMAIN}`, 'HttpOnly', 'SameSite=Lax', 'Max-Age=2592000'];
       if (scheme === 'https') flags.push('Secure');
       const [pair, ...attributes] = session.split('; ');
-      const prefix = scheme === 'https' ? '__Host-' : '';
+      const prefix = scheme === 'https' ? '__Secure-' : '';
       assert.equal(pair.split('=')[0], `${prefix}fyso_biz_profile`);
       assert.deepEqual(attributes, flags);
-      assert.doesNotMatch(session, /;\s*Domain=/i);
+      // The binding of the sign-in stays host-only.
+      assert.doesNotMatch(clear, /;\s*Domain=/i);
       assert.match(clear, /Max-Age=0(?:;|$)/);
-      const profile = await invoke(profiles, request('/profile/status', 'ana', {cookie: pair}));
-      assert.deepEqual(JSON.parse(profile.body), {connected: true});
-      const mcp = await invoke(profiles, request('/profile/mcp-token', 'ana', {method: 'POST', cookie: pair}));
+      const profile = await invoke(profiles, request('/profile/status', 'person-1', {cookie: pair}));
+      assert.deepEqual(JSON.parse(profile.body), {connected: true, subject: 'person-1'});
+      const mcp = await invoke(profiles, request('/profile/mcp-token', 'person-1', {method: 'POST', cookie: pair}));
       if (scheme === 'http') assert.equal(mcp.status, 403);
     });
   }
@@ -580,12 +597,12 @@ test('forUser skips a newer short-lived session and returns the older live sessi
   const newer = await begin();
   h.biz.queue('oauth.token', fakeBiz.ok({access_token: 'short-lived', token_type: 'Bearer', expires_in: 2}));
   assert.equal((await newer()).status, 303);
-  assert.equal((await profiles.forUser('ana')).accessToken, 'short-lived');
+  assert.equal((await profiles.forUser('person-1')).accessToken, 'short-lived');
   h.clock.advance(2_000);
-  assert.equal((await profiles.forUser('ana')).accessToken, 'access-1');
+  assert.equal((await profiles.forUser('person-1')).accessToken, 'access-1');
   h.clock.advance(WINDOWS.SESSION_TTL_MS - 2_000);
   // The older session renews with its refresh token instead of ending with its first access token.
-  const renewed = await profiles.forUser('ana');
+  const renewed = await profiles.forUser('person-1');
   assert.ok(renewed && renewed.accessToken !== 'access-1');
 });
 
@@ -599,7 +616,7 @@ test('sign-in saves the replacement credential and resumes the paused setup sync
   // Observe completion of the real sync triggered by the callback.
   let sync;
   const managedSetup = {...h.managed, sync() { return sync = h.managed.sync(); }};
-  const {begin} = browserLogin(h, 'ana', managedSetup);
+  const {begin} = browserLogin(h, 'person-1', managedSetup);
   const callback = await begin();
   assert.equal((await callback()).status, 303);
   assert.equal(h.managed.status().paused, null);
@@ -622,7 +639,7 @@ test('OAuth denial and credentials with less than a second of life cannot start 
   const short = await begin();
   h.biz.queue('oauth.token', fakeBiz.ok({access_token: 'short-lived', token_type: 'Bearer', expires_in: 0.5}));
   assert.equal((await short()).status, 403);
-  assert.equal((await profiles.forUser('ana')), null);
+  assert.equal((await profiles.forUser('person-1')), null);
 });
 
 // The lasting panel session: stored encrypted under .data/ext/biz/profile/, renewed with the rotating refresh token.
@@ -647,20 +664,20 @@ test('a panel session survives a restart, renews ahead of expiry and keeps only 
   assert.doesNotMatch(sessionFiles(h)[0], /access-1|refresh-1|ana/);
 
   let profiles = restart(h);
-  assert.equal((await profiles.current(request('/', 'ana', {cookie}))).accessToken, 'access-1');
+  assert.equal((await profiles.current(request('/', 'person-1', {cookie}))).accessToken, 'access-1');
   assert.equal(await profiles.current(request('/', 'luis', {cookie})), null);
   assert.deepEqual(refreshes(h), []);
 
   h.clock.advance(3_600_000 - 4 * 60_000);
-  const [one, two] = await Promise.all([profiles.current(request('/', 'ana', {cookie})), profiles.current(request('/', 'ana', {cookie}))]);
+  const [one, two] = await Promise.all([profiles.current(request('/', 'person-1', {cookie})), profiles.current(request('/', 'person-1', {cookie}))]);
   assert.deepEqual([one.accessToken, two.accessToken], ['access-2', 'access-2']);
   assert.deepEqual(refreshes(h), ['refresh-1'], 'one renewal for concurrent requests');
 
   // The rotated token was stored before use: a restart neither renews again nor spends the old one.
   profiles = restart(h);
-  assert.equal((await profiles.current(request('/', 'ana', {cookie}))).accessToken, 'access-2');
+  assert.equal((await profiles.current(request('/', 'person-1', {cookie}))).accessToken, 'access-2');
   assert.deepEqual(refreshes(h), ['refresh-1']);
-  const access = await invoke(profiles, request('/profile/access', 'ana', {cookie}));
+  const access = await invoke(profiles, request('/profile/access', 'person-1', {cookie}));
   assert.equal(JSON.parse(access.body).capabilities.includes('app:panel'), true);
   assert.equal(h.biz.last('report').token, 'access-2');
 });
@@ -670,20 +687,20 @@ test('an outage keeps the panel session; Biz refusing the renewal ends it and it
   const {profiles, cookie} = await signedIn(h);
   h.clock.advance(3_600_000 - 60_000);
   h.biz.queue('oauth.token', fakeBiz.http(503));
-  assert.equal((await profiles.current(request('/', 'ana', {cookie}))).accessToken, 'access-1');
+  assert.equal((await profiles.current(request('/', 'person-1', {cookie}))).accessToken, 'access-1');
   h.biz.queue('oauth.token', fakeBiz.http(429));
-  assert.equal((await profiles.current(request('/', 'ana', {cookie}))).accessToken, 'access-1');
+  assert.equal((await profiles.current(request('/', 'person-1', {cookie}))).accessToken, 'access-1');
   for (const status of [408, 404]) {
     h.biz.queue('oauth.token', fakeBiz.http(status));
-    assert.equal((await profiles.current(request('/', 'ana', {cookie})))?.accessToken, 'access-1');
+    assert.equal((await profiles.current(request('/', 'person-1', {cookie})))?.accessToken, 'access-1');
     assert.equal(sessionFiles(h).length, 1, 'the disk session survives an unexpected 4xx');
   }
-  assert.equal((await restart(h).current(request('/', 'ana', {cookie}))).accessToken, 'access-2');
+  assert.equal((await restart(h).current(request('/', 'person-1', {cookie}))).accessToken, 'access-2');
   h.clock.advance(3_600_000 - 60_000);
   h.biz.refreshRefused = true;
-  assert.equal(await restart(h).current(request('/', 'ana', {cookie})), null);
+  assert.equal(await restart(h).current(request('/', 'person-1', {cookie})), null);
   assert.deepEqual(sessionFiles(h), []);
-  assert.equal(await restart(h).current(request('/', 'ana', {cookie})), null);
+  assert.equal(await restart(h).current(request('/', 'person-1', {cookie})), null);
 });
 
 test('a v0.8.11 panel session survives a refresh timeout and recovers after restart', async t => {
@@ -724,45 +741,45 @@ test('a temporary profile store read error keeps the persisted session available
   });
   const profiles = restart(h);
   try {
-    assert.equal(await profiles.current(request('/', 'ana', {cookie})), null);
+    assert.equal(await profiles.current(request('/', 'person-1', {cookie})), null);
     assert.equal(fs.existsSync(file), true, 'a transient read error must not delete the record');
   } finally {
     mock.mock.restore();
   }
-  assert.equal((await profiles.current(request('/', 'ana', {cookie})))?.accessToken, 'access-1');
+  assert.equal((await profiles.current(request('/', 'person-1', {cookie})))?.accessToken, 'access-1');
 });
 
 test('Biz asking to authorize again with a 401 reads like its 200 flag: the session stays and the panel offers the sign-in', async t => {
   const h = harness(t, {grant: false});
   const {profiles, cookie} = await signedIn(h);
   h.biz.queue('report', fakeBiz.http(401, {error: 'reauthorize_required'}));
-  const access = await invoke(profiles, request('/profile/access', 'ana', {cookie}));
+  const access = await invoke(profiles, request('/profile/access', 'person-1', {cookie}));
   assert.equal(access.status, 200);
   assert.deepEqual([JSON.parse(access.body).reauthorizeRequired, JSON.parse(access.body).capabilities], [true, []]);
-  assert.ok(await profiles.current(request('/', 'ana', {cookie})));
+  assert.ok(await profiles.current(request('/', 'person-1', {cookie})));
 });
 
 test('a grant handed to the managed setup has one owner: the session renews through it and never revokes it', async t => {
   const h = harness(t, {grant: false});
   const {profiles, cookie} = await signedIn(h);
-  assert.equal((await invoke(profiles, request('/profile/setup/preview', 'ana', {method: 'POST', cookie}))).status, 200);
+  assert.equal((await invoke(profiles, request('/profile/setup/preview', 'person-1', {method: 'POST', cookie}))).status, 200);
   assert.equal(h.project.readProfileGrant().refreshToken, 'refresh-1');
 
   // Four minutes before expiry the session would renew on its own; the saved grant is the owner now, and it renews
   // within its own minute. Its refresh token is spent once, by the owner.
   h.clock.advance(3_600_000 - 4 * 60_000);
-  assert.equal((await profiles.current(request('/', 'ana', {cookie}))).accessToken, 'access-1');
+  assert.equal((await profiles.current(request('/', 'person-1', {cookie}))).accessToken, 'access-1');
   h.clock.advance(3 * 60_000 + 30_000);
-  assert.equal((await profiles.current(request('/', 'ana', {cookie}))).accessToken, 'access-2');
+  assert.equal((await profiles.current(request('/', 'person-1', {cookie}))).accessToken, 'access-2');
   assert.deepEqual(refreshes(h), ['refresh-1']);
   assert.equal(h.project.readProfileGrant().refreshToken, 'refresh-2');
 
   // A second preview does not hand over the session's stale copy, and a restart still renews through the owner.
-  assert.equal((await invoke(profiles, request('/profile/setup/preview', 'ana', {method: 'POST', cookie}))).status, 200);
+  assert.equal((await invoke(profiles, request('/profile/setup/preview', 'person-1', {method: 'POST', cookie}))).status, 200);
   assert.equal(h.project.readProfileGrant().refreshToken, 'refresh-2');
-  assert.equal((await restart(h).current(request('/', 'ana', {cookie}))).accessToken, 'access-2');
+  assert.equal((await restart(h).current(request('/', 'person-1', {cookie}))).accessToken, 'access-2');
 
-  assert.equal((await invoke(profiles, request('/profile/logout', 'ana', {method: 'POST', cookie}))).status, 204);
+  assert.equal((await invoke(profiles, request('/profile/logout', 'person-1', {method: 'POST', cookie}))).status, 204);
   assert.deepEqual(revocations(h), []);
   assert.equal(h.store.profileStatus().connected, true);
 });
@@ -770,17 +787,17 @@ test('a grant handed to the managed setup has one owner: the session renews thro
 test('signing out revokes a grant only the session holds', async t => {
   const h = harness(t, {grant: false});
   const {profiles, cookie} = await signedIn(h);
-  assert.equal((await invoke(profiles, request('/profile/logout', 'ana', {method: 'POST', cookie}))).status, 204);
+  assert.equal((await invoke(profiles, request('/profile/logout', 'person-1', {method: 'POST', cookie}))).status, 204);
   await new Promise(resolve => setImmediate(resolve));
   assert.deepEqual(revocations(h), ['refresh-1']);
-  assert.equal(await restart(h).current(request('/', 'ana', {cookie})), null);
+  assert.equal(await restart(h).current(request('/', 'person-1', {cookie})), null);
 });
 
 test('a tampered session record signs that person out; the remote MCP token survives a restart', async t => {
   const fs = require('node:fs'), path = require('node:path');
   const h = harness(t, {grant: false});
   const {profiles, cookie} = await signedIn(h);
-  const issued = await invoke(profiles, request('/profile/mcp-token', 'ana', {method: 'POST', cookie}));
+  const issued = await invoke(profiles, request('/profile/mcp-token', 'person-1', {method: 'POST', cookie}));
   assert.equal(issued.status, 200);
   const digest = createHash('sha256').update(JSON.parse(issued.body).token.slice('fyso-ext-biz.'.length)).digest('hex');
   assert.equal((await restart(h).remote(digest)).accessToken, 'access-1');
@@ -789,7 +806,7 @@ test('a tampered session record signs that person out; the remote MCP token surv
   const [name] = fs.readdirSync(dir);
   const record = JSON.parse(fs.readFileSync(path.join(dir, name), 'utf8'));
   fs.writeFileSync(path.join(dir, name), JSON.stringify({...record, data: record.data.slice(0, -4) + 'AAAA'}));
-  assert.equal(await restart(h).current(request('/', 'ana', {cookie})), null);
+  assert.equal(await restart(h).current(request('/', 'person-1', {cookie})), null);
   assert.deepEqual(fs.readdirSync(dir), []);
 });
 
@@ -800,20 +817,20 @@ test('a session Biz asks to authorize again is not renewed: it ends with its tok
   h.biz.scenario('reauthorize');
   h.clock.advance(3_600_000 - 4 * 60_000);
   // Still signed in for the rest of the token's life (the Setup tab offers Authorize again), never renewed.
-  assert.equal((await profiles.current(request('/', 'ana', {cookie}))).accessToken, 'access-1');
+  assert.equal((await profiles.current(request('/', 'person-1', {cookie}))).accessToken, 'access-1');
   assert.deepEqual(refreshes(h), []);
   h.clock.advance(4 * 60_000);
-  assert.equal(await profiles.current(request('/', 'ana', {cookie})), null);
-  assert.equal(await restart(h).current(request('/', 'ana', {cookie})), null);
+  assert.equal(await profiles.current(request('/', 'person-1', {cookie})), null);
+  assert.equal(await restart(h).current(request('/', 'person-1', {cookie})), null);
   const policy = projectPolicy({env: h.env, profiles, access: h.access, root: h.root, now: h.clock.now});
   const out = {};
-  await policy({headers: {'remote-user': 'ana', cookie, 'x-fyso-policy-host': 'panel.demo.test', 'x-forwarded-method': 'GET', 'x-fyso-policy-path': '/'}},
+  await policy({headers: {'remote-user': 'person-1', 'remote-groups': 'acme', cookie, 'x-fyso-policy-host': 'panel.demo.test', 'x-forwarded-method': 'GET', 'x-fyso-policy-path': '/'}},
     {writeHead(status, headers) { Object.assign(out, {status, headers}); return this; }, end() {}});
   assert.deepEqual([out.status, out.headers?.Location], [303, '/api/ext/biz/profile/login']);
 });
 
-// Sign-in with Fyso Business at the web login (web-login.cjs): that provider names the person by their Biz
-// subject in Remote-User and Remote-Email; a local user's address is `<user>@<domain>`.
+// Sign-in with Fyso Business: the gateway names the person by their Biz subject in Remote-User and gives them their
+// organization as Remote-Groups (the extension's session check; before that, Tinyauth's provider); a local user has no groups.
 function fromBizLogin({identity = 'subject-1'} = {}) {
   return profileSessions({
     env, now: () => 1000,
@@ -825,7 +842,7 @@ function fromBizLogin({identity = 'subject-1'} = {}) {
     sessionStore: {cookieIndex: () => null, create: (_, fields) => ({...fields, index: 'i'}), write() {}, remove() {}},
   });
 }
-const bizRequest = (path, subject, cookie) => ({url: path, method: 'GET', headers: {'remote-user': subject, 'remote-email': subject, cookie}});
+const bizRequest = (path, subject, cookie) => ({url: path, method: 'GET', headers: {'remote-user': subject, 'remote-groups': 'org', cookie}});
 
 test('someone the web login signed in with Fyso Business goes straight on to Biz, without the button page', async () => {
   const profiles = fromBizLogin();
@@ -833,10 +850,12 @@ test('someone the web login signed in with Fyso Business goes straight on to Biz
   assert.equal(started.status, 303);
   assert.equal(started.headers.Location, 'https://biz.test/oauth/authorize?state=auto-state');
   assert.match(started.headers['Set-Cookie'], /^__Host-fyso_biz_profile_state=/);
-  // A local user (the emergency password) still sees the page and chooses.
+  // A local user (Admin) is told so, with the way out: no form that signs in, no redirect, no local login.
   const local = await invoke(profiles, {url: '/profile/sign-in', method: 'GET', headers: {'remote-user': 'admin', 'remote-email': 'admin@demo.test'}});
-  assert.equal(local.status, 200);
-  assert.match(local.body, /<form method="post" action="\/api\/ext\/biz\/profile\/login">/);
+  assert.equal(local.status, 403);
+  assert.equal(local.headers.Location, undefined);
+  assert.doesNotMatch(local.body, /<form/);
+  assert.match(local.body, /href="https:\/\/auth\.demo\.test\/logout"/);
 });
 
 test('a panel sign-in after a Fyso Business web login must be the same Biz person', async () => {
@@ -874,29 +893,30 @@ const bindingOf = response => response.headers['Set-Cookie'].split(';')[0];
 
 test('GET /profile/login starts the Biz sign-in at once, bound to the browser and the gateway user', async () => {
   const profiles = loginSessions();
-  const login = await invoke(profiles, request('/profile/login', 'ana'));
+  const login = await invoke(profiles, request('/profile/login', 'person-1'));
   assert.equal(login.status, 303);
   assert.equal(bizOf(login).origin, 'https://biz.test');
   assert.equal(bizOf(login).pathname, '/oauth/authorize');
   assert.match(login.headers['Set-Cookie'], /^__Host-fyso_biz_profile_state=[^;]+; Path=\/; HttpOnly; SameSite=Lax; Max-Age=600; Secure$/);
   // Without the binding cookie, or for another gateway user, the callback opens nothing.
   const state = bizOf(login).searchParams.get('state');
-  assert.equal((await invoke(profiles, request(`/profile/callback?state=${state}&code=c`, 'ana'))).status, 400);
+  assert.equal((await invoke(profiles, request(`/profile/callback?state=${state}&code=c`, 'person-1'))).status, 400);
   assert.equal((await invoke(profiles, request(`/profile/callback?state=${state}&code=c`, 'bob', {cookie: bindingOf(login)}))).status, 400);
-  const back = await invoke(profiles, request(`/profile/callback?state=${state}&code=c`, 'ana', {cookie: bindingOf(login)}));
+  const back = await invoke(profiles, request(`/profile/callback?state=${state}&code=c`, 'person-1', {cookie: bindingOf(login)}));
   assert.equal(back.status, 303);
   assert.equal(back.headers.Location, '/#/extensions/biz/overview');
   // The POST of the sign-in page is unchanged.
-  assert.equal((await invoke(profiles, request('/profile/login', 'ana', {method: 'POST'}))).status, 303);
-  assert.equal((await invoke(profiles, request('/profile/login', undefined))).status, 401);
+  assert.equal((await invoke(profiles, request('/profile/login', 'person-1', {method: 'POST'}))).status, 303);
+  // A managed environment starts the sign-in for a person without a session (no Remote-User), bound to the browser only.
+  assert.equal((await invoke(profiles, request('/profile/login', undefined))).status, 303);
 });
 
 test('return_to is followed only inside the project: same origin, or a host of the project domain', async () => {
   const profiles = loginSessions();
   const target = async value => {
-    const login = await invoke(profiles, request(`/profile/login?return_to=${encodeURIComponent(value)}`, 'ana'));
+    const login = await invoke(profiles, request(`/profile/login?return_to=${encodeURIComponent(value)}`, 'person-1'));
     const state = bizOf(login).searchParams.get('state');
-    const back = await invoke(profiles, request(`/profile/callback?state=${state}&code=c`, 'ana', {cookie: bindingOf(login)}));
+    const back = await invoke(profiles, request(`/profile/callback?state=${state}&code=c`, 'person-1', {cookie: bindingOf(login)}));
     assert.equal(back.status, 303);
     return back.headers.Location;
   };
@@ -914,7 +934,7 @@ test('return_to is followed only inside the project: same origin, or a host of t
 test('a person who already has a session goes on to return_to instead of signing in again', async t => {
   const h = harness(t, {grant: false});
   const {profiles, cookie} = await signedIn(h);
-  const again = await invoke(profiles, request('/profile/login?return_to=https%3A%2F%2Fomb.demo.test%2F', 'ana', {cookie}));
+  const again = await invoke(profiles, request('/profile/login?return_to=https%3A%2F%2Fomb.demo.test%2F', 'person-1', {cookie}));
   assert.deepEqual([again.status, again.headers.Location], [303, 'https://omb.demo.test/']);
   assert.equal(again.headers['Set-Cookie'], undefined);
   // Another gateway user's browser does not borrow it.
@@ -925,10 +945,10 @@ test('a person who already has a session goes on to return_to instead of signing
 test('a sign-in that ends without a session shows the page with the reason and never redirects again', async () => {
   const profiles = loginSessions();
   for (const [query, status, error] of [['error=access_denied', 403, /did not authorize|no autoriz/], ['code=c', 400, /expired|venci/]]) {
-    const login = await invoke(profiles, request('/profile/login', 'ana'));
+    const login = await invoke(profiles, request('/profile/login', 'person-1'));
     const state = bizOf(login).searchParams.get('state');
     const cookie = query.startsWith('code') ? undefined : bindingOf(login);
-    const back = await invoke(profiles, request(`/profile/callback?state=${state}&${query}`, 'ana', {cookie}));
+    const back = await invoke(profiles, request(`/profile/callback?state=${state}&${query}`, 'person-1', {cookie}));
     assert.equal(back.status, status);
     assert.equal(back.headers.Location, undefined);
     assert.match(back.headers['Content-Type'], /text\/html/);
@@ -937,19 +957,32 @@ test('a sign-in that ends without a session shows the page with the reason and n
     assert.equal(back.headers['Set-Cookie'], undefined);
   }
   // The page itself never goes on by itself when it carries an error, even for a Fyso Business web login.
-  const page = await invoke(profiles, {url: '/profile/sign-in?error=identity_mismatch', method: 'GET', headers: {'remote-user': 'sub', 'remote-email': 'sub', 'accept-language': 'en'}});
+  const page = await invoke(profiles, {url: '/profile/sign-in?error=identity_mismatch', method: 'GET', headers: {'remote-user': 'sub', 'remote-groups': 'org', 'accept-language': 'en'}});
   assert.equal(page.status, 200);
   assert.match(page.body, /role="alert">This Fyso Biz account is not the person/);
   // An unknown code shows no text, and the page is the same page.
-  const unknown = await invoke(profiles, request('/profile/sign-in?error=%3Cscript%3E', 'ana'));
+  const unknown = await invoke(profiles, request('/profile/sign-in?error=%3Cscript%3E', 'person-1'));
   assert.equal(unknown.status, 200);
   assert.doesNotMatch(unknown.body, /role="alert"|<script/);
+});
+
+test('the denied-panel page explains it in both languages and offers to sign in again', async () => {
+  const profiles = loginSessions();
+  for (const [language, message, button] of [['en', /does not have access to this project's panel/, 'Sign in again'], ['es', /no tiene acceso al panel de este proyecto/, 'Ingresar de nuevo']]) {
+    const req = request('/profile/sign-in?error=panel_access_denied', 'person-1');
+    req.headers['accept-language'] = language;
+    const page = await invoke(profiles, req);
+    assert.equal(page.status, 200);
+    assert.equal(page.headers.Location, undefined);
+    assert.match(page.body, message);
+    assert.match(page.body, new RegExp(`<form method="post" action="/api/ext/biz/profile/login"><button type="submit">${button}</button>`));
+  }
 });
 
 test('the reauthorization page shows a localized reason without starting a redirect', async () => {
   const profiles = loginSessions();
   for (const [language, message] of [['en', /Your Fyso Biz authorization expired/], ['es', /Tu autorización de Fyso Biz venció/]]) {
-    const req = request('/profile/sign-in?error=reauthorize_required', 'ana');
+    const req = request('/profile/sign-in?error=reauthorize_required', 'person-1');
     req.headers['accept-language'] = language;
     const page = await invoke(profiles, req);
     assert.equal(page.status, 200);
@@ -958,34 +991,64 @@ test('the reauthorization page shows a localized reason without starting a redir
   }
 });
 
+test('Biz not answering when the sign-in starts shows the page with a retry (never an empty 502), and API callers keep the bare status', async () => {
+  const events = [];
+  let failure = Error('connection_failed');
+  const profiles = profileSessions({env, now: () => 1000, log: event => events.push(event), access: {},
+    auth: {async beginProfile() { throw failure; }, async beginLoopbackProfile() { throw failure; }}});
+  // Every route a browser starts the sign-in from, automatic or by the page's button.
+  for (const [url, method] of [['/profile/sign-in?auto=1', 'GET'], ['/profile/login', 'GET'], ['/profile/login?consent=1', 'POST']]) {
+    const page = await invoke(profiles, {...request(url, 'person-1', {method}), headers: {'remote-user': 'person-1', 'remote-groups': BIZ_GROUPS, 'accept-language': 'en'}});
+    assert.equal(page.status, 502, `${method} ${url}`);
+    assert.match(page.headers['Content-Type'], /^text\/html/);
+    assert.equal(page.headers.Location, undefined);
+    assert.match(page.body, /role="alert">Fyso Biz could not be reached to finish the sign-in\. Try again in a moment\./);
+    assert.match(page.body, /<button type="submit">Try again<\/button>/);
+    assert.match(page.body, /<form method="post" action="\/api\/ext\/biz\/profile\/login">/);
+  }
+  assert.deepEqual(events, Array(3).fill('Fyso Biz: panel sign-in failed (start: connection_failed)'));
+  // Anything else that goes wrong is a failed sign-in, still with the retry.
+  failure = Error('boom');
+  const other = await invoke(profiles, request('/profile/login', 'person-1'));
+  assert.equal(other.status, 502);
+  assert.match(other.body, /Probá de nuevo\./);
+  assert.match(other.body, /Reintentar/);
+  assert.equal(events.at(-1), 'Fyso Biz: panel sign-in failed (start: unexpected_error)');
+  // The desktop app and the other API routes answer JSON or nothing, not a page.
+  const handoff = await invoke(profiles, request('/profile/handoff?redirect_uri=http%3A%2F%2F127.0.0.1%3A4000%2Fcallback', 'person-1', {method: 'POST'}));
+  assert.equal(handoff.status, 502);
+  assert.equal(handoff.body, undefined);
+});
+
 test('the sign-in page and its button carry a valid return_to to the callback, and drop an invalid one', async () => {
   const profiles = loginSessions();
   const back = 'https://biz.demo.test/login';
-  const page = await invoke(profiles, request(`/profile/sign-in?error=reauthorize_required&return_to=${encodeURIComponent(back)}`, 'ana'));
+  const page = await invoke(profiles, request(`/profile/sign-in?error=reauthorize_required&return_to=${encodeURIComponent(back)}`, 'person-1'));
   assert.equal(page.status, 200);
-  assert.match(page.body, new RegExp(`<form method="post" action="/api/ext/biz/profile/login\\?return_to=${encodeURIComponent(back)}">`));
+  assert.match(page.body, new RegExp(`<form method="post" action="/api/ext/biz/profile/login\\?consent=1&return_to=${encodeURIComponent(back)}">`));
   // The button's POST (with or without the reconnect consent) comes back to it.
   for (const query of [`return_to=${encodeURIComponent(back)}`, `consent=1&return_to=${encodeURIComponent(back)}`]) {
-    const login = await invoke(profiles, request(`/profile/login?${query}`, 'ana', {method: 'POST'}));
+    const login = await invoke(profiles, request(`/profile/login?${query}`, 'person-1', {method: 'POST'}));
     assert.equal(bizOf(login).searchParams.has('prompt'), query.startsWith('consent'));
     const state = bizOf(login).searchParams.get('state');
-    const done = await invoke(profiles, request(`/profile/callback?state=${state}&code=c`, 'ana', {cookie: bindingOf(login)}));
+    const done = await invoke(profiles, request(`/profile/callback?state=${state}&code=c`, 'person-1', {cookie: bindingOf(login)}));
     assert.equal(done.headers.Location, back);
   }
   // A target outside the project is not carried: the page and the POST keep the plain behavior.
   for (const bad of ['https://evil.test/login', '//evil.test/', '/api/ext/biz/profile/login']) {
-    const unsafe = await invoke(profiles, request(`/profile/sign-in?error=reauthorize_required&return_to=${encodeURIComponent(bad)}`, 'ana'));
-    assert.match(unsafe.body, /<form method="post" action="\/api\/ext\/biz\/profile\/login">/);
-    const login = await invoke(profiles, request(`/profile/login?return_to=${encodeURIComponent(bad)}`, 'ana', {method: 'POST'}));
+    const unsafe = await invoke(profiles, request(`/profile/sign-in?error=reauthorize_required&return_to=${encodeURIComponent(bad)}`, 'person-1'));
+    assert.match(unsafe.body, /<form method="post" action="\/api\/ext\/biz\/profile\/login\?consent=1">/);
+    const login = await invoke(profiles, request(`/profile/login?return_to=${encodeURIComponent(bad)}`, 'person-1', {method: 'POST'}));
     const state = bizOf(login).searchParams.get('state');
-    const done = await invoke(profiles, request(`/profile/callback?state=${state}&code=c`, 'ana', {cookie: bindingOf(login)}));
+    const done = await invoke(profiles, request(`/profile/callback?state=${state}&code=c`, 'person-1', {cookie: bindingOf(login)}));
     assert.equal(done.headers.Location, '/#/extensions/biz/overview', bad);
   }
 });
 
 test('the sign-in CSP form-action adds only the validated origin the callback returns to, never a wildcard', async () => {
   const profiles = loginSessions();
-  const formAction = async returnTo => (await invoke(profiles, request(`/profile/sign-in${returnTo === undefined ? '' : `?return_to=${encodeURIComponent(returnTo)}`}`, 'ana')))
+  // With an `error` the page shows (a Biz web login with none continues to Biz by itself, with no page).
+  const formAction = async returnTo => (await invoke(profiles, request(`/profile/sign-in?error=reauthorize_required${returnTo === undefined ? '' : `&return_to=${encodeURIComponent(returnTo)}`}`, 'person-1')))
     .headers['Content-Security-Policy'].match(/form-action ([^;]+);/)[1];
   // Another host of the project: its exact origin (scheme and port included), once.
   assert.equal(await formAction('https://biz.demo.test/login'), "'self' https://biz.test https://biz.demo.test");
@@ -1001,13 +1064,13 @@ test('the sign-in CSP form-action adds only the validated origin the callback re
 test('callback diagnostics distinguish exchange and profile failures, and a new login succeeds', async t => {
   const h = harness(t, {grant: false});
   const events = [];
-  const {begin, profiles} = browserLogin(h, 'ana', h.managed, event => events.push(event));
+  const {begin, profiles} = browserLogin(h, 'person-1', h.managed, event => events.push(event));
 
   h.biz.queue('oauth.token', fakeBiz.http(502));
   assert.equal((await (await begin())()).status, 502);
   h.biz.queue('identity', fakeBiz.http(503, {error: 'untrusted-userinfo-error'}));
   assert.equal((await (await begin())()).status, 502);
-  assert.equal(await profiles.forUser('ana'), null);
+  assert.equal(await profiles.forUser('person-1'), null);
   assert.deepEqual(events, [
     'Fyso Biz: panel sign-in failed (token_exchange: remote_unavailable)',
     'Fyso Biz: panel sign-in failed (profile_validation: biz_access_unavailable, HTTP 503)',
@@ -1015,18 +1078,20 @@ test('callback diagnostics distinguish exchange and profile failures, and a new 
 
   const success = await (await begin())();
   assert.equal(success.status, 303);
-  assert.ok(await profiles.current(request('/', 'ana', {cookie: success.headers['Set-Cookie'][1].split(';')[0]})));
+  assert.ok(await profiles.current(request('/', 'person-1', {cookie: success.headers['Set-Cookie'][1].split(';')[0]})));
 });
 
-test('the sign-in page keeps working, and the navigation path continues by itself only when asked', async () => {
+test('a Biz web login continues to Biz by itself, and the page shows only to explain a refusal', async () => {
   const profiles = loginSessions();
-  const page = await invoke(profiles, request('/profile/sign-in', 'ana'));
+  const page = await invoke(profiles, request('/profile/sign-in?error=access_denied', 'person-1'));
   assert.equal(page.status, 200);
-  const auto = await invoke(profiles, request('/profile/sign-in?auto=1&return_to=https%3A%2F%2Fomb.demo.test%2F', 'ana'));
+  const plain = await invoke(profiles, request('/profile/sign-in', 'person-1'));
+  assert.equal(plain.status, 303);
+  const auto = await invoke(profiles, request('/profile/sign-in?auto=1&return_to=https%3A%2F%2Fomb.demo.test%2F', 'person-1'));
   assert.equal(auto.status, 303);
   assert.equal(bizOf(auto).pathname, '/oauth/authorize');
   const state = bizOf(auto).searchParams.get('state');
-  const back = await invoke(profiles, request(`/profile/callback?state=${state}&code=c`, 'ana', {cookie: bindingOf(auto)}));
+  const back = await invoke(profiles, request(`/profile/callback?state=${state}&code=c`, 'person-1', {cookie: bindingOf(auto)}));
   assert.equal(back.headers.Location, 'https://omb.demo.test/');
 });
 
@@ -1035,16 +1100,17 @@ test('a token exchange that fails shows the page with the reason (no redirect, n
     async beginProfile() { return {state: 's', url: 'https://biz.test/oauth/authorize?state=s'}; },
     async finishProfile() { throw Error('connection_failed'); },
   }, access: {}});
-  const login = await invoke(profiles, request('/profile/login', 'ana'));
-  const back = await invoke(profiles, request('/profile/callback?state=s&code=c', 'ana', {cookie: bindingOf(login)}));
+  const login = await invoke(profiles, request('/profile/login', 'person-1'));
+  const back = await invoke(profiles, request('/profile/callback?state=s&code=c', 'person-1', {cookie: bindingOf(login)}));
   assert.equal(back.status, 502);
   assert.equal(back.headers.Location, undefined);
-  assert.equal(await profiles.forUser('ana'), null);
+  assert.equal(await profiles.forUser('person-1'), null);
 });
 
-test('when the web login names the person by email it must be the Biz account that signed in', async () => {
+test('panel publication: when the web login names the person by email it must be the Biz account that signed in', async () => {
   const signIn = async (user, identity, revoked = []) => {
-    const profiles = loginSessions({user, identity, revoked});
+    // Panel publication keeps its own provider (a user is an email address), outside the Biz-managed mode.
+    const profiles = loginSessions({user, identity, revoked, environment: {...env, FYSO_PUBLICATION_SERVICE: 'https://publish.test'}});
     const login = await invoke(profiles, request('/profile/login', user));
     const state = bizOf(login).searchParams.get('state');
     const back = await invoke(profiles, request(`/profile/callback?state=${state}&code=c`, user, {cookie: bindingOf(login)}));
@@ -1061,7 +1127,7 @@ test('when the web login names the person by email it must be the Biz account th
   assert.deepEqual(wrong.revoked, [{clientId: 'c', refreshToken: 'refresh'}]);
   // Biz sends no email today: the previous behaviour holds. A user name that is not an address is not compared.
   assert.equal((await signIn('ana@example.com', {subject: 's'})).back.status, 303);
-  assert.equal((await signIn('ana', {subject: 's', email: 'bob@example.com'})).back.status, 303);
+  assert.equal((await signIn('person-1', {subject: 's', email: 'bob@example.com'})).back.status, 303);
 });
 
 test('the access client passes the email Biz sends in the profile, and omits it otherwise', async () => {
@@ -1078,15 +1144,15 @@ test('a session nobody uses for a week ends and revokes its grant; using it keep
   const {profiles, cookie} = await signedIn(h);
   for (let day = 0; day < 3; day++) {
     h.clock.advance(3 * DAY);
-    assert.ok(await profiles.current(request('/', 'ana', {cookie})), `day ${(day + 1) * 3}`);
+    assert.ok(await profiles.current(request('/', 'person-1', {cookie})), `day ${(day + 1) * 3}`);
   }
   assert.equal(revocations(h).length, 0);
   // The use was recorded in the store: a restart still knows it.
   h.clock.advance(5 * DAY);
-  assert.ok(await restart(h).current(request('/', 'ana', {cookie})), 'a restart keeps the last use');
+  assert.ok(await restart(h).current(request('/', 'person-1', {cookie})), 'a restart keeps the last use');
   h.clock.advance(8 * DAY);
-  assert.equal(await profiles.current(request('/', 'ana', {cookie})), null);
-  assert.equal(await restart(h).current(request('/', 'ana', {cookie})), null);
+  assert.equal(await profiles.current(request('/', 'person-1', {cookie})), null);
+  assert.equal(await restart(h).current(request('/', 'person-1', {cookie})), null);
   for (let i = 0; i < 20; i++) await new Promise(resolve => setImmediate(resolve)); // the revocation is best effort and not awaited
   assert.equal(revocations(h).length, 1);
   assert.deepEqual(sessionFiles(h), []);
@@ -1097,10 +1163,10 @@ test('use is recorded at most every ten minutes, so a request does not write the
   const {profiles, cookie} = await signedIn(h);
   const stamp = () => sessionFiles(h).map(file => JSON.parse(file).data).join();
   const before = stamp();
-  for (let i = 0; i < 5; i++) { h.clock.advance(60_000); await profiles.current(request('/', 'ana', {cookie})); }
+  for (let i = 0; i < 5; i++) { h.clock.advance(60_000); await profiles.current(request('/', 'person-1', {cookie})); }
   assert.equal(stamp(), before);
   h.clock.advance(6 * 60_000);
-  await profiles.current(request('/', 'ana', {cookie}));
+  await profiles.current(request('/', 'person-1', {cookie}));
   assert.notEqual(stamp(), before);
 });
 
@@ -1108,7 +1174,7 @@ test('a grant that opens no session is revoked: a profile Biz rejects, a refused
   const cases = [
     ['invalid profile', {}, async () => { throw Error('invalid_biz_profile'); }, 502],
     ['short-lived', {token: {accessToken: 't', refreshToken: 'refresh', clientId: 'c', expiresAt: 1500}}, null, 403],
-    ['not the web login subject', {}, null, 403],
+    ['not the web login subject', {}, async () => ({subject: 'someone-else'}), 403],
   ];
   for (const [name, options, identity, status] of cases) {
     const revoked = [];
@@ -1121,13 +1187,11 @@ test('a grant that opens no session is revoked: a profile Biz rejects, a refused
         async revokeProfile(grant) { revoked.push(grant); },
       }, access: {invalidate() {}, identity}});
     }
-    const web = name === 'not the web login subject';
-    const headers = {'remote-user': 'sub', ...(web ? {'remote-email': 'sub'} : {})};
-    const login = await invoke(sessions, {url: '/profile/login', method: 'GET', headers});
+    const login = await invoke(sessions, request('/profile/login', 'person-1'));
     const state = new URL(login.headers.Location).searchParams.get('state');
-    const back = await invoke(sessions, {url: `/profile/callback?state=${state}&code=c`, method: 'GET', headers: {...headers, cookie: bindingOf(login)}});
+    const back = await invoke(sessions, request(`/profile/callback?state=${state}&code=c`, 'person-1', {cookie: bindingOf(login)}));
     assert.equal(back.status, status, name);
-    assert.equal(await sessions.forUser('sub'), null, name);
+    assert.equal(await sessions.forUser('person-1'), null, name);
     for (let i = 0; i < 5; i++) await new Promise(resolve => setImmediate(resolve));
     assert.deepEqual(revoked, [{clientId: 'c', refreshToken: 'refresh'}], name);
   }
@@ -1140,9 +1204,9 @@ test('explicit reconnect requests consent without changing normal sign-in', asyn
       return {state: 'reconnect-state', url: 'https://biz.test/oauth/authorize?state=reconnect-state&code_challenge=challenge'};
     }},
   });
-  const normal = await invoke(profiles, request('/profile/login', 'ana', {method: 'POST'}));
+  const normal = await invoke(profiles, request('/profile/login', 'person-1', {method: 'POST'}));
   assert.equal(new URL(normal.headers.Location).searchParams.has('prompt'), false);
-  const explicit = await invoke(profiles, request('/profile/login?consent=1', 'ana', {method: 'POST'}));
+  const explicit = await invoke(profiles, request('/profile/login?consent=1', 'person-1', {method: 'POST'}));
   assert.equal(explicit.status, 303);
   const destination = new URL(explicit.headers.Location);
   assert.equal(destination.searchParams.get('prompt'), 'consent');

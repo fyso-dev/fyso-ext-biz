@@ -82,6 +82,10 @@ const networkAllowlist = {
     "fetch(`${base}/login`, {redirect: 'manual'})",
     "fetch(`${base}/callback${back.search}`, {redirect: 'manual', headers: {cookie: start.headers.get('set-cookie').split(';')[0]}})",
   ],
+  'client-entry.test.cjs': [
+    // the extension's own HTTP handler on 127.0.0.1 (an ephemeral port): the requests the gateway sends it
+    "http.request({host: '127.0.0.1', port, method, path, headers}, res => {",
+  ],
   'api.test.cjs': [
     // local unix socket in a temp dir; verifies real file mode
     "http.get({socketPath:socket, path:'/health'}, r => { r.resume(); resolve(r.statusCode); }).on('error', reject)",

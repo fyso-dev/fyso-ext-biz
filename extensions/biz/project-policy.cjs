@@ -5,6 +5,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const {addresses} = require('./auth.cjs');
 const {bearerOf} = require('./native-sign-in.cjs');
+const {bizManaged, bizIdentity, publicSignIn} = require('./web-identity.cjs');
 
 const apiSignIn = '/api/ext/biz/profile/sign-in';
 const apiLogin = '/api/ext/biz/profile/login';
@@ -251,7 +252,8 @@ function projectPolicy({env = process.env, profiles, native, access = projectAcc
     // The agent's connection is the project's single grant (bots, Biz page reads): only a Biz administrator sets it.
     const permission = login ? 'action:biz:connect-agent' : hostCapability(sub);
     if (!permission) return reply(403);
-    const session = bearer ?? await profiles.forUser?.(req.headers['remote-user']) ?? null;
+    let session;
+    try { session = bearer ?? (bizManaged(env) ? await profiles.current?.(req) : await profiles.forUser?.(req.headers['remote-user'])) ?? null; } catch { return reply(503); }
     // Where the person comes back to once signed in: this host's own `/` (or the agent login for `biz.`).
     const backTo = (page, pathname) => { const back = new URL(pathname, page.origin); back.hostname = `${sub}.${env.FYSO_WEB_DOMAIN}`; return back.href; };
     const signIn = (returnPath, error) => {
@@ -283,6 +285,13 @@ function projectPolicy({env = process.env, profiles, native, access = projectAcc
     } catch {
       return reply(503);
     }
+  }
+
+  /** Local Tinyauth identities cannot open any route in a Biz-managed environment. */
+  function refuseLocal(res, {sub, method, path, reply}) {
+    if (method !== 'GET') return reply(403);
+    if (!sub && [apiSignIn, navigationSignIn].includes(path)) return reply(204);
+    return stateRedirect(res, root, env, {sub, method, path, error: 'local_session_refused', reply, status: 403});
   }
 
   async function authorizePanel(res, {session, method, path, reply}) {
@@ -329,15 +338,19 @@ function projectPolicy({env = process.env, profiles, native, access = projectAcc
     const configured = env.FYSO_BIZ_ACCESS_ORGANIZATION;
     const reply = status => res.writeHead(status, {'Cache-Control': 'no-store'}).end();
     if (!configured) return reply(204);
-    if (!req.headers['remote-user']) return reply(401);
     const host = req.headers['x-fyso-policy-host'];
     const panel = host === `panel.${env.FYSO_WEB_DOMAIN}`;
-    const sub = panel ? null : subdomainOf(host, env.FYSO_WEB_DOMAIN);
-    if (!panel && !sub) return reply(403);
     const method = req.headers['x-forwarded-method'];
     const path = req.headers['x-fyso-policy-path'] || '';
+    if (!req.headers['remote-user']) {
+      const publicRoute = bizManaged(env) && req.headers['x-fyso-session-public'] === 'biz' && panel && publicSignIn(method, path);
+      return reply(publicRoute ? 204 : 401);
+    }
+    const sub = panel ? null : subdomainOf(host, env.FYSO_WEB_DOMAIN);
+    if (!panel && !sub) return reply(403);
     if (path.includes('%') || path.includes('\\') || path.includes('//') ||
         path.split('/').some(segment => segment === '.' || segment === '..')) return reply(403);
+    if (bizManaged(env) && !bizIdentity(env, req.headers)) return refuseLocal(res, {sub, method, path, reply});
     // A native helper's request (D113) carries the opaque bearer the gateway accepted: the session it opens
     // holds the person's own Biz token, and must be the person the gateway identified.
     let bearer = null;
