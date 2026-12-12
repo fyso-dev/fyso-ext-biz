@@ -16,11 +16,11 @@ const SIGN_IN_REAUTHORIZE = `https://panel.demo.test/api/ext/biz/profile/sign-in
 
 /** The policy decision for the agent login (`biz.<domain>/login`), for a person whose panel session is `session()`. */
 function loginPolicy(project, biz, session) {
-  const handler = projectPolicy({env: project.env, root: project.root, profiles: {forUser: () => session()},
+  const handler = projectPolicy({env: project.env, root: project.root, profiles: {current: () => session()},
     access: projectAccess({env: project.env, transport: biz.fetch, root: project.root})});
   return async (pathname = '/login', method = 'GET') => {
     const answer = {};
-    await handler({headers: {'remote-user': 'ana', 'x-fyso-policy-host': `biz.${project.env.FYSO_WEB_DOMAIN}`, 'x-fyso-policy-path': pathname, 'x-forwarded-method': method}},
+    await handler({headers: {'remote-user': 'person-1', 'remote-groups': project.env.FYSO_BIZ_ACCESS_ORGANIZATION, 'x-fyso-policy-host': `biz.${project.env.FYSO_WEB_DOMAIN}`, 'x-fyso-policy-path': pathname, 'x-forwarded-method': method}},
       {writeHead(status, headers) { Object.assign(answer, {status, location: headers?.Location}); return {end() {}}; }});
     return answer;
   };
@@ -79,7 +79,8 @@ test('regression: a panel session Biz asks to reauthorize is renewed by the manu
   assert.equal(page.status, 200);
   assert.match(page.body, /authorization expired|autorización de Fyso Biz venció/);
   const action = /<form method="post" action="([^"]+)">/.exec(page.body)?.[1];
-  assert.equal(action, `/api/ext/biz/profile/login?return_to=${BACK}`);
+  // The reauthorization asks Biz for consent again (`consent=1`) and keeps the return target.
+  assert.equal(action, `/api/ext/biz/profile/login?consent=1&return_to=${BACK}`);
   assert.match(page.headers['Content-Security-Policy'], /form-action 'self' http:\/\/127\.0\.0\.1:\d+ https:\/\/biz\.demo\.test;/, 'Biz and the agent login origin: Chrome applies form-action to every redirect of the form');
 
   // (c) The button, Biz's consent (the person is now seen as an administrator) and the callback end on the agent login.

@@ -2,6 +2,7 @@ import { expect, test, type BrowserContext, type Page } from "@playwright/test";
 import { persona } from "./personas";
 import { existsSync, renameSync, writeFileSync, readFileSync } from "node:fs";
 import { join } from "node:path";
+import { dep, department, seed, TAB } from "./concepts";
 import {
   bizFetch, bizFrame, bizSignInAndConsent, creds, grantFile, hasCreds, hasGrant, readFile, refreshExtension, restoreFrozenSetup, secretNames, setPersonActive, sh, shot, SKIP_REASON, state, webLogin,
 } from "./helpers";
@@ -35,7 +36,7 @@ async function connect(page: Page, p: typeof admin, who: { email: string; passwo
 async function publish(page: Page, version: string, evidence?: string) {
   const frame = bizFrame(page);
   await frame.getByRole("button", { name: /review publication|revisar publicación/i }).click();
-  const group = frame.getByRole("group", { name: /fyso biz publication preview|vista previa de publicación en fyso biz/i });
+  const group = frame.getByRole("group", { name: /fyso biz publication preview|vista previa de (?:la )?publicación(?: en fyso biz)?/i });
   await expect(group).toBeVisible({ timeout: 120_000 });
   if (evidence) await shot(page, `${evidence}-preview`);
   await group.getByRole("button", { name: /publish to fyso biz|publicar en fyso biz/i }).click();
@@ -225,6 +226,60 @@ test.describe.serial("sweep", () => {
     expect(await teamActions.count()).toBeGreaterThan(0);
     for (const action of await teamActions.all()) await expect(action).toBeDisabled();
     await shot(memberPage, "08-member-teams-delivered");
+  });
+
+  // The pages the Biz core concepts added: Department (dashboard), Work and Context. Both people open all three; what
+  // each sees is bounded by their departments (the admin: all of them; the member: Ventas and, read-only, Operaciones).
+  test("admin: with the agent connected the Department, Work and Context pages open and show the organization", async () => {
+    test.setTimeout(300_000);
+    // The admin's own agent connection is a separate consent from the profile sign-in (the same fixture the member uses).
+    await persona("propietario", admin, {profile: false});
+    await adminPage.reload();
+    const frame = bizFrame(adminPage);
+    await expect(frame.getByRole("tab", { name: TAB.department })).toBeVisible({ timeout: 60_000 });
+
+    await frame.getByRole("tab", { name: TAB.department }).click();
+    const picker = frame.locator(".biz-picker select");
+    await expect(picker).toBeVisible({ timeout: 60_000 });
+    const options = (await picker.locator("option").allTextContents()).filter((o) => !/choose|elegí/i.test(o));
+    expect(options, "an administrator reaches every department").toEqual(expect.arrayContaining([dep.ventas.name, dep.operaciones.name, dep.soporte.name]));
+    await picker.selectOption({ label: dep.ventas.name });
+    await expect(frame.locator("#biz-kpis").locator("..").getByText("Tasa de conversión")).toBeVisible({ timeout: 60_000 });
+    await expect(frame.getByText(seed.objective.name).first()).toBeVisible();
+    await shot(adminPage, "09-admin-department");
+
+    await frame.getByRole("tab", { name: TAB.work }).click();
+    for (const id of ['section[aria-labelledby="biz-work-routing"]', 'section[aria-labelledby="biz-work-requests"]', 'section[aria-labelledby="biz-work-new"]']) await expect(frame.locator(id), id).toBeVisible({ timeout: 60_000 });
+    await shot(adminPage, "10-admin-work");
+
+    await frame.getByRole("tab", { name: TAB.context }).click();
+    await expect(frame.getByText(seed.noteOrganization)).toBeVisible({ timeout: 60_000 });
+    await shot(adminPage, "11-admin-context");
+  });
+
+  test("member: Department, Work and Context show Ventas and, read-only, Operaciones, and nothing else", async () => {
+    await memberPage.reload();
+    const frame = bizFrame(memberPage);
+    await frame.getByRole("tab", { name: TAB.department }).click();
+    const picker = frame.locator(".biz-picker select");
+    await expect(picker.locator("option").nth(1)).toBeAttached({ timeout: 60_000 });
+    const options = (await picker.locator("option").allTextContents()).filter((o) => !/choose|elegí/i.test(o));
+    expect(options.sort(), "a member reaches only their own departments").toEqual([dep.operaciones.name, dep.ventas.name]);
+    await department(memberPage, dep.ventas.name);
+    await expect(frame.locator("#biz-kpis").locator("..").getByText("Tasa de conversión")).toBeVisible({ timeout: 60_000 });
+    await department(memberPage, dep.operaciones.name);
+    await expect(frame.locator(".biz-picker")).toContainText(/read.?only|solo lectura/i, { timeout: 60_000 });
+    await shot(memberPage, "12-member-department-read-only");
+
+    await frame.getByRole("tab", { name: TAB.work }).click();
+    for (const id of ['section[aria-labelledby="biz-work-routing"]', 'section[aria-labelledby="biz-work-requests"]', 'section[aria-labelledby="biz-work-new"]']) await expect(frame.locator(id), id).toBeVisible({ timeout: 60_000 });
+    const routed = await frame.locator('section[aria-labelledby="biz-work-routing"] li b').allTextContents();
+    expect(routed, "routing lists the member's departments, not Soporte").toEqual(expect.arrayContaining([dep.ventas.name, dep.operaciones.name]));
+    expect(routed.join("|")).not.toContain(dep.soporte.name);
+
+    await frame.getByRole("tab", { name: TAB.context }).click();
+    await expect(frame.getByText(seed.noteOrganization)).toBeVisible({ timeout: 60_000 });
+    await expect(frame.getByText(seed.noteSupport)).toHaveCount(0);
   });
 
   test("freeze the member (fake-fyso deactivates them): read-only and the delivered secret is removed", async () => {

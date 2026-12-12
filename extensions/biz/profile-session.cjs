@@ -6,6 +6,7 @@ const {profileStore} = require('./profile-store.cjs');
 const {projectAccess, reportOf} = require('./project-access.cjs');
 const {isFrozen} = require('./managed-setup.cjs');
 const {allows, concrete} = require('./department-capabilities.cjs');
+const {bizManaged, bizIdentity, publicSignIn} = require('./web-identity.cjs');
 
 const LOGIN_TTL = 10 * 60 * 1000;
 // A session Biz gave no refresh token lasts as long as its access token, at most this.
@@ -23,29 +24,47 @@ const LOGIN_FAILURES = new Set([
   'access_denied', 'biz_access_unavailable', 'connection_failed', 'invalid_biz_profile',
   'invalid_callback', 'invalid_profile_token', 'oauth_not_supported', 'remote_unavailable',
 ]);
+// Biz could not be reached or answered with an outage: retry, never a local sign-in.
+const BIZ_UNAVAILABLE = new Set(['biz_access_unavailable', 'connection_failed', 'oauth_not_supported', 'remote_unavailable']);
 const random = () => randomBytes(32).toString('base64url');
 
 const messages = {
-  en: {title: 'Sign in with Fyso Biz', description: 'Use your Fyso Biz account to access this project.', button: 'Continue with Fyso Biz'},
-  es: {title: 'Ingresá con Fyso Biz', description: 'Usá tu cuenta de Fyso Biz para acceder a este proyecto.', button: 'Continuar con Fyso Biz'},
+  en: {title: 'Sign in with Fyso Biz', description: 'Use your Fyso Biz account to access this project.', button: 'Continue with Fyso Biz',
+    retry: 'Try again', again: 'Sign in again', another: 'Use another Fyso Biz account', logout: 'Sign out of the local account',
+    localDescription: 'This environment uses Fyso Biz accounts only.'},
+  es: {title: 'Ingresá con Fyso Biz', description: 'Usá tu cuenta de Fyso Biz para acceder a este proyecto.', button: 'Continuar con Fyso Biz',
+    retry: 'Reintentar', again: 'Ingresar de nuevo', another: 'Usar otra cuenta de Fyso Biz', logout: 'Cerrar la sesión local',
+    localDescription: 'Este entorno usa solo cuentas de Fyso Biz.'},
 };
+// The action each refusal offers. Never a local login: a Biz environment has one way in.
+const retries = new Set(['biz_unavailable', 'sign_in_failed', 'invalid_state']);
+const again = new Set(['identity_mismatch', 'sign_in_refused', 'reauthorize_required', 'access_denied', 'panel_access_denied']);
+// Refusals of the account itself: signing in again as the same person cannot help, another Biz account can. The page offers that as
+// its own action (`/profile/switch-account`), which ends the refused session first instead of being bound to its subject.
+const another = new Set(['identity_mismatch', 'panel_access_denied']);
 // Why a sign-in ended without a session. The page shows it instead of redirecting again, so a refusal never loops.
 const errors = {
   en: {
     access_denied: 'Fyso Biz did not authorize the sign-in.',
     reauthorize_required: 'Your Fyso Biz authorization expired. Sign in again to restore access.',
+    panel_access_denied: 'Your Fyso Biz account does not have access to this project\'s panel. Sign in with an account that has it.',
     identity_mismatch: 'This Fyso Biz account is not the person signed in to this project. Sign in with the same account.',
     sign_in_refused: 'This Fyso Biz account cannot open a session here.',
     invalid_state: 'The sign-in expired or was started in another browser. Start it again.',
-    sign_in_failed: 'Fyso Biz could not be reached to finish the sign-in. Try again.',
+    sign_in_failed: 'The sign-in could not be completed. Try again.',
+    biz_unavailable: 'Fyso Biz could not be reached to finish the sign-in. Try again in a moment.',
+    local_session_refused: 'This environment only accepts Fyso Biz sign-in, and you are signed in with a local account. Sign out of it to continue with Fyso Biz.',
   },
   es: {
     access_denied: 'Fyso Biz no autorizó el ingreso.',
     reauthorize_required: 'Tu autorización de Fyso Biz venció. Ingresá de nuevo para recuperar el acceso.',
+    panel_access_denied: 'Tu cuenta de Fyso Biz no tiene acceso al panel de este proyecto. Ingresá con una cuenta que lo tenga.',
     identity_mismatch: 'Esta cuenta de Fyso Biz no es la persona que ingresó a este proyecto. Ingresá con la misma cuenta.',
     sign_in_refused: 'Esta cuenta de Fyso Biz no puede abrir una sesión acá.',
     invalid_state: 'El ingreso venció o se inició en otro navegador. Empezalo de nuevo.',
-    sign_in_failed: 'No se pudo contactar a Fyso Biz para terminar el ingreso. Probá de nuevo.',
+    sign_in_failed: 'No se pudo terminar el ingreso. Probá de nuevo.',
+    biz_unavailable: 'No se pudo contactar a Fyso Biz para terminar el ingreso. Probá de nuevo en un momento.',
+    local_session_refused: 'Este entorno solo acepta el ingreso con Fyso Biz y ingresaste con una cuenta local. Cerrá esa sesión para continuar con Fyso Biz.',
   },
 };
 const emailLike = value => typeof value === 'string' && /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(value);
@@ -67,7 +86,12 @@ p.error{color:var(--err)}
 form{margin:6px 0 0}
 button{appearance:none;width:100%;height:40px;padding:0 18px;border:0;border-radius:999px;background:var(--accent);color:#fff;font:inherit;font-weight:700;cursor:pointer;transition:background 220ms cubic-bezier(.6,0,.2,1)}
 button:hover{background:var(--accent-hover)}
+button.secondary{background:transparent;color:var(--text);box-shadow:inset 0 0 0 1px var(--line)}
+button.secondary:hover{background:var(--line)}
 button:focus-visible{outline:2px solid var(--focus);outline-offset:2px}
+a.button{display:flex;align-items:center;justify-content:center;height:40px;padding:0 18px;border-radius:999px;background:var(--accent);color:#fff;font-weight:700;text-decoration:none}
+a.button:hover{background:var(--accent-hover)}
+a.button:focus-visible{outline:2px solid var(--focus);outline-offset:2px}
 @media (prefers-reduced-motion:reduce){button{transition:none}}`;
 const SIGN_IN_CSS_HASH = createHash('sha256').update(SIGN_IN_CSS).digest('base64');
 let markUri;
@@ -81,10 +105,25 @@ function mark() {
 }
 
 // `returnTo` (already validated by the caller) rides the form's action, so the manual button comes back to where the person was sent from.
-function signInPage(req, res, bizOrigin, {status = 200, error, returnTo = null} = {}) {
+function signInPage(req, res, bizOrigin, {status = 200, error, logout, returnTo = null} = {}) {
   const language = /^en\b/i.test(req.headers['accept-language'] || '') ? 'en' : 'es';
-  const {title, description, button} = messages[language];
+  const text = messages[language];
   const reason = Object.hasOwn(errors.en, error) ? errors[language][error] : '';
+  // The reauthorization asks Biz for consent again; a local session can only leave (the web login's sign-out,
+  // after which its autoRedirect sends the person to Biz).
+  const label = retries.has(error) ? text.retry : again.has(error) ? text.again : text.button;
+  const query = new URLSearchParams();
+  if (error === 'reauthorize_required') query.set('consent', '1');
+  if (returnTo) query.set('return_to', returnTo);
+  const action = `/api/ext/biz/profile/login${query.toString() ? `?${query}` : ''}`;
+  const switchQuery = returnTo ? `?${new URLSearchParams({return_to: returnTo})}` : '';
+  const other = another.has(error)
+    ? `<form method="post" action="/api/ext/biz/profile/switch-account${switchQuery}"><button class="secondary" type="submit">${text.another}</button></form>`
+    : '';
+  const next = error === 'local_session_refused' && logout
+    ? `<p><a class="button" href="${logout}">${text.logout}</a></p>`
+    : error === 'local_session_refused' ? ''
+    : `<form method="post" action="${action}"><button type="submit">${label}</button></form>${other}`;
   // The form's navigation is 303 to Biz, then to the callback, then to `returnTo`; Chrome applies form-action to every hop, so when
   // `returnTo` is an address on another origin (already validated by the caller) that exact origin is allowed too.
   const formAction = new Set(["'self'", bizOrigin]);
@@ -95,10 +134,9 @@ function signInPage(req, res, bizOrigin, {status = 200, error, returnTo = null} 
     'Content-Security-Policy': `default-src 'none'; style-src 'sha256-${SIGN_IN_CSS_HASH}'; img-src data:; form-action ${[...formAction].join(' ')}; frame-ancestors 'none'; base-uri 'none'`,
   });
   const logo = mark();
-  const action = returnTo ? `/api/ext/biz/profile/login?${new URLSearchParams({return_to: returnTo})}` : '/api/ext/biz/profile/login';
   res.end(`<!doctype html><html lang="${language}"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-<title>${title}</title><style>${SIGN_IN_CSS}</style><main><div class="brand">${logo ? `<img src="${logo}" alt="">` : ''}Fyso</div><h1>${title}</h1>${reason ? `<p class="error" role="alert">${reason}</p>` : ''}<p>${description}</p>
-<form method="post" action="${action}"><button type="submit">${button}</button></form></main></html>`);
+<title>${text.title}</title><style>${SIGN_IN_CSS}</style><main><div class="brand">${logo ? `<img src="${logo}" alt="">` : ''}Fyso</div><h1>${text.title}</h1>${reason ? `<p class="error" role="alert">${reason}</p>` : ''}<p>${error === 'local_session_refused' ? text.localDescription : text.description}</p>
+${next}</main></html>`);
 }
 
 
@@ -107,14 +145,20 @@ function cookieValue(req, name) {
     .find(part => part.startsWith(`${name}=`))?.slice(name.length + 1);
 }
 
+// The routes a person without a session needs (their public list, web-identity.cjs, is the same routes through the gateway).
+const SIGN_IN_ROUTES = new Set(['/profile/sign-in', '/profile/login', '/profile/switch-account', '/profile/callback', '/profile/handoff', '/profile/handoff/claim', '/profile/status']);
+// What a header value may carry: no control characters, UTF-8 bytes (Node writes a header string as Latin-1).
+const headerText = value => Buffer.from(String(value).replace(/[\u0000-\u001f\u007f]/g, ''), 'utf8').toString('latin1');
+// The routes a browser navigates to (or submits the sign-in page to): a failure there is shown as the sign-in page.
+const BROWSER_ROUTES = new Set(['GET /profile/sign-in', 'GET /profile/login', 'POST /profile/login', 'POST /profile/switch-account', 'GET /profile/callback']);
 const OFFLOADED_SETUP_ROUTES = new Set(['preview', 'confirm', 'publish-preview', 'publish', 'merge']);
 const {botModel} = require('./bot-model.cjs');
 const SETUP_OPS = new Map([['status', 'GET'], ['publication-pending', 'GET'], ['preview', 'POST'], ['publish-preview', 'POST'], ['confirm', 'POST'], ['cancel', 'POST'], ['publish', 'POST'], ['merge', 'POST'], ['disconnect', 'POST']]);
 // Statuses of the codes the setup answers with; anything else is an unexpected failure.
 const SETUP_STATUS = {setup_not_installed: 409, stale_base: 409, merge_conflict: 409, no_access: 403, not_connected: 409, reauthorize_required: 409, frozen: 403, access_required: 403, admin_required: 403, preview_changed: 409, preview_stale: 409, preview_required: 400, framework_update_required: 409, publish_failed: 502, unexpected_response: 502,
-  busy: 409, not_renewable: 409, dist_failed: 502, key_unavailable: 502};
+  busy: 409, not_renewable: 409, dist_failed: 502, key_unavailable: 502, state_unavailable: 503};
 
-function profileSessions({env = process.env, auth = store({env}), access = projectAccess({env}), now = Date.now, managedSetup,
+function profileSessions({env = process.env, auth = store({env}), access = projectAccess({env}), now = Date.now, managedSetup, native,
   sessionStore = profileStore({dir: env.FYSO_DATA ? path.join(dataDir(env), 'profile') : null, now}),
   log = message => console.error(message)} = {}) {
   const submitFeedback = feedback({env, access});
@@ -122,12 +166,20 @@ function profileSessions({env = process.env, auth = store({env}), access = proje
   const sessions = new Map(); // cookie index -> unlocked session
   const remoteTokens = new Map(); // remote token digest -> cookie index
   const secure = env.FYSO_WEB_SCHEME === 'https';
+  // One authority per environment: Biz-managed access is the extension's own session (`/session/check`).
+  const managed = bizManaged(env);
+  // The binding of a sign-in in progress stays host-only. The managed session covers every host of the environment
+  // (`Domain=<web domain>`: OpenMausBot, Dagu and the apps get the same person), so it cannot be `__Host-`, which
+  // forbids a Domain; `__Secure-` over https. Never the web login's cookie name.
+  const shared = managed && Boolean(env.FYSO_WEB_DOMAIN);
   const bindingCookie = secure ? '__Host-fyso_biz_profile_state' : 'fyso_biz_profile_state';
-  const sessionCookie = secure ? '__Host-fyso_biz_profile' : 'fyso_biz_profile';
-  const cookie = (name, value, ms) =>
-    `${name}=${value}; Path=/; HttpOnly; SameSite=Lax; Max-Age=${Math.floor(ms / 1000)}${secure ? '; Secure' : ''}`;
+  const sessionCookie = secure ? (shared ? '__Secure-fyso_biz_profile' : '__Host-fyso_biz_profile') : 'fyso_biz_profile';
+  const cookie = (name, value, ms, {domain = false} = {}) =>
+    `${name}=${value}; Path=/;${domain ? ` Domain=${env.FYSO_WEB_DOMAIN};` : ''} HttpOnly; SameSite=Lax; Max-Age=${Math.floor(ms / 1000)}${secure ? '; Secure' : ''}`;
+  const sessionSetCookie = (value, ms) => cookie(sessionCookie, value, ms, {domain: shared});
   const respond = (res, status, headers = {}) => res.writeHead(status, {'Cache-Control': 'no-store', ...headers}).end();
   const enabled = Boolean(env.FYSO_BIZ_ACCESS_ORGANIZATION);
+  const webIdentity = req => bizIdentity(env, req.headers);
   // Development only: renew this many seconds before expiry, to exercise rotation without waiting.
   const ahead = Number(env.FYSO_BIZ_PROFILE_REFRESH_AHEAD) * 1000;
 
@@ -175,7 +227,9 @@ function profileSessions({env = process.env, auth = store({env}), access = proje
 
   /** The session this browser's cookie opens, without asking Biz. */
   function fromCookie(req) {
-    const secret = cookieValue(req, sessionCookie);
+    // v0.8.x used a host-only cookie. Read it during upgrades so existing managed sessions
+    // survive the switch to the shared-domain cookie used by D115.
+    const secret = cookieValue(req, sessionCookie) || (shared ? cookieValue(req, '__Host-fyso_biz_profile') : null);
     const index = sessionStore.cookieIndex(secret);
     if (!index) return null;
     let session = sessions.get(index);
@@ -230,15 +284,25 @@ function profileSessions({env = process.env, auth = store({env}), access = proje
     return live(session);
   }
 
+  /**
+   * Whether a session is this gateway user's. In a Biz-managed environment it is also the same Biz subject, and
+   * the user is a Biz web login: a session bound to a local user (or to a subject another login now carries) is none.
+   */
+  // Managed sessions are tied to Biz's subject, which also lets pre-D115 Biz grants survive the authority migration
+  // when the same Biz identity signs in. Local identities still cannot open them because webIdentity requires this org.
+  const owns = (session, user, req) => managed
+    ? session.subject === user && webIdentity(req) !== null
+    : session.user === user;
+
   /** The signed-in person of this browser and gateway user, with a usable access token, or null. */
   async function current(req) {
     const session = fromCookie(req);
-    return session && session.user === req.headers['remote-user'] ? touch(await fresh(session)) : null;
+    return session && owns(session, req.headers['remote-user'], req) ? touch(await fresh(session)) : null;
   }
 
   function revoke(req) {
     const session = fromCookie(req);
-    if (session && session.user === req.headers['remote-user']) {
+    if (session && owns(session, req.headers['remote-user'], req)) {
       const shared = handedOver(session);
       end(session);
       if (session.refreshToken && !shared) auth.revokeProfile?.({clientId: session.clientId, refreshToken: session.refreshToken}).catch(() => {});
@@ -250,14 +314,6 @@ function profileSessions({env = process.env, auth = store({env}), access = proje
       }
     }
   }
-
-  /**
-   * Whether the web login signed this person in with its Fyso Business provider (web-login.cjs). That
-   * provider names the person by their Biz subject in both `Remote-User` and `Remote-Email`; a local
-   * user's address is `<user>@<domain>`. Panel publication declares its own provider and is left out.
-   */
-  const fromBiz = req => !env.FYSO_PUBLICATION_SERVICE && typeof req.headers['remote-user'] === 'string' &&
-    req.headers['remote-user'] !== '' && req.headers['remote-user'] === req.headers['remote-email'];
 
   /**
    * Where a sign-in may send the person back to: a path of the panel's own origin, or an address on the
@@ -285,8 +341,11 @@ function profileSessions({env = process.env, auth = store({env}), access = proje
    * the app opens that page in the person's browser instead, where their Biz session already is,
    * receives the code on its loopback and brings it back to the callback below from its own window,
    * which holds the binding cookie. The answer is the page's address, as JSON.
+   * With `replacing` (the request of a person who has a session), that session ends once Biz's page is known, and the 303 clears
+   * its cookie together with setting the binding: the sign-in that follows is `user`'s (null in a managed environment, where
+   * the callback arrives anonymous), not bound to the session it replaces.
    */
-  async function startLogin(res, user, handoff = null, returnTo = null, consent = false) {
+  async function startLogin(res, user, handoff = null, returnTo = null, consent = false, replacing = null) {
     const request = handoff
       ? await auth.beginLoopbackProfile(handoff)
       : await auth.beginProfile(new URL('/extensions/biz/oauth/callback', addresses(env).page).href);
@@ -303,7 +362,9 @@ function profileSessions({env = process.env, auth = store({env}), access = proje
     pending.set(request.state, {request, user, binding, returnTo, expiresAt: now() + LOGIN_TTL});
     const bound = cookie(bindingCookie, binding, LOGIN_TTL);
     if (!handoff) {
-      res.writeHead(303, {'Cache-Control': 'no-store', Location: location, 'Set-Cookie': bound}).end();
+      // A failure above leaves the session as it was; from here the person is committed to choosing the account.
+      if (replacing) revoke(replacing);
+      res.writeHead(303, {'Cache-Control': 'no-store', Location: location, 'Set-Cookie': replacing ? [sessionSetCookie('', 0), bound] : bound}).end();
       return;
     }
     res.writeHead(200, {'Cache-Control': 'no-store', 'Content-Type': 'application/json', 'Set-Cookie': bound});
@@ -320,12 +381,22 @@ function profileSessions({env = process.env, auth = store({env}), access = proje
     await startLogin(res, user, null, target);
   }
 
+  /** Logs a sign-in that failed and returns what the page tells the person: Biz being down is told apart from a refusal, so they retry, and nothing falls back to a local login. */
+  function loginFailure(stage, error) {
+    const reason = LOGIN_FAILURES.has(error?.message) ? error.message : 'unexpected_error';
+    const status = Number.isInteger(error?.status) && error.status >= 400 && error.status <= 599 ? `, HTTP ${error.status}` : '';
+    log(`Fyso Biz: panel sign-in failed (${stage}: ${reason}${status})`);
+    return BIZ_UNAVAILABLE.has(error?.message) ? 'biz_unavailable' : 'sign_in_failed';
+  }
+
   // The long operations run in a worker thread (setup-offload.cjs): this process also answers the readiness probe.
   const setupOf = () => (managedSetup ??= require('./setup-offload.cjs').offload(require('./managed-setup.cjs').setup({env, access}), {env}));
 
   async function finishLogin(req, res, url, user) {
     // A sign-in that ends without a session shows the page with the reason and never redirects again.
-    const refuse = (status, error) => signInPage(req, res, origin(env.FYSO_BIZ_URL || ''), {status, error});
+    // The page's actions come back to where this sign-in was going (set once the callback is known to be this browser's own).
+    let returnTo = null;
+    const refuse = (status, error) => signInPage(req, res, origin(env.FYSO_BIZ_URL || ''), {status, error, returnTo});
     const state = url.searchParams.get('state');
     const entry = pending.get(state);
     if (!entry || entry.user !== user || entry.binding !== cookieValue(req, bindingCookie)) {
@@ -333,13 +404,9 @@ function profileSessions({env = process.env, auth = store({env}), access = proje
       return;
     }
     pending.delete(state);
+    returnTo = entry.returnTo;
     if (url.searchParams.has('error')) { refuse(403, 'access_denied'); return; }
-    const fail = (stage, error) => {
-      const reason = LOGIN_FAILURES.has(error?.message) ? error.message : 'unexpected_error';
-      const status = Number.isInteger(error?.status) && error.status >= 400 && error.status <= 599 ? `, HTTP ${error.status}` : '';
-      log(`Fyso Biz: panel sign-in failed (${stage}: ${reason}${status})`);
-      refuse(502, 'sign_in_failed');
-    };
+    const fail = (stage, error) => refuse(502, loginFailure(stage, error));
 
     let token;
     try {
@@ -360,10 +427,11 @@ function profileSessions({env = process.env, auth = store({env}), access = proje
 
   /**
    * The panel grant the Fyso desktop app left when it created this environment opens this window's
-   * session (auth.claimPanelGrant), with the same checks as the callback. 404 when there is none.
+   * session (auth.claimPanelGrant), with the same checks as the callback. 404 when there is none or the window's
+   * `X-Fyso-Grant-Claim` secret is missing or wrong (the grant stays).
    */
   async function claimGrant(req, res, user) {
-    const token = await auth.claimPanelGrant?.();
+    const token = await auth.claimPanelGrant?.(req.headers['x-fyso-grant-claim']);
     if (!token) { respond(res, 404); return; }
     const opened = await openSession(req, user, token);
     if (opened.error) { respond(res, 403); return; }
@@ -387,8 +455,13 @@ function profileSessions({env = process.env, auth = store({env}), access = proje
   async function openSessionChecked(req, user, token) {
     const identity = await access.identity(token.accessToken);
     if (token.expiresAt - now() < 1000) return {error: 'sign_in_refused'};
-    // A web login made with Fyso Business names the person by their Biz subject: the panel session must be theirs.
-    if (fromBiz(req) && identity.subject !== user) return {error: 'sign_in_refused'};
+    // A Biz-managed environment names the person by the profile token itself (its organization was checked above). Nobody
+    // is signed in yet (`user` null) or the session that is stays: a grant of another subject never merges into it, the
+    // person signs out first. A local web login (Remote-User without a Biz identity) never opens one.
+    if (managed && user !== null) {
+      if (!webIdentity(req)) return {error: 'local_session_refused'};
+      if (identity.subject !== user) return {error: 'identity_mismatch'};
+    }
     // A web login whose user is an email address (another provider) must be the same person Biz signed in. A Biz
     // that sends no email in the profile cannot be checked this way, and keeps the checks above.
     if (emailLike(user) && typeof identity.email === 'string' && identity.email &&
@@ -401,7 +474,8 @@ function profileSessions({env = process.env, auth = store({env}), access = proje
     revoke(req);
     const secret = random();
     access.invalidate?.(token.accessToken);
-    const session = sessionStore.create(secret, {user, subject: identity.subject, clientId: token.clientId,
+    const session = sessionStore.create(secret, {user: managed ? identity.subject : user, subject: identity.subject,
+      name: identity.name, email: identity.email, clientId: token.clientId,
       accessToken: token.accessToken, refreshToken: token.refreshToken || '', accessExpiresAt: token.expiresAt,
       accessLifetime: token.lifetime, endsAt, lastSeenAt: now()});
     sessions.set(session.index, session);
@@ -412,11 +486,15 @@ function profileSessions({env = process.env, auth = store({env}), access = proje
     let resume = false;
     try { resume = setupOf().reauthorized?.(Object.defineProperty(token, 'ref', {value: session.index})) === true; } catch { /* the sign-in itself succeeded */ }
     return {
-      cookie: cookie(sessionCookie, secret, endsAt - now()),
+      cookie: sessionSetCookie(secret, endsAt - now()),
       after: () => {
-        if (resume) setImmediate(async () => {
+        // A team sync an extension update left waiting for this consent runs once the grant is kept (never twice, never blocking).
+        const deliverPending = () => { try { require('./managed-teams-pending.cjs').resume({env}); } catch { /* the sync workflow delivers it */ } };
+        if (!resume) return deliverPending();
+        setImmediate(async () => {
           try { await setupOf().sync(); } catch { /* sync records its own failures */ }
           finally { access.invalidate?.(token.accessToken); }
+          deliverPending();
         });
       },
     };
@@ -428,20 +506,25 @@ function profileSessions({env = process.env, auth = store({env}), access = proje
       respond(res, 403);
       return;
     }
+    const keep = Boolean(session.refreshToken) || handedOver(session);   // read first: a failed read changes nothing
     const secret = random();
     const digest = createHash('sha256').update(secret).digest('hex');
     for (const [known, index] of remoteTokens) if (index === session.index) remoteTokens.delete(known);
     sessionStore.attachRemote(session, digest);
     remoteTokens.set(digest, session.index);
-    if (session.refreshToken || handedOver(session)) persist(session);
+    if (keep) persist(session);
     res.writeHead(200, {'Cache-Control': 'no-store', 'Content-Type': 'application/json'});
     res.end(JSON.stringify({token: `fyso-ext-biz.${secret}`, expiresAt: session.endsAt}));
   }
 
   function expireSessions() {
     for (const [state, entry] of pending) if (entry.expiresAt <= now()) pending.delete(state);
-    for (const session of sessions.values()) live(session);
+    // A session whose kept grant cannot be read now is not ended: the next request looks again.
+    for (const session of sessions.values()) try { live(session); } catch { /* retryable */ }
   }
+
+  /** A failed read of persisted state (`state_unavailable`) or a client registration of unknown outcome (`registration_pending`) is retryable: 503. Anything else unexpected: 502. */
+  const failedStatus = error => ['state_unavailable', 'registration_pending'].includes(error?.message) ? 503 : 502;
 
   /**
    * Managed setup (managed-setup.cjs). The person's own session is the credential: connecting keeps
@@ -470,9 +553,8 @@ function profileSessions({env = process.env, auth = store({env}), access = proje
           Promise.resolve().then(() => access.identity(session.accessToken)).catch(() => null),
         ]);
         if (report && !report.reauthorizeRequired) managedSetup.noteReport?.(report);
-        const webName = req.headers['remote-name'];
-        const name = fromBiz(req) && req.headers['remote-user'] === identity?.subject && typeof webName === 'string'
-          ? webName.trim().slice(0, 200) : '';
+        const web = webIdentity(req);
+        const name = web?.subject === identity?.subject ? web?.name ?? '' : '';
         const account = identity?.subject === session.subject
           ? {name: identity.name || name, organization: identity.organization}
           : undefined;
@@ -518,27 +600,99 @@ function profileSessions({env = process.env, auth = store({env}), access = proje
     }
   }
 
+  /** The web login's own sign-out, on the auth host (where a local session of another gateway might still exist). */
+  function webLogout() {
+    const auth = new URL(addresses(env).page);
+    auth.hostname = `auth.${env.FYSO_WEB_DOMAIN}`;
+    return `${auth.origin}/logout`;
+  }
+
+  /**
+   * `GET /session/check` (session.caddy, a `forward_auth` of the gateway's managed mode): who this browser is, for every
+   * request of the environment. The gateway sends the original method, host and URI, and the browser's cookies.
+   * - A live session of this organization: 204 with `Remote-User` (the session's Biz subject, also what its remote MCP
+   *   token reports), `Remote-Groups` (the organization) and `Remote-Name`/`Remote-Email` when Biz gave them.
+   * - No session, on the sign-in routes of the panel host (web-identity.cjs): 204 with `X-Fyso-Session-Public: biz`
+   *   and no person. The policy still runs after it.
+   * - Otherwise what the client should see: a redirect to the sign-in page for a page, 401 `sign_in_required` for an API.
+   *   What the person may do once signed in (denied, Biz unavailable, consent expired) is the policy's answer.
+   */
+  async function sessionCheck(req, res) {
+    if (!managed) { respond(res, 404); return; }
+    const given = name => typeof req.headers[name] === 'string' ? req.headers[name] : '';
+    expireSessions();
+    const found = fromCookie(req);
+    // A session of a local user (or another subject) is none here: the person signs in with Fyso Business.
+    const session = found && found.user === found.subject ? touch(await fresh(found)) : null;
+    if (session) {
+      respond(res, 204, {
+        'Remote-User': headerText(session.subject), 'Remote-Groups': headerText(env.FYSO_BIZ_ACCESS_ORGANIZATION),
+        ...(session.name && {'Remote-Name': headerText(session.name)}), ...(session.email && {'Remote-Email': headerText(session.email)}),
+      });
+      return;
+    }
+    const method = given('x-forwarded-method') || 'GET', uri = given('x-forwarded-uri') || '/';
+    const path = uri.split(/[?#]/)[0];
+    let host = '';
+    try { host = new URL(`http://${given('x-forwarded-host')}`).hostname.toLowerCase(); } catch { /* no host: not the panel */ }
+    if (host && host === `panel.${String(env.FYSO_WEB_DOMAIN).toLowerCase()}` && publicSignIn(method, path)) {
+      respond(res, 204, {'X-Fyso-Session-Public': 'biz'});
+      return;
+    }
+    if (method !== 'GET' || /^\/(?:api|config)\//.test(path)) {
+      res.writeHead(401, {'Cache-Control': 'no-store', 'Content-Type': 'application/json'});
+      res.end(JSON.stringify({state: 'sign_in_required'}));
+      return;
+    }
+    // A page of the panel, or of another host of the environment (the person comes back to it once signed in).
+    let location = '/extensions/biz/sign-in';
+    try {
+      const page = new URL(addresses(env).page);
+      const back = new URL(uri, page.origin);
+      if (host !== page.hostname.toLowerCase()) { back.hostname = host; location = new URL(location, page).href; }
+      const target = back.origin === page.origin ? `${back.pathname}${back.search}` : back.href;
+      if (target !== '/') location += `?${new URLSearchParams({return_to: target})}`;
+    } catch { /* no public address: the relative page */ }
+    respond(res, 303, {Location: location});
+  }
+
   async function handle(req, res) {
     const url = new URL(req.url, 'http://localhost');
     const setupOp = /^\/profile\/setup\/([a-z-]+)$/.exec(url.pathname)?.[1];
     if (setupOp && SETUP_OPS.get(setupOp) === req.method) {
       if (!enabled) { respond(res, 404); return true; }
       if (typeof req.headers['remote-user'] !== 'string' || !req.headers['remote-user']) { respond(res, 401); return true; }
+      if (managed && !webIdentity(req)) { respond(res, 403); return true; }
       expireSessions();
-      await setupRoute(req, res, setupOp);
+      try { await setupRoute(req, res, setupOp); } catch (error) { if (!res.headersSent) respond(res, failedStatus(error)); }
       return true;
     }
-    if (!['/profile/bot-model', '/profile/sign-in', '/profile/login', '/profile/handoff', '/profile/handoff/claim', '/profile/callback', '/profile/logout', '/profile/status', '/profile/mcp-token', '/profile/feedback', '/profile/access'].includes(url.pathname)) return false;
+    if (!['/profile/bot-model', '/profile/sign-in', '/profile/login', '/profile/switch-account', '/profile/handoff', '/profile/handoff/claim', '/profile/callback', '/profile/logout', '/profile/status', '/profile/mcp-token', '/profile/feedback', '/profile/access'].includes(url.pathname)) return false;
     if (!enabled) {
       respond(res, url.pathname === '/profile/access' ? 204 : 404);
       return true;
     }
 
-    const user = req.headers['remote-user'];
-    if (typeof user !== 'string' || !user) { respond(res, 401); return true; }
+    // In a managed environment a person without a session reaches the sign-in routes with no `Remote-User` at all
+    // (`/session/check` lets them through as public); everything else needs the session's subject.
+    const anonymous = managed && !req.headers['remote-user'] && SIGN_IN_ROUTES.has(url.pathname);
+    const user = anonymous ? null : req.headers['remote-user'];
+    if (!anonymous && (typeof user !== 'string' || !user)) { respond(res, 401); return true; }
     expireSessions();
 
     try {
+      // A local session never opens a Biz-managed environment: navigations get the state page that says so (and
+      // offers the web login's sign-out), the API routes 403. Nothing here signs in, redirects or falls back to local.
+      if (managed && !anonymous && !webIdentity(req)) {
+        if (BROWSER_ROUTES.has(`${req.method} ${url.pathname}`)) {
+          signInPage(req, res, origin(env.FYSO_BIZ_URL || ''), {status: 403, error: 'local_session_refused', logout: webLogout()});
+          return true;
+        }
+        if (['/profile/handoff', '/profile/handoff/claim', '/profile/mcp-token', '/profile/feedback', '/profile/bot-model'].includes(url.pathname)) {
+          respond(res, 403);
+          return true;
+        }
+      }
       if (url.pathname === '/profile/feedback') {
         await submitFeedback(req, res, url, await current(req));
         return true;
@@ -550,7 +704,7 @@ function profileSessions({env = process.env, auth = store({env}), access = proje
         // Someone the web login just signed in with Fyso Business goes straight on to Biz, and so does anyone the
         // policy sent with `auto=1` (the navigation path of a framework whose route cannot carry /login): the page
         // would only ask them to choose Fyso Business again.
-        if (error === null && (fromBiz(req) || url.searchParams.get('auto') === '1')) { await automaticLogin(req, res, url, user); break; }
+        if (error === null && (managed || url.searchParams.get('auto') === '1')) { await automaticLogin(req, res, url, user); break; }
         // The login answers 303 to Biz, and the callback to the return target; Chrome applies form-action to every redirect, so the Biz
         // origin and the validated return origin (when it is not the panel's own) must be allowed (never a wildcard).
         signInPage(req, res, origin(env.FYSO_BIZ_URL || ''), {error, returnTo: returnTarget(url.searchParams.get('return_to'))});
@@ -561,6 +715,12 @@ function profileSessions({env = process.env, auth = store({env}), access = proje
         break;
       case 'POST /profile/login':
         await startLogin(res, user, null, returnTarget(url.searchParams.get('return_to')), url.searchParams.get('consent') === '1');
+        break;
+      case 'POST /profile/switch-account':
+        // The remedy for a refused account (panel_access_denied, identity_mismatch): end the current session and ask Biz
+        // for whichever account the person picks. In a managed environment nobody is signed in by the time the callback
+        // arrives, so the login is not bound to a user; elsewhere it stays the web login's user.
+        await startLogin(res, managed ? null : user, null, returnTarget(url.searchParams.get('return_to')), false, req);
         break;
       case 'POST /profile/handoff': {
         const redirect = loopbackRedirect(url.searchParams.get('redirect_uri'));
@@ -584,13 +744,14 @@ function profileSessions({env = process.env, auth = store({env}), access = proje
       }
       case 'POST /profile/logout':
         revoke(req);
-        respond(res, 204, {'Set-Cookie': cookie(sessionCookie, '', 0)});
+        respond(res, 204, {'Set-Cookie': sessionSetCookie('', 0)});
         break;
       case 'POST /profile/mcp-token':
         await issueRemoteToken(req, res);
         break;
       case 'GET /profile/access': {
-        const session = await current(req);
+        // A native helper's bearer (D113) has the person's own report, like their panel session.
+        const session = await current(req) ?? await native?.current(req) ?? null;
         const report = session ? await reportOf(access, session.accessToken)
           : {capabilities: [], admin: false, departments: [], policy: null, reauthorizeRequired: false};
         // Keep the framework's exact-match response and resolve Teams' known workflow IDs
@@ -613,13 +774,24 @@ function profileSessions({env = process.env, auth = store({env}), access = proje
       }
       case 'GET /profile/status':
         res.writeHead(200, {'Cache-Control': 'no-store', 'Content-Type': 'application/json'});
-        res.end(JSON.stringify({connected: Boolean(await current(req))}));
+        // The person behind the session: their Biz subject and the email and name Biz sent for that same subject (never
+        // another person's): in a managed environment the ones the session kept from Biz (the gateway's headers reach this
+        // process as Latin-1), otherwise those of the web login that opened it.
+        const session = await current(req);
+        const web = session && webIdentity(req);
+        const email = (managed && session?.email) || web?.email, name = (managed && session?.name) || web?.name;
+        res.end(JSON.stringify(session
+          ? {connected: true, subject: session.subject, ...(email && {email}), ...(name && {name})}
+          : {connected: false}));
         break;
       default:
         respond(res, 405);
       }
-    } catch {
-      respond(res, 502);
+    } catch (error) {
+      // Browser sign-in receives a retryable page; API callers retain the appropriate retry status.
+      if (BROWSER_ROUTES.has(`${req.method} ${url.pathname}`) && !res.headersSent) {
+        signInPage(req, res, origin(env.FYSO_BIZ_URL || ''), {status: failedStatus(error), error: loginFailure('start', error)});
+      } else respond(res, failedStatus(error));
     }
     return true;
   }
@@ -640,18 +812,27 @@ function profileSessions({env = process.env, auth = store({env}), access = proje
 
   /**
    * The most recent live profile session of a web user, for requests that cannot carry the profile
-   * cookie (it is host-only on the panel, so other app hosts never receive it). The gateway's
-   * `Remote-User` is the credential; the session was bound to that user when it was created.
+   * cookie (outside a managed environment it is host-only on the panel, so other app hosts never receive it).
+   * The gateway's `Remote-User` is the credential; the session was bound to that user when it was created.
    * Only sessions opened since this process started are known: a stored one needs its cookie first.
+   * Not for a managed environment's policy: there the cookie covers every host and one subject may hold several
+   * live sessions (a grant each), so which one answers must be the one the request's cookie opens (`current`).
    */
   async function forUser(user) {
     if (typeof user !== 'string' || !user) return null;
     let found = null;
-    for (const session of sessions.values()) if (session.user === user && live(session)) found = session;
+    // The policy has checked the Biz web login; the session must be of that same Biz subject.
+    for (const session of sessions.values()) if (session.user === user && (!managed || session.subject === user) && live(session)) found = session;
     return found && touch(await fresh(found));
   }
 
-  return {handle, current, forUser, remote, revoke};
+  /** The access report of a web user's latest live profile session (departments and roles), or null without one. */
+  async function report(user) {
+    const session = await forUser(user);
+    return session ? reportOf(access, session.accessToken) : null;
+  }
+
+  return {handle, sessionCheck, current, forUser, remote, revoke, report};
 }
 
 module.exports = {profileSessions};

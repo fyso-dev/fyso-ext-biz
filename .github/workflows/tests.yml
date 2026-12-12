@@ -1,7 +1,10 @@
 name: Test extension
 on:
   push:
-    branches: [main]
+    # canary: the rolling integration branch; its merges by hand are tested too. canary-sync.yml
+    # (on main) dispatches this file on canary after each sync: a push by GITHUB_TOKEN starts no
+    # workflow, a dispatch does, and the run uses canary's version of this file.
+    branches: [main, canary]
   pull_request:
   workflow_dispatch:
     inputs:
@@ -35,7 +38,9 @@ jobs:
   # reachable from the runner. A developer's localhost stack is only reachable locally. On push and pull_request
   # it is skipped. The repository secret BIZ_CONTRACT_CREDENTIALS holds the contents of credentials.env.
   contract:
-    if: github.event_name == 'workflow_dispatch'
+    # On canary, canary-sync.yml (on main) dispatches this file without a Biz: the contract job
+    # runs only when a person gives one.
+    if: github.event_name == 'workflow_dispatch' && (github.ref != 'refs/heads/canary' || inputs.biz_url != '')
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     env:
@@ -64,3 +69,40 @@ jobs:
         with:
           version: 2026.11.2
       - run: mise run contract
+  # Only the rolling branch has an issue: pushes to canary and the sync's dispatches.
+  report:
+    needs: [test, panel]
+    if: always() && github.repository == 'fyso-dev/fyso-ext-biz' && github.ref == 'refs/heads/canary' && github.event_name != 'pull_request'
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+      issues: write
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          sparse-checkout: scripts
+          persist-credentials: false
+      - name: Open, update or close the tests issue
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          TITLE: "canary: tests failing"
+          TEST: ${{ needs.test.result }}
+          PANEL: ${{ needs.panel.result }}
+          REVISION: ${{ github.sha }}
+          RUN: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          if [ "$TEST" = success ] && [ "$PANEL" = success ]; then
+            bash scripts/canary-issue.sh close "$TITLE" "canary at $REVISION passes its tests: $RUN"
+            exit 0
+          fi
+          if [ "$TEST" = cancelled ] || [ "$PANEL" = cancelled ]; then echo "Cancelled; the issue is left as it is."; exit 0; fi
+          body="$RUNNER_TEMP/tests.md"
+          {
+            echo "\`canary\` at $REVISION does not pass its tests (unit and coverage: $TEST, panel: $PANEL)."
+            echo
+            echo "Run: $RUN"
+            echo
+            echo "Fix it on the branch that brought the change, merge it into \`canary\` again, or run **Canary sync** once fixed; the next green run closes this issue."
+          } > "$body"
+          bash scripts/canary-issue.sh open "$TITLE" "$body"

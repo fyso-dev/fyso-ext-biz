@@ -629,7 +629,7 @@ test('smoke profile-session: login, callback and /profile/access against fake-bi
   const call = async (url, {method = 'GET', cookie} = {}) => {
     const out = {};
     const res = {writeHead(status, headers) { Object.assign(out, {status, headers}); return this; }, end(body) { out.body = body; }};
-    await profiles.handle({url, method, headers: {'remote-user': 'ana', cookie}}, res);
+    await profiles.handle({url, method, headers: {'remote-user': 'person-1', 'remote-groups': 'acme', cookie}}, res);
     return out;
   };
   const login = await call('/profile/login', {method: 'POST'});

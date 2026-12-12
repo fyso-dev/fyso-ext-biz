@@ -54,7 +54,7 @@ export E2E_FRAMEWORK_REPO=<path to agentic-framework>
 scripts/e2e-local/run.sh --fresh
 ```
 
-The default suite contains 18 tests. Look for Playwright’s pass count and the final `OVERALL: PASS`.
+The default suite has 68 tests: 63 pass and 5 are `test.fixme` for Biz features not shipped yet (reported as `FIXME`). Look for Playwright’s pass count and the final `OVERALL: PASS`.
 
 - `--fresh` restarts the stack so the organization has no published setup. Use it for a result you intend to rely on.
 - `--reuse` uses a stack that is already up and never stops it.
@@ -102,8 +102,50 @@ The local tiers cannot prove production: the local stack uses a fake Fyso and pl
 6. **Read-only member.** On the Teams tab the member sees the teams, disabled actions and a line explaining the read-only access, with no red error.
 7. **Overlapping operations.** While a publish runs, Preview and Disconnect answer that another change is in progress.
 8. **Expired credential.** After the Biz credential expires (8 hours), the panel offers **Authorize again** and the sync resumes after signing in.
+9. **Update waiting for consent.** In a disposable project whose agent grant Biz refuses (`reauthorize_required`), confirm a setup update from the Setup tab. Record, and attach to the pull request:
+   - the hook output `extension installed; team sync pending reauthorization` and the marker `.data/ext/biz/managed-teams-pending.json`;
+   - the Teams tab, the agents, `project/bots/team.yaml`, `project/biz-teams.json` and the team ownership record, unchanged while the marker exists;
+   - after **Authorize again**, a single team sync with the new grant (one `initialize` in the Biz log), the marker gone, and no second `dist:update` in the panel log;
+   - a second consent that finds nothing pending.
 
-Items 4, 5 and 8 depend on Biz, item 3 on the framework release that returns the preview fingerprint.
+   The unit test `panel path` in `tests/managed-teams-reauthorize.test.cjs` covers the same sequence with a counted `dist:update`; this item is the evidence from a real panel run.
+
+Items 4, 5, 8 and 9 depend on Biz, item 3 on the framework release that returns the preview fingerprint.
+
+## Single auth mode: client entry-point verification
+
+Fyso Desktop and Herdr are separate apps, and `/api/session` is the framework's endpoint, not this repository's, so neither can run in the automated tiers. What the extension owns is automated; the rest is these manual checks, repeated in each mode: **local** (a web login through Tinyauth, no Biz organization or panel publication) and **Biz-managed** (`FYSO_AUTH_MODE=managed`, people sign in with Fyso Business).
+
+Manual, with the real clients and a test project:
+
+1. **Fyso Desktop.** Managed: create the environment from the app and open its panel window (the app's grant claim), then also sign in through the app's browser handoff. In the window, `GET /api/session` must name the Biz subject, the panel's "Fyso Biz" screen must show the same person (`/api/ext/biz/profile/status`), and the panel must open with their permissions. Local (no Biz): the window opens after the Tinyauth login (Admin), `GET /api/session` names that user, and no Fyso Biz sign-in is offered.
+2. **Herdr.** Managed: open `omb.<domain>` in Herdr's browser with no session. It must go to Fyso Biz, come back to `omb.<domain>`, and OpenMausBot must show the same subject as the panel and `/api/session`. Open the panel and `omb.<domain>` in the same Herdr window: both must answer for the same permissions. Local (no Biz): `omb.<domain>` opens after the Tinyauth login, as the same user `/api/session` names, without going to Fyso Biz.
+3. **Two sessions of one person.** Managed only: sign the same account in from two browsers whose Biz grants differ (for example, one with OpenMausBot and one without). Each browser must get its own answer on the panel and on `omb.<domain>`, never the other browser's.
+4. **Another account.** Sign in as a person Biz denies the panel; the page must offer "Use another Fyso Biz account" next to "Sign in again". Choosing it ends the denied session, goes to Fyso Biz, and the new account's session opens, coming back to where the person was.
+5. **Local session in managed mode.** A local web login (such as Admin) in a Biz-managed environment must open nothing, and the state page must say so.
+
+What the automated tests cover of each check:
+
+| Check | Automated test |
+|---|---|
+| 1, 2: the clients' request sequences over HTTP, same subject on `/session/check`, `/profile/status`, the panel gate and the OpenMausBot gate, managed and with panel publication | `tests/client-entry.test.cjs` (the handoff and callback, the claim, the sign-in navigation, with the headers Caddy and Tinyauth forward) |
+| 1, 2: local, no Biz: the same entry points open with the Tinyauth login and the Biz routes are absent | `tests/client-entry.test.cjs` ("an environment without Biz keeps opening with its local Tinyauth account") |
+| 1, 2: the same through a real Caddy and the framework's gateway template (managed) | `tests/gateway/managed-gateway.gateway.cjs` (`npm run test:gateway`, needs `caddy`, `uvx` and the framework template) |
+| 1, 2: the handlers each client's route reaches | `tests/single-auth-mode.test.cjs` ("Desktop entry", "Herdr entry") |
+| 3: omb. follows the request's cookie, and agrees with the panel | `tests/single-auth-mode.test.cjs` ("two live sessions of one subject"), `tests/client-entry.test.cjs` ("two windows of one person") |
+| 4: switch account | `tests/single-auth-mode.test.cjs` ("switch account"), and the managed gateway test's panel-denied state |
+| 5: local session refused | `tests/single-auth-mode.test.cjs` ("a local Tinyauth session opens no host") |
+
+The automated tests replay the clients' requests and stand in for `/api/session` and OpenMausBot, so they do not replace checks 1 and 2. Before merging a change to authentication, run those checks with the real Fyso Desktop and Herdr against the commit under review and attach the evidence to the pull request, one row per client and mode:
+
+| Client | Mode | Commit | `/api/session` user | Panel "Fyso Biz" subject | OpenMausBot user | Result |
+|---|---|---|---|---|---|---|
+| Fyso Desktop | local (no Biz, Tinyauth) | | | n/a | | |
+| Herdr | local (no Biz, Tinyauth) | | | n/a | | |
+| Fyso Desktop | Biz-managed | | | | | |
+| Herdr | Biz-managed | | | | | |
+
+In Biz-managed mode the three identity columns must hold the same Biz subject.
 
 ## If something fails
 

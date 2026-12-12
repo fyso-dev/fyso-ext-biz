@@ -4,6 +4,8 @@ const {allows} = require('./department-capabilities.cjs');
 const fs = require('node:fs');
 const path = require('node:path');
 const {addresses} = require('./auth.cjs');
+const {bearerOf} = require('./native-sign-in.cjs');
+const {bizManaged, bizIdentity, publicSignIn} = require('./web-identity.cjs');
 
 const apiSignIn = '/api/ext/biz/profile/sign-in';
 const apiLogin = '/api/ext/biz/profile/login';
@@ -14,6 +16,7 @@ const profileRoutes = new Map([
   ['/api/panel-access', ['GET']],
   // GET goes straight to Biz (the policy's redirect); POST is the sign-in page's button.
   [apiLogin, ['GET', 'POST']],
+  ['/api/ext/biz/profile/switch-account', ['POST']],
   // The Fyso desktop app's panel sign-in in the person's browser (profile-session.cjs, handoff).
   ['/api/ext/biz/profile/handoff', ['POST']],
   ['/api/ext/biz/profile/handoff/claim', ['POST']],
@@ -66,8 +69,17 @@ const exact = new Map([
   ['GET /api/ext/biz/teams', 'action:biz:read-teams'],
   ['GET /api/ext/biz/context', 'action:biz:read-context'],
   ['GET /api/ext/biz/objective', 'action:biz:read-objective'],
+  // A department's levers, people and bots: the same reading as the objectives they serve.
+  ['GET /api/ext/biz/department', 'action:biz:read-objective'],
   ['GET /api/ext/biz/work', 'action:biz:read-work'],
+  ['GET /api/ext/biz/requests', 'action:biz:read-work'],
+  ['GET /api/ext/biz/request', 'action:biz:read-work'],
   ['POST /api/ext/biz/work', 'action:biz:create-work'],
+  ['GET /api/ext/biz/notes', 'action:biz:read-context'],
+  // Sharing from the wiki: the pages and the note. The department check (Member or Lead there) is the API's own.
+  ['GET /api/ext/biz/wiki', 'action:biz:share-context'],
+  ['GET /api/ext/biz/wiki/page', 'action:biz:share-context'],
+  ['POST /api/ext/biz/context/share', 'action:biz:share-context'],
   ['POST /api/ext/biz/logout', 'action:biz:disconnect-agent'],
   ['POST /api/composio/setup', 'action:connectors:configure'],
   ['GET /api/omb/connectors/catalog', 'action:connectors:read'],
@@ -201,6 +213,16 @@ function subdomainOf(host, domain) {
   return hostLabel.test(sub) ? sub : null;
 }
 
+/** A navigation to `/` gets an actionable state page; API requests keep the bare status. */
+function stateRedirect(res, root, env, {sub, method, path, error, reply, status}) {
+  if (method !== 'GET' || path !== '/') return reply(status);
+  try {
+    const target = signInOf(root, undefined, error);
+    const location = sub ? new URL(target, new URL(addresses(env).page)).href : target;
+    return res.writeHead(303, {'Cache-Control': 'no-store', Location: location}).end();
+  } catch { return reply(status); }
+}
+
 function isPanelEntry(method, path) {
   // The Marketplace starts a read-only lookup and polls its result through Dagu.
   if (method === 'POST') return path === catalogStart;
@@ -218,7 +240,7 @@ function hasPanelPermission(report, {entryOnly, method, path, permission}) {
   return !required || allows(granted, required);
 }
 
-function projectPolicy({env = process.env, profiles, access = projectAccess({env}), root = process.cwd(), now = Date.now} = {}) {
+function projectPolicy({env = process.env, profiles, native, access = projectAccess({env}), root = process.cwd(), now = Date.now} = {}) {
   let appHosts = null, appHostsAt = 0;
   const hostCapability = sub => {
     if (!appHosts || now() - appHostsAt > APPS_TTL) { appHosts = appHostsOf(root, env.FYSO_WEB_DOMAIN); appHostsAt = now(); }
@@ -233,7 +255,7 @@ function projectPolicy({env = process.env, profiles, access = projectAccess({env
    * (which was bound to that same user when it was created). No session: 403, and a sign-in
    * redirect to the panel for a navigation to `/`. A frozen project allows reads only.
    */
-  async function appHost(req, res, {sub, method, path, reply}) {
+  async function appHost(req, res, {sub, method, path, reply, bearer}) {
     // The login for the agent's own Biz connection (`/login`, then Biz returns to `/callback`): it
     // changes state, so it needs the Biz page and is refused while frozen.
     const login = sub === 'biz';
@@ -241,7 +263,8 @@ function projectPolicy({env = process.env, profiles, access = projectAccess({env
     // The agent's connection is the project's single grant (bots, Biz page reads): only a Biz administrator sets it.
     const permission = login ? 'action:biz:connect-agent' : hostCapability(sub);
     if (!permission) return reply(403);
-    const session = await profiles.forUser?.(req.headers['remote-user']) ?? null;
+    let session;
+    try { session = bearer ?? (bizManaged(env) ? await profiles.current?.(req) : await profiles.forUser?.(req.headers['remote-user'])) ?? null; } catch { return reply(503); }
     // Where the person comes back to once signed in: this host's own `/` (or the agent login for `biz.`).
     const backTo = (page, pathname) => { const back = new URL(pathname, page.origin); back.hostname = `${sub}.${env.FYSO_WEB_DOMAIN}`; return back.href; };
     const signIn = (returnPath, error) => {
@@ -269,10 +292,19 @@ function projectPolicy({env = process.env, profiles, access = projectAccess({env
         if (sent) return sent[0];
       }
       const granted = new Set(report.capabilities);
-      return reply(granted.has('app:panel') && allows(granted, permission) ? 204 : 403);
+      if (granted.has('app:panel') && allows(granted, permission)) return reply(204);
+      const error = report.reauthorizeRequired ? 'reauthorize_required' : !granted.has('app:panel') ? 'panel_access_denied' : null;
+      return error ? stateRedirect(res, root, env, {sub, method, path, reply, status: 403, error}) : reply(403);
     } catch {
-      return reply(503);
+      return stateRedirect(res, root, env, {sub, method, path, reply, status: 503, error: 'biz_unavailable'});
     }
+  }
+
+  /** Local Tinyauth identities cannot open any route in a Biz-managed environment. */
+  function refuseLocal(res, {sub, method, path, reply}) {
+    if (method !== 'GET') return reply(403);
+    if (!sub && [apiSignIn, navigationSignIn].includes(path)) return reply(204);
+    return stateRedirect(res, root, env, {sub, method, path, error: 'local_session_refused', reply, status: 403});
   }
 
   async function authorizePanel(res, {session, method, path, reply}) {
@@ -290,20 +322,24 @@ function projectPolicy({env = process.env, profiles, access = projectAccess({env
         // Automatic sign-in would see the old cookie and return here again. Show the reconnect form.
         return res.writeHead(303, {'Cache-Control': 'no-store', Location: signInOf(root, undefined, 'reauthorize_required')}).end();
       }
-      return reply(hasPanelPermission(report, {entryOnly, method, path, permission}) ? 204 : 403);
+      if (hasPanelPermission(report, {entryOnly, method, path, permission})) return reply(204);
+      return stateRedirect(res, root, env, {method, path, reply, status: 403, error: 'panel_access_denied'});
     } catch {
-      return reply(503);
+      return stateRedirect(res, root, env, {method, path, reply, status: 503, error: 'biz_unavailable'});
     }
   }
 
-  async function panelHost(req, res, {method, path, reply}) {
+  async function panelHost(req, res, {method, path, reply, bearer}) {
     // Opening the session renews its token; a session Biz ended reads as none, so `/` signs in again.
-    const session = await profiles.current(req);
+    // A native bearer (D113) is the session of its own.
+    // A panel session that cannot be read is retryable, not a sign-in redirect or a denial.
+    let session;
+    try { session = bearer ?? await profiles.current(req); } catch { return reply(503); }
     if (method === 'GET' && path === '/' && !session) {
       return res.writeHead(303, {'Cache-Control': 'no-store', Location: signInOf(root)}).end();
     }
     if (method === 'POST' && path === '/api/session/logout') {
-      profiles.revoke(req);
+      try { profiles.revoke(req); } catch { return reply(503); }
       return reply(204);
     }
     if (profileRoutes.get(path)?.includes(method)) return reply(204);
@@ -316,17 +352,29 @@ function projectPolicy({env = process.env, profiles, access = projectAccess({env
     const configured = env.FYSO_BIZ_ACCESS_ORGANIZATION;
     const reply = status => res.writeHead(status, {'Cache-Control': 'no-store'}).end();
     if (!configured) return reply(204);
-    if (!req.headers['remote-user']) return reply(401);
     const host = req.headers['x-fyso-policy-host'];
     const panel = host === `panel.${env.FYSO_WEB_DOMAIN}`;
-    const sub = panel ? null : subdomainOf(host, env.FYSO_WEB_DOMAIN);
-    if (!panel && !sub) return reply(403);
     const method = req.headers['x-forwarded-method'];
     const path = req.headers['x-fyso-policy-path'] || '';
+    if (!req.headers['remote-user']) {
+      const publicRoute = bizManaged(env) && req.headers['x-fyso-session-public'] === 'biz' && panel && publicSignIn(method, path);
+      return reply(publicRoute ? 204 : 401);
+    }
+    const sub = panel ? null : subdomainOf(host, env.FYSO_WEB_DOMAIN);
+    if (!panel && !sub) return reply(403);
     if (path.includes('%') || path.includes('\\') || path.includes('//') ||
         path.split('/').some(segment => segment === '.' || segment === '..')) return reply(403);
-    if (!panel) return appHost(req, res, {sub, method, path, reply});
-    return panelHost(req, res, {method, path, reply});
+    // A native helper's request (D113) carries the opaque bearer the gateway accepted: the session it opens
+    // holds the person's own Biz token, and must be the person the gateway identified.
+    let bearer = null;
+    if (native && bearerOf(req)) {
+      try { bearer = await native.current(req); } catch { return reply(503); }
+      if (!bearer || bearer.subject !== req.headers['remote-user']) return reply(401);
+    }
+    // A native bearer is itself a verified Biz identity; browser sessions need the managed web-login marker.
+    if (bizManaged(env) && !bearer && !bizIdentity(env, req.headers)) return refuseLocal(res, {sub, method, path, reply});
+    if (!panel) return appHost(req, res, {sub, method, path, reply, bearer});
+    return panelHost(req, res, {method, path, reply, bearer});
   };
 }
 

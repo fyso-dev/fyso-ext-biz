@@ -113,6 +113,40 @@ test('keeps the reauthorization action for an unfrozen project with an expired a
   expect(button(t('access.reconnect'))).toBeTruthy();
 });
 
+test('an installed extension whose team sync waits for the profile grant offers the reauthorization form', async () => {
+  serveStatus(status({ teamSyncPending: { reason: 'reauthorize_required', grant: 'profile', since: at, action: 'reauthorize-profile' } }));
+  await mount();
+  expect(screen.getByText(t('setup.teamSyncPending', { grant: t('setup.teamSyncGrant.profile') }))).toBeTruthy();
+  expect(screen.getByText('Conectado. Setup v2 aplicado.')).toBeTruthy();
+  const reauthorize = button(t('setup.reauthorizeButton'));
+  expect(reauthorize.form.getAttribute('action')).toBe('/api/ext/biz/profile/login');
+  expect([reauthorize.form.method, reauthorize.form.target]).toEqual(['post', '_top']);
+  expect(screen.queryByText(t('setup.teamSyncAdminOnly'))).toBeNull();
+  assertNoCodes();
+});
+
+test('a team sync waiting for the agent grant links to the agent connection; without its address it asks to restart', async () => {
+  const pending = { reason: 'reauthorize_required', grant: 'agent', since: at, action: 'reauthorize-agent' };
+  serveStatus(status({ teamSyncPending: { ...pending, login: 'https://biz.demo.test/login' } }));
+  await mount();
+  expect(screen.getByText(t('setup.teamSyncPending', { grant: t('setup.teamSyncGrant.agent') }))).toBeTruthy();
+  const link = screen.getByRole('link', { name: t('setup.teamSyncReauthorizeAgent') });
+  expect([link.getAttribute('href'), link.getAttribute('target')]).toEqual(['https://biz.demo.test/login', '_top']);
+  expect(screen.getByText(t('setup.teamSyncAdminOnly'))).toBeTruthy();
+  assertNoCodes();
+  document.body.innerHTML = '';
+  serveStatus(status({ teamSyncPending: pending }));
+  await mount();
+  expect(screen.queryByRole('link', { name: t('setup.teamSyncReauthorizeAgent') })).toBeNull();
+  expect(screen.getByText(t('biz.restart'))).toBeTruthy();
+});
+
+test('no pending team sync, no notice', async () => {
+  serveStatus(status({ teamSyncPending: null }));
+  await mount();
+  expect(screen.queryByText(/pendiente de volver a autorizar/)).toBeNull();
+});
+
 test('shows an unknown pause without suggesting reauthorization', async () => {
   serveStatus(status({ paused: { reason: 'future_pause', at } }));
   await mount();

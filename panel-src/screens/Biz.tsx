@@ -7,12 +7,14 @@ import { usePanelAccess } from "../api/panel-access";
 import { forget, read, remember, remembered } from "../api/read";
 import { Teams } from "./Teams";
 import { Business } from "./Business";
+import type { LeverAnchor } from "./Lever";
 import { Work } from "./Work";
+import { Context } from "./Context";
 import { Access, useBizAccess, useManagedAccess } from "./Access";
 import { Setup } from "./Setup";
 import { Empty, Loading, Notice } from "../components/ui";
 
-type Tab = "teams" | "business" | "work" | "access" | "setup";
+type Tab = "teams" | "department" | "work" | "context" | "access" | "setup";
 
 export function Biz() {
   const {t} = useTranslation();
@@ -31,7 +33,9 @@ export function Biz() {
   const [leaving, setLeaving] = useState(false);
   const [disconnectError, setDisconnectError] = useState<"disconnectDenied"|"disconnectFailed">();
   const [context, setContext] = useState<BizSnapshot>();
-  const [tab, setTab] = useState<Tab>(()=>{ if (new URLSearchParams(location.search).get("page") === "publication") return "setup"; try { return sessionStorage.getItem("biz.tab") === "business" ? "business" : "teams"; } catch { return "teams"; } });
+  const [tab, setTab] = useState<Tab>(()=>{ if (new URLSearchParams(location.search).get("page") === "publication") return "setup"; try { const saved = sessionStorage.getItem("biz.tab"); return saved === "department" || saved === "business" ? "department" : "teams"; } catch { return "teams"; } });
+  // The lever a person brought the next round forward for: Work opens with it preselected.
+  const [anchor, setAnchor] = useState<LeverAnchor&{nonce:number}>();
   // Biz-managed access only: the person's departments and framework freedom (null otherwise).
   const access = useBizAccess();
   // Managed access configured at all (profile/status answers 200) and whether a profile session exists.
@@ -60,6 +64,7 @@ export function Biz() {
   // eslint-disable-next-line react-hooks/exhaustive-deps
   useEffect(()=>{ if (installed) void load(); return ()=>{ epoch.current++; }; }, [installed, tokenSet]);
   const choose = (next:Tab) => { setTab(next); try { sessionStorage.setItem("biz.tab", next); } catch { /* optional */ } };
+  const advance = (next:LeverAnchor) => { setAnchor({...next, nonce:Date.now()}); choose("work"); };
   const disconnect = async () => {
     if (leaving || !canDisconnect) return;
     setLeaving(true); setDisconnectError(undefined);
@@ -91,7 +96,7 @@ export function Biz() {
 
   return <main className="page page-wide biz-page">
     <div className="page-head">
-      <div className="grow"><h1>{t("biz.title")}</h1><p>{t("biz.subtitle")}</p></div>
+      <div className="grow"><h1>{t("biz.title")}</h1><p>{t("biz.subtitle")}</p>{managed?.identity && <p className="mute">{t("biz.signedInAs", {who:managed.identity})}</p>}</div>
       {connection?.connected && <div className="biz-account">
         <span className="pill pill-ok" role="status"><span className="dot" aria-hidden="true" />{context?.organization ? t("biz.connectedTo", {org:context.organization}) : t("biz.connected")}</span>
         {connection.url && <External href={connection.url}>{t("biz.open")}</External>}
@@ -127,8 +132,9 @@ export function Biz() {
       <div className="seg biz-tabs" role="tablist" aria-label={t("biz.title")}>
         {connection?.connected && <>
           <button type="button" role="tab" aria-selected={activeTab === "teams"} onClick={()=>choose("teams")}>{t("biz.tabTeams")}</button>
-          <button type="button" role="tab" aria-selected={activeTab === "business"} onClick={()=>choose("business")}>{t("biz.tabBusiness")}</button>
+          <button type="button" role="tab" aria-selected={activeTab === "department"} onClick={()=>choose("department")}>{t("biz.tabDepartment")}</button>
           <button type="button" role="tab" aria-selected={activeTab === "work"} onClick={()=>choose("work")}>{t("biz.tabWork")}</button>
+          <button type="button" role="tab" aria-selected={activeTab === "context"} onClick={()=>choose("context")}>{t("biz.tabContext")}</button>
           {showAccess && <button type="button" role="tab" aria-selected={activeTab === "access"} onClick={()=>choose("access")}>{t("biz.tabAccess")}</button>}
         </>}
         {showSetup && <button type="button" role="tab" aria-selected={activeTab === "setup"} onClick={()=>choose("setup")}>{t("biz.tabSetup")}</button>}
@@ -137,7 +143,7 @@ export function Biz() {
         {activeTab === "setup" && showSetup ? <Setup access={managed?.connected ? access : null} /> : connection?.connected && <>
           {activeTab === "access" && showAccess && access ? <Access access={access} /> : activeTab === "teams"
             ? <Teams admin={access?.admin} bizUrl={connection.url} teams={overview?.teams} error={overview?.error} loading={loading} reload={load} />
-            : activeTab === "business" ? <Business onContext={setContext} /> : <Work />}
+            : activeTab === "department" ? <Business onContext={setContext} bizUrl={connection.url} onOpenWork={()=>choose("work")} onAdvance={advance} /> : activeTab === "context" ? <Context /> : <Work key={anchor?.nonce ?? 0} anchor={anchor} />}
           {activeTab === "teams" && connection.method === "oauth" && <Mail />}
         </>}
       </div>

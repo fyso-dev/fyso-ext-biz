@@ -1,8 +1,9 @@
-description: Configure the project agent that receives Biz work
+description: Configure which project agent receives Biz work, per department
 working_dir: ../..
 max_active_runs: 1
 params:
   - FYSO_BIZ_TARGET: ""
+  - FYSO_BIZ_DEPARTMENTS: ""
 # Dagu passes steps only FYSO_* variables: restore the project's age key path (run-dagu.sh or
 # windows-stack.cjs set it, default included) so `mise exec` can decrypt secrets.enc.yaml.
 env:

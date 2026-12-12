@@ -112,7 +112,7 @@ test('a v0.8.11 panel session survives an OAuth renewal timeout (HTTP 408) and a
     async report() { return {capabilities: ['app:panel'], admin: false, departments: [], policy: null, reauthorizeRequired: false}; },
   };
   const start = () => profileSessions({env, auth: store({env, transport, now}), access, now, log() {}});
-  const request = () => ({url: '/', method: 'GET', headers: {'remote-user': 'ana', cookie: `__Host-fyso_biz_profile=${secret}`}});
+  const request = () => ({url: '/', method: 'GET', headers: {'remote-user': 'person-1', 'remote-groups': 'org', cookie: `__Host-fyso_biz_profile=${secret}`}});
 
   // The renewal times out: the person stays signed in with the token they have.
   const before = await start().current(request());

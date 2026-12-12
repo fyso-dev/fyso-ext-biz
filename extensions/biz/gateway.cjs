@@ -5,7 +5,7 @@ const {store, addresses} = require('./auth.cjs');
 
 const TTL = 10 * 60 * 1000, COOKIE = 'fyso_biz_login';
 
-function server({env = process.env, auth = store({env}), now = Date.now} = {}) {
+function server({env = process.env, auth = store({env}), now = Date.now, resume = () => require('./managed-teams-pending.cjs').resume({env})} = {}) {
   const pending = new Map();
   const sweep = () => { for (const [key, value] of pending) if (now() - value.at > TTL) pending.delete(key); };
   const page = (res, status, key) => {
@@ -33,13 +33,15 @@ function server({env = process.env, auth = store({env}), now = Date.now} = {}) {
         if (!entry || now() - entry.at > TTL || !cookie || cookie !== entry.binding) { page(res, 400, 'invalid_callback'); return; }
         if (url.searchParams.get('error')) { page(res, 400, 'access_denied'); return; }
         await auth.finish(entry, url.searchParams.get('code'));
+        // A team sync an extension update left waiting for this consent runs now (once; it never blocks the sign-in).
+        try { resume(); } catch { /* the next consent or the sync workflow delivers it */ }
         res.writeHead(302, {Location: addresses(env).page, 'Cache-Control': 'no-store',
           'Set-Cookie': `${COOKIE}=; Path=/callback; HttpOnly; SameSite=Lax; Max-Age=0`});
         res.end(); return;
       }
       res.writeHead(404).end();
     } catch (error) {
-      const known = ['invalid_origin', 'connection_failed', 'oauth_not_supported', 'registration_failed', 'access_denied', 'remote_unavailable', 'invalid_callback'];
+      const known = ['invalid_origin', 'connection_failed', 'oauth_not_supported', 'registration_failed', 'registration_pending', 'access_denied', 'remote_unavailable', 'invalid_callback'];
       page(res, 502, known.includes(error.message) ? error.message : 'connection_failed');
     }
   });
@@ -86,7 +88,19 @@ function listenLoopback(handler, address, token) {
   return new Promise((resolve, reject) => private_.once('error', reject).listen({host: '127.0.0.1', port, exclusive: true}, () => resolve(private_)));
 }
 
-module.exports = {server, listenPrivate, listenLoopback};
+/** The panel API's routes: the gateway's checks (policy, session, MCP), then the profile routes, then the reads. */
+function panelHandler({api, profiles, policy, mcp}) {
+  return async (req, res) => {
+    const pathname = new URL(req.url, 'http://localhost').pathname;
+    if (req.method === 'POST' && pathname === '/mcp-access/check') return mcp(req, res);
+    if (req.method === 'GET' && pathname === '/project-access/check') return policy(req, res);
+    // The managed session (session.caddy): who this browser is, for every request of the environment.
+    if (req.method === 'GET' && pathname === '/session/check') return profiles.sessionCheck(req, res);
+    if (!await profiles.handle(req, res)) await api(req, res);
+  };
+}
+
+module.exports = {server, listenPrivate, listenLoopback, panelHandler};
 if (require.main === module) {
   const port = Number(process.env.FYSO_EXT_BIZ_PORT);
   if (!port) { console.error('FYSO_EXT_BIZ_PORT is required'); process.exit(1); }
@@ -96,15 +110,16 @@ if (require.main === module) {
   // passes an authenticated loopback address instead (FYSO_EXT_LISTEN).
   const socket = process.env.FYSO_EXT_SOCKET, loopback = process.env.FYSO_EXT_LISTEN;
   if (socket || loopback) {
-    const api = require('./api.cjs').api();
-    const profiles = require('./profile-session.cjs').profileSessions();
-    const policy = require('./project-policy.cjs').projectPolicy({profiles});
+    // Native sign-in (D113): the bearer sessions of desktop helpers, beside the panel's cookie sessions.
+    const native = require('./native-sign-in.cjs').nativeSessions();
+    const profiles = require('./profile-session.cjs').profileSessions({native});
+    const api = require('./api.cjs').api({viewer: require('./viewer.cjs').viewerScope({profiles})});
+    const policy = require('./project-policy.cjs').projectPolicy({profiles, native});
     const mcp = require('./mcp-policy.cjs').mcpPolicy({profiles});
+    const panel = panelHandler({api, profiles, policy, mcp});
     const handler = async (req, res) => {
-      const pathname = new URL(req.url, 'http://localhost').pathname;
-      if (req.method === 'POST' && pathname === '/mcp-access/check') return mcp(req, res);
-      if (req.method === 'GET' && pathname === '/project-access/check') return policy(req, res);
-      if (!await profiles.handle(req, res)) await api(req, res);
+      if (await native.handle(req, res)) return;
+      return panel(req, res);
     };
     (loopback ? listenLoopback(handler, loopback, process.env.FYSO_EXT_TOKEN) : listenPrivate(handler, socket))
       .then(() => console.log(`Fyso Biz panel API on ${loopback || socket}`), error => { console.error(`Fyso Biz panel API: ${error.message}`); process.exit(1); });

@@ -12,6 +12,10 @@ run = "node --require ./tests/isolation-preload.cjs --test tests/*.test.cjs"
 description = "Tier 2: fake Biz scenarios against a real local Biz (needs BIZ_CONTRACT_URL; skips without it)"
 run = "node --test \"tests/contract/*.contract.cjs\""
 
+[tasks.gateway]
+description = "Tier 3: this repo's rendered managed-mode gateway files behind a real Caddy (skips without uvx, caddy or the framework template)"
+run = "node --test \"tests/gateway/*.gateway.cjs\""
+
 [tasks.coverage]
 run = "node scripts/check-coverage.cjs"
 

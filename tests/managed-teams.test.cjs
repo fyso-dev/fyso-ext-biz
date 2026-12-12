@@ -80,15 +80,15 @@ function helper(root, git) {
 
 // Fyso Biz: the project's assignment and its teams' packages.
 function biz({organizacion = ORG, proyectos, departamentos, teams, tools = ['proyectos_framework', 'listar_equipos', 'exportar_equipo']}) {
-  const calls = [];
-  return {calls, teams,
+  const calls = [], this_ = {};
+  return Object.assign(this_, {calls, teams,
     initialize: async () => {},
     tools: async () => tools.map(name => ({name})),
     call: async (name, args = {}) => {
       calls.push([name, args]);
       if (name === 'proyectos_framework') return {organizacion, proyectos: proyectos ?? [{proyecto_id: PROJECT, nombre: 'Ops', nivel: {id: 'n1', nombre: 'Base'},
         equipos: Object.entries(teams).map(([equipo_id, t]) => ({equipo_id, nombre: t.nombre}))}]};
-      if (name === 'departamentos_framework') return {organizacion, departamentos: departamentos ?? [
+      if (name === 'departamentos_framework') return {organizacion, departamentos: departamentos ?? this_.departamentos ?? [
         {departamento_id: 'd1', nombre: 'Ventas', rol: {id: 'lider'}, equipos: [{equipo_id: 'e1', nombre: 'Ventas'}, {equipo_id: 'e2', nombre: 'Soporte'}]},
         {departamento_id: 'd2', nombre: 'Soporte', rol: {id: 'miembro'}, equipos: [{equipo_id: 'e2', nombre: 'Soporte'}]}]};
       if (name === 'listar_equipos') return {equipos: Object.entries(teams).map(([id, t]) => ({id, nombre: t.nombre, version: t.version}))};
@@ -99,7 +99,7 @@ function biz({organizacion = ORG, proyectos, departamentos, teams, tools = ['pro
           paquete: {formato: 'omb-team/1', departamento: t.nombre, firma: `${t.nombre}-v${t.version}`, team: t.team ?? `bots:\n${t.bots.map(b => `  - name: ${b}\n`).join('')}`, skills: []}};
       }
       throw Error(`unexpected ${name}`);
-    }};
+    }});
 }
 const twoTeams = () => ({e1: {nombre: 'Ventas', version: 2, bots: ['Vendedor']}, e2: {nombre: 'Soporte', version: 5, bots: ['Agente', 'Triage']}});
 
@@ -303,22 +303,19 @@ test('without managed access the delivery does nothing', async () => {
   assert.equal(s.mcp.calls.length + s.ui.calls.length + s.h.calls.length, 0);
 });
 
-test('the connection hook runs the web-login setup, people sync and managed delivery only when managed access is configured', () => {
+test('the connection hook runs the people sync and managed delivery only when managed access is configured', () => {
   const {steps, connect} = require('../extensions/biz/connect.cjs');
   const scripts = env => steps(env).map(step => step.script);
   assert.deepEqual(scripts({}), ['extensions/biz/bot.cjs']);
   assert.deepEqual(scripts({FYSO_BIZ_ACCESS_ORGANIZATION: '', FYSO_BIZ_ACCESS_PROJECT: ''}), ['extensions/biz/bot.cjs']);
-  const W = 'extensions/biz/web-login.cjs';
-  assert.deepEqual(scripts(ENV), [W, 'extensions/biz/bot.cjs', 'extensions/biz/people-sync.cjs', 'extensions/biz/managed-teams.cjs']);
+  assert.deepEqual(scripts(ENV), ['extensions/biz/bot.cjs', 'extensions/biz/people-sync.cjs', 'extensions/biz/managed-teams.cjs']);
   // The organization alone is enough: no project, so no people sync.
-  assert.deepEqual(scripts({FYSO_BIZ_ACCESS_ORGANIZATION: ORG}), [W, 'extensions/biz/bot.cjs', 'extensions/biz/managed-teams.cjs']);
-  // A failed people sync or web-login setup does not stop the hook; a failed bot or team delivery fails it.
+  assert.deepEqual(scripts({FYSO_BIZ_ACCESS_ORGANIZATION: ORG}), ['extensions/biz/bot.cjs', 'extensions/biz/managed-teams.cjs']);
+  // A failed people sync does not stop the hook; a failed bot or team delivery fails it.
   const ran = [];
   const run = failing => script => (ran.push(script), script.includes(failing) ? 3 : 0);
   assert.equal(connect({env: ENV, run: run('people-sync')}), 0);
-  assert.deepEqual(ran.splice(0), [W, 'extensions/biz/bot.cjs', 'extensions/biz/people-sync.cjs', 'extensions/biz/managed-teams.cjs']);
-  assert.equal(connect({env: ENV, run: run('web-login')}), 0);
-  ran.splice(0);
+  assert.deepEqual(ran.splice(0), ['extensions/biz/bot.cjs', 'extensions/biz/people-sync.cjs', 'extensions/biz/managed-teams.cjs']);
   assert.equal(connect({env: ENV, run: run('managed-teams')}), 3);
   assert.equal(connect({env: ENV, run: run('bot.cjs')}), 3);
   assert.deepEqual(ran.splice(0).at(-1), 'extensions/biz/bot.cjs');
@@ -719,4 +716,47 @@ test('status cannot transfer a managed record onto an unrelated local department
   assert.equal(delivered.teams[0].error, 'name_taken');
   assert.deepEqual(declaration(s.root), file);
   assert.equal(sync.readState(s.root).departments.Ventas.equipoId, 'e1');
+});
+
+// C1: the brief the bots receive lists the team's departments (team-departments.cjs).
+const BRIEF = 'Sell carefully.', BY_DEPARTMENT = {FYSO_BIZ_ACCESS_ORGANIZATION: ORG};
+const yamlOf = require('../extensions/biz/team.cjs').yamlModule();
+const briefTeams = () => Object.fromEntries(Object.entries(twoTeams()).map(([id, t]) => [id,
+  {...t, team: yamlOf.stringify({version: 1, teams: [{name: t.nombre, brief: `${BRIEF} ${t.nombre}`}], bots: t.bots.map(name => ({name, team: t.nombre}))})}]));
+function recording(root) {
+  const written = [], base = templates(root);
+  return {written, tpl: {...base, importPackage: async pkg => { written.push(pkg); return base.importPackage(pkg); }}};
+}
+const briefOf = pkg => yamlOf.parse(pkg.team).teams[0].brief;
+
+test('the brief of a team lists its departments after the Biz-authored text; a second run changes nothing', async () => {
+  const s = setup({teams: briefTeams(), tools: ['departamentos_framework', 'listar_equipos', 'exportar_equipo']});
+  const {written, tpl} = recording(s.root);
+  await s.run({tpl, env: BY_DEPARTMENT});
+  const ventas = briefOf(written.find(p => p.departamento === 'Ventas')), soporte = briefOf(written.find(p => p.departamento === 'Soporte'));
+  assert.ok(ventas.startsWith(`${BRIEF} Ventas\n\n<!-- fyso-biz:departments -->`));
+  assert.match(ventas, /- Ventas \(id: d1\)/);
+  assert.doesNotMatch(ventas, /Soporte \(id/);
+  // The team in two departments lists both and tells the bot to pick the request's department.
+  assert.match(soporte, /- Soporte \(id: d2\)\n- Ventas \(id: d1\)/);
+  assert.match(soporte, /use the department of the request you are working on/);
+  assert.deepEqual(sync.readState(s.root).departments.Soporte.departments, [{id: 'd2', name: 'Soporte'}, {id: 'd1', name: 'Ventas'}]);
+  written.length = 0;
+  const again = await s.run({tpl, env: BY_DEPARTMENT});
+  assert.deepEqual(again.teams.map(t => t.applied), [false, false]);
+  assert.equal(written.length, 0);
+});
+
+test('a change in the departments of a team applies it again at the same version', async () => {
+  const s = setup({teams: briefTeams(), tools: ['departamentos_framework', 'listar_equipos', 'exportar_equipo']});
+  const {written, tpl} = recording(s.root);
+  await s.run({tpl, env: BY_DEPARTMENT});
+  written.length = 0;
+  s.mcp.departamentos = [
+    {departamento_id: 'd1', nombre: 'Ventas', rol: {id: 'lider'}, equipos: [{equipo_id: 'e1', nombre: 'Ventas'}, {equipo_id: 'e2', nombre: 'Soporte'}]},
+    {departamento_id: 'd2', nombre: 'Soporte', rol: {id: 'miembro'}, equipos: [{equipo_id: 'e2', nombre: 'Soporte'}]},
+    {departamento_id: 'd3', nombre: 'Finanzas', rol: {id: 'miembro'}, equipos: [{equipo_id: 'e1', nombre: 'Ventas'}]}];
+  const result = await s.run({tpl, env: BY_DEPARTMENT});
+  assert.deepEqual(result.teams.map(t => [t.equipoId, t.applied]), [['e2', false], ['e1', true]]);
+  assert.match(briefOf(written[0]), /- Finanzas \(id: d3\)\n- Ventas \(id: d1\)/);
 });

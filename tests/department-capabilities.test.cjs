@@ -113,7 +113,7 @@ function deptAccess(report) {
 }
 const bizReport = (extra = {}) => ({capabilities: ['app:panel', 'app:mcp'], admin: false, departments: [], ...extra});
 const dept = levels => [{id: 'd', name: 'D', role: {id: 'r', name: 'R', custom: false, levels}, teams: []}];
-const check = (handler, path, method = 'GET') => handler({headers: {'remote-user': 'ana', 'x-fyso-policy-host': 'panel.project.test',
+const check = (handler, path, method = 'GET') => handler({headers: {'remote-user': 'ana', 'remote-groups': 'acme', 'x-fyso-policy-host': 'panel.project.test',
   'x-fyso-policy-path': path, 'x-forwarded-method': method}}, {writeHead: status => ({end: () => status})});
 const policyFor = report => projectPolicy({env: deptEnv, profiles: {current: () => ({accessToken: 'person'})}, access: deptAccess(report)});
 
@@ -148,7 +148,7 @@ test('/profile/access lists the expanded concrete capabilities, no wildcards', a
   const profiles = profileSessions({env: h.env, now: h.clock.now, access: h.access, auth: h.store, managedSetup: {}});
   const call = async (url, method, cookie) => {
     const out = {};
-    await profiles.handle({url, method, headers: {'remote-user': 'ana', cookie}}, {
+    await profiles.handle({url, method, headers: {'remote-user': 'person-1', 'remote-groups': 'acme', cookie}}, {
       writeHead(status, headers) { Object.assign(out, {status, headers}); return this; }, end(body) { out.body = body; }});
     return out;
   };
@@ -196,7 +196,8 @@ test('department levels are combined per area regardless of department order', (
   assert.deepEqual(expand({...report, departments: [...departments].reverse()}), caps);
   // An administrator is the same as the top level everywhere, plus the agent connection (below).
   const admin = expand({...report, admin: true});
-  for (const id of ['action:biz:connect-agent', 'action:biz:disconnect-agent']) admin.delete(id);
+  // Sharing a wiki page as a note follows the role (Member or Lead), which an administrator always has.
+  for (const id of ['action:biz:connect-agent', 'action:biz:disconnect-agent', 'action:biz:share-context']) admin.delete(id);
   assert.deepEqual(admin, expand(member({objetivos: 2, agentes: 2, fuentes: 2})));
 });
 

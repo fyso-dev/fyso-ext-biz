@@ -5,6 +5,11 @@ FYSO_EXT_BIZ_PORT = "{{ extension_port }}"
 FYSO_BIZ_ACCESS_ORGANIZATION = "{{ biz_access_organization }}"{% if biz_access_organization %} # gitleaks:allow{% endif %}
 FYSO_BIZ_ACCESS_PROJECT = "{{ biz_access_project }}"
 FYSO_BIZ_PEOPLE_PROJECT = "{{ biz_people_project }}"
+{% if biz_access_organization and not panel_publication %}
+# One authority per environment (D115): the extension's own Biz session (session.caddy) signs people in, never the
+# web login. Panel publication keeps Tinyauth and its own provider, so it stays in local mode.
+FYSO_AUTH_MODE = "managed"
+{% endif %}
 {% if biz_access_organization %}
 # The framework's Biz transport (dist:*): where Biz is and how to get a fresh framework_access token.
 FYSO_DIST_BIZ_URL = "{{ biz_url }}"
@@ -24,6 +29,9 @@ run = "framework/scripts/run-ext.sh biz -- node extensions/biz/biz.cjs"
 [tasks."biz:status"]
 description = "Show whether this project is connected to Fyso Biz"
 run = "framework/scripts/run-ext.sh biz -- node extensions/biz/biz.cjs status"
+[tasks."biz:checkin"]
+description = "Ask each department's bot to prepare its due Fyso Biz check-ins (a person completes them in Biz)"
+run = "framework/scripts/run-ext.sh biz -- node extensions/biz/checkin.cjs"
 [tasks."biz:teams"]
 description = "List the Fyso Biz agent teams this connection can download"
 run = "framework/scripts/run-ext.sh biz -- node extensions/biz/biz.cjs teams"

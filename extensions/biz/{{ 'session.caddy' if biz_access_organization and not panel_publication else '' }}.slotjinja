@@ -1,0 +1,11 @@
+{# One authority per environment (D115): with FYSO_AUTH_MODE=managed this decides every browser request, instead of the web login. #}
+{% if framework_api >= 6 %}
+import fyso_ext_forward_auth biz /session/check {
+	copy_headers Remote-User Remote-Name Remote-Email Remote-Groups X-Fyso-Session-Public
+}
+{% else %}
+forward_auth unix//tmp/fyso-ext-biz-{$FYSO_HTTP_PORT}.sock {
+	uri /session/check
+	copy_headers Remote-User Remote-Name Remote-Email Remote-Groups X-Fyso-Session-Public
+}
+{% endif %}
