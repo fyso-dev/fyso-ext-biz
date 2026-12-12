@@ -3,6 +3,17 @@ const assert = require('node:assert/strict');
 const {PassThrough} = require('node:stream');
 const proxy = require('../extensions/biz/mcp-proxy.cjs');
 
+test('the standalone proxy extends only short address-family connection attempts', () => {
+  for (const [initial, expected] of [[500, [3000]], [3000, []], [5000, []]]) {
+    const calls = [];
+    proxy.configureNetwork({
+      getDefaultAutoSelectFamilyAttemptTimeout: () => initial,
+      setDefaultAutoSelectFamilyAttemptTimeout: value => calls.push(value),
+    });
+    assert.deepEqual(calls, expected);
+  }
+});
+
 const TOOLS = [{name: 'contexto'}, {name: 'tomar_solicitud'}, {name: 'aprobar_palanca'}, {name: 'aceptar_entrega'}, {name: 'crear_solicitud'}];
 function relay() {
   const calls = [];
