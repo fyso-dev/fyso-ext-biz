@@ -1030,6 +1030,102 @@ test('regression: every pause but frozen has a reauthorize way out', async t => 
 });
 
 
+test('a team sync an extension update left waiting for authorization: the status shows it; signing in again keeps the grant and the delivery clears it', async t => {
+  const pending = require('../extensions/biz/managed-teams-pending.cjs');
+  const h = sharedHarness(t, {project: {env: {FYSO_WEB_DOMAIN: 'project.test'}}});
+  h.connect({version: 'v2', etag: 'e1'});
+  assert.equal(h.managed.status().teamSyncPending, null);
+  pending.record('agent', {env: h.env, now: () => 0});
+  assert.deepEqual(h.managed.status().teamSyncPending, {reason: 'reauthorize_required', grant: 'agent', since: '1970-01-01T00:00:00.000Z',
+    action: 'reauthorize-agent', login: 'https://biz.project.test/login'});
+  // Waiting for the agent grant says nothing about the profile grant: a sign-in with no pause keeps nothing.
+  const saved = [];
+  h.store.saveProfile = grant => saved.push(grant.accessToken);
+  assert.equal(h.managed.reauthorized({accessToken: 'signed-in'}), false);
+  assert.deepEqual(saved, []);
+  // Waiting for the profile grant: the new grant is kept (no pause to clear, so the sync does not start).
+  pending.record('profile', {env: h.env});
+  assert.deepEqual(h.managed.status().teamSyncPending, {reason: 'reauthorize_required', grant: 'profile', since: '1970-01-01T00:00:00.000Z', action: 'reauthorize-profile'});
+  assert.equal(h.managed.reauthorized({accessToken: 'signed-in'}), false);
+  assert.deepEqual(saved, ['signed-in']);
+  assert.equal(h.managed.status().notices.some(notice => notice.kind === 'reconnected'), false);
+  // A frozen project keeps nothing either.
+  h.project.patchState({frozen: true});
+  assert.equal(h.managed.reauthorized({accessToken: 'frozen'}), false);
+  assert.deepEqual(saved, ['signed-in']);
+});
+
+test('a team sync waiting for the profile grant keeps the new grant even when the setup is not connected yet; a frozen project still keeps nothing', async t => {
+  const pending = require('../extensions/biz/managed-teams-pending.cjs');
+  const h = sharedHarness(t, {project: {env: {FYSO_WEB_DOMAIN: 'project.test'}}});
+  const saved = [];
+  h.store.saveProfile = grant => saved.push(grant.accessToken);
+  assert.notEqual(h.project.readState().connected, true);
+  // Not connected and nothing waiting: nothing is kept.
+  assert.equal(h.managed.reauthorized({accessToken: 'idle'}), false);
+  assert.deepEqual(saved, []);
+  // Not connected, waiting for the agent grant: still nothing to keep.
+  pending.record('agent', {env: h.env, now: () => 0});
+  assert.equal(h.managed.reauthorized({accessToken: 'agent-wait'}), false);
+  assert.deepEqual(saved, []);
+  // Not connected, waiting for the profile grant: the new one replaces the old one; no pause, so the sync does not start.
+  pending.record('profile', {env: h.env});
+  assert.equal(h.managed.reauthorized({accessToken: 'signed-in'}), false);
+  assert.deepEqual(saved, ['signed-in']);
+  assert.equal(h.managed.status().notices.some(notice => notice.kind === 'reconnected'), false);
+  // Frozen, waiting for the profile grant: nothing is kept.
+  h.project.patchState({frozen: true});
+  assert.equal(h.managed.reauthorized({accessToken: 'frozen'}), false);
+  assert.deepEqual(saved, ['signed-in']);
+});
+
+test('the setup sync that delivers the teams settles the wait; one that does not leaves it', async t => {
+  const pending = require('../extensions/biz/managed-teams-pending.cjs');
+  const teams = require('../extensions/biz/managed-teams.cjs'), biz = require('../extensions/biz/biz.cjs');
+  // Already up to date: no update runs, so a marker is not the one a connection hook has just left.
+  const h = sharedHarness(t, {runner: {plan: {...PLAN(), up_to_date: true}}});
+  const outcomes = [{managed: true, teams: [{equipoId: 'e1', error: 'apply_failed'}]}, {managed: true, skipped: 'frozen', teams: []},
+    {managed: true, unreadable: true, teams: []}, {managed: true, teams: [{equipoId: 'e1', applied: true}]}, {managed: false}];
+  t.mock.method(biz, 'token', async () => ({token: 'agent', oauth: true}));
+  t.mock.method(biz, 'client', () => ({}));
+  const deliver = t.mock.method(teams, 'deliver', async () => outcomes.shift());
+  const managed = setup({env: h.env, root: h.root, access: h.access, store: h.store, run: h.runner.run, yaml: h.project.yaml, now: h.clock.now, sleep: h.runner.sleep});
+  h.connect({version: 'v2', etag: null});
+  const state = require('../extensions/biz/managed-setup.cjs').readState(h.env);
+  assert.equal(state.connected, true);
+  for (const settled of [false, false, false, true, true]) {
+    pending.record('agent', {env: h.env});
+    await managed.sync();
+    h.project.patchState({etag: null});
+    assert.equal(pending.read(h.env) === null, settled);
+  }
+  assert.equal(deliver.mock.callCount(), 5);
+});
+
+test('an update whose hook left the team sync pending reauthorization: the sync does not deliver again nor report it as failed', async t => {
+  const pending = require('../extensions/biz/managed-teams-pending.cjs');
+  const teams = require('../extensions/biz/managed-teams.cjs'), biz = require('../extensions/biz/biz.cjs');
+  const h = sharedHarness(t);
+  fs.writeFileSync(path.join(h.root, '.copier-answers.dist.yml'), '_src_path: gh:acme/setup\n');
+  t.mock.method(biz, 'token', async () => ({token: 'agent', oauth: true}));
+  t.mock.method(biz, 'client', () => ({}));
+  const deliver = t.mock.method(teams, 'deliver', async () => { throw Object.assign(Error('biz_http_error'), {status: 401}); });
+  // `dist:update` runs the extensions' connection hook, which records the wait when Biz asks to authorize again.
+  const run = (command, args, ...rest) => {
+    if (command === 'mise' && args.includes('dist:update')) pending.record('agent', {env: h.env});
+    return h.runner.run(command, args, ...rest);
+  };
+  const managed = setup({env: h.env, root: h.root, access: h.access, store: h.store, run, yaml: h.project.yaml, now: h.clock.now, sleep: h.runner.sleep});
+  h.connect({version: 'v2', etag: null});
+  const result = await managed.sync();
+  assert.equal(result.status, 'applied');
+  assert.equal(result.installed, true, 'the update ran');
+  assert.equal(deliver.mock.callCount(), 0, 'the teams are not requested again with the refused grant');
+  assert.deepEqual([result.teams.skipped, result.teams.teams, result.teams.pending.grant], ['reauthorize_required', [], 'agent']);
+  assert.equal(managed.status().notices.some(notice => notice.kind === 'failed'), false, 'no sync failure next to the pending state');
+  assert.equal(managed.status().teamSyncPending.grant, 'agent', 'the wait stays for the consent to resume');
+});
+
 test('apply cannot restore a setup whose grant and state were removed while it ran', async t => {
   const h = sharedHarness(t, {deliverTeams: async () => {
     h.store.profileLogout();

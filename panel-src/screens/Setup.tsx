@@ -10,7 +10,10 @@ type Added = {added:string[]; removed:string[]};
 type Changes = Added & {modified:string[]};
 type PublishPreview = {version:string|null; base?:string|null; changed:boolean; uncommitted_changes?:boolean; blocked?:boolean; error?:string; files?:Changes; files_count?:number; bots?:Changes & {moved?:{name:string; team:string}[]}; extensions?:Added;
   mcp_servers?:Added; secrets?:string[]; recipients?:{count:number; changed:boolean}; framework?:string|null; checks:Record<string,string>; digest:string};
-type SetupStatus = {connected:boolean; account?:{name?:string; organization?:string}; selfPublished?:string|null; frozen:boolean; secretsPending?:string[]; noAccess?:boolean; remoteFrozen?:boolean; paused:{reason:string}|null; publishPaused?:{files?:string[]}|null; version:string|null; appliedAt:string|null; notices:{at:string; kind:string; text:string; count?:number}[]; bizVersion?:string|null; shownVersion?:string|null; admin:boolean; offered:{version:string}|null};
+type SetupStatus = {connected:boolean; account?:{name?:string; organization?:string}; selfPublished?:string|null; frozen:boolean; secretsPending?:string[]; noAccess?:boolean; remoteFrozen?:boolean; paused:{reason:string}|null; publishPaused?:{files?:string[]}|null; version:string|null; appliedAt:string|null; notices:{at:string; kind:string; text:string; count?:number}[]; bizVersion?:string|null; shownVersion?:string|null; admin:boolean; offered:{version:string}|null; teamSyncPending?:TeamSyncPending|null};
+
+/** The team sync an extension update left waiting for a grant's reauthorization (managed-teams-pending.cjs). `login` is the agent connection's address. */
+type TeamSyncPending = {reason:string; grant:"agent"|"profile"; since:string; action:string; login?:string};
 
 const KINDS:ChangeKind[] = ["added", "modified", "removed"];
 const NOTICE_TONE:Record<string, string> = {connected:"ok", reconnected:"ok", applied:"ok", published:"ok", unfrozen:"ok", publish_failed:"down", failed:"down", frozen:"down",
@@ -35,6 +38,27 @@ function Reauthorize({expired}:{expired:boolean}) {
     <form method="post" action="/api/ext/biz/profile/login" target="_top" className="connector-actions">
       <button type="submit" className="btn btn-sm btn-pri">{t("setup.reauthorizeButton")}</button>
     </form>
+  </Notice>;
+}
+
+/**
+ * The extension is installed but its team sync waits for the person to authorize again: the profile grant goes
+ * through the same form as the other reauthorizations, the agent grant through its connection address. The sync
+ * resumes by itself when the consent completes.
+ */
+function TeamSyncPendingNotice({pending}:{pending:TeamSyncPending}) {
+  const {t} = useTranslation();
+  const agent = pending.grant === "agent";
+  return <Notice tone="warn" role="alert">
+    <span>{t("setup.teamSyncPending", {grant:t(agent ? "setup.teamSyncGrant.agent" : "setup.teamSyncGrant.profile")})}</span>
+    <span className="connector-actions">
+      {agent
+        ? (pending.login ? <a className="btn btn-sm btn-pri" href={pending.login} target="_top">{t("setup.teamSyncReauthorizeAgent")}</a> : <span>{t("biz.restart")}</span>)
+        : <form method="post" action="/api/ext/biz/profile/login" target="_top">
+          <button type="submit" className="btn btn-sm btn-pri">{t("setup.reauthorizeButton")}</button>
+        </form>}
+    </span>
+    {agent && <span className="hint">{t("setup.teamSyncAdminOnly")}</span>}
   </Notice>;
 }
 
@@ -179,6 +203,7 @@ export function Setup({access}:{access:BizAccess|null|undefined}) {
     {status.noAccess && <Notice tone="warn">{t("setup.noAccess")}</Notice>}
     {status.frozen && <Notice tone="down">{t("setup.frozen")}</Notice>}
     {(status.secretsPending?.length ?? 0) > 0 && <Notice tone="warn">{t("setup.secretsPending", {names:status.secretsPending!.join(", ")})}</Notice>}
+    {status.teamSyncPending && <TeamSyncPendingNotice pending={status.teamSyncPending} />}
     {canReauthorize && <Reauthorize expired={needsReauth} />}
     {status.paused && !(canReauthorize && needsReauth) && <Notice tone="warn">{t("setup.paused", {reason:reason(status.paused.reason)})}</Notice>}
     {status.publishPaused && <Notice tone="warn">{t("setup.publishPaused", {files:(status.publishPaused.files ?? []).join(", ")})}</Notice>}

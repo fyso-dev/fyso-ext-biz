@@ -632,6 +632,13 @@
     "reauthorizePaused": "Authorize again to resume syncing.",
     "reconnect": "Reconnect to Fyso Biz",
     "reauthorizeButton": "Authorize again",
+    "teamSyncPending": "The extension is installed. The team sync is pending reauthorization of {{grant}}; nothing was changed. It resumes by itself once you authorize again.",
+    "teamSyncGrant": {
+      "agent": "the agent connection",
+      "profile": "your Fyso Biz sign-in"
+    },
+    "teamSyncReauthorizeAgent": "Authorize the agent connection",
+    "teamSyncAdminOnly": "An administrator of the Fyso Biz organization has to connect the agent.",
     "showMore": "Show more",
     "showLess": "Show less",
     "showAll": "Show all ({{count}})",

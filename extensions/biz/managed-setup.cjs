@@ -17,6 +17,7 @@ const {execFile, execFileSync} = require('node:child_process');
 const {promisify} = require('node:util');
 const execFileAsync = promisify(execFile);
 const auth = require('./auth.cjs');
+const pendingTeams = require('./managed-teams-pending.cjs');
 const {writePrivate} = require('./atomic-write.cjs');
 
 // Linux start ticks and boot ID distinguish a reused PID. Where procfs is
@@ -492,7 +493,7 @@ function setup({env = process.env, root = process.cwd(), access, store, run = de
     const withdrawIds = candidates.map(team => team.equipoId);
     let teams = null;
     try {
-      teams = deliverTeams ? await deliverTeams({bearer, withdrawIds}) : await defaultTeams(bearer, withdrawIds);
+      teams = deliverTeams ? await deliverTeams({bearer, withdrawIds}) : await defaultTeams(bearer, withdrawIds, installedNow);
     } catch (error) {
       teams = {error: String(error.message).slice(0, 100), ...(error.bizCode && {bizCode: error.bizCode})};
     }
@@ -522,12 +523,20 @@ function setup({env = process.env, root = process.cwd(), access, store, run = de
   }
 
   /** Managed teams with the agent grant (Biz MCP) and the profile token as the access guard. */
-  async function defaultTeams(bearer, withdrawIds) {
+  async function defaultTeams(bearer, withdrawIds, installedNow = false) {
+    // The update this run installed had its connection hook leave the sync waiting for a reauthorization: delivering
+    // again now would be refused the same way and read as a failure. The consent resumes it (managed-teams-pending.cjs);
+    // nothing is retired meanwhile (skipped, like any guard that blocks delivery).
+    const waiting = installedNow ? pendingTeams.read(env) : null;
+    if (waiting) return {managed: true, skipped: 'reauthorize_required', pending: waiting, teams: []};
     const biz = require('./biz.cjs');
     let credential;
     try { credential = await biz.token(env); } catch { return {skipped: 'agent_not_connected'}; }
     const mcp = biz.client(env.FYSO_BIZ_URL || '', credential.token, fetch, {oauth: credential.oauth});
-    return require('./managed-teams.cjs').deliver({mcp, root, env, access, credential: bearer, deferRetirement: true, withdrawIds});
+    const delivered = await require('./managed-teams.cjs').deliver({mcp, root, env, access, credential: bearer, deferRetirement: true, withdrawIds});
+    // A delivery that went through settles what an extension update left waiting for authorization.
+    if (!delivered.skipped && !delivered.unreadable && !(delivered.teams || []).some(team => team.error)) pendingTeams.clear(env);
+    return delivered;
   }
 
   /** Confirm: what the person saw is what is applied, or nothing is. */
@@ -754,8 +763,14 @@ function setup({env = process.env, root = process.cwd(), access, store, run = de
    */
   function reauthorized(grant) {
     const state = readState(env);
-    if (!state.connected || state.frozen || !state.paused) return false;
+    if (state.frozen) return false;
+    // An extension update left its team sync waiting for this grant: the new one is kept too (even if the setup is not
+    // connected yet, or the sync would reuse the old grant and stay pending), and the delivery resumes.
+    const waiting = pendingTeams.read(env)?.grant === 'profile';
+    const paused = state.connected && state.paused;
+    if (!paused && !waiting) return false;
     store.saveProfile(grant);
+    if (!paused) return false;
     save({paused: null});
     notify('reconnected', 'Biz connection renewed; syncing again.');
     return true;
@@ -909,11 +924,20 @@ function setup({env = process.env, root = process.cwd(), access, store, run = de
     }
   }
 
+  /** The team sync an extension update left waiting for a grant's reauthorization (managed-teams-pending.cjs), with where to do it. */
+  function teamSyncPending() {
+    const marker = pendingTeams.read(env);
+    if (!marker) return null;
+    let login = null;
+    try { login = marker.grant === 'agent' ? auth.addresses(env).login : null; } catch { /* no gateway address */ }
+    return {...marker, ...(login && {login})};
+  }
+
   /** What the panel shows. */
   function status() {
     const state = readState(env), grant = store.profileStatus();
     return {connected: Boolean(state.connected) && grant.connected, grant: grant.connected, frozen: state.frozen === true, paused: state.paused || null,
-      publishPaused: state.publishPaused || null, version: state.version ?? null, shownVersion: newerVersion(state.selfPublished, state.version), selfPublished: state.selfPublished ?? null, noAccess: state.noAccess === true, appliedAt: state.appliedAt ?? null, notices: collapseNotices(state.notices), pendingSecrets: (state.pendingSecrets || []).length, secretsPending: state.secretsPending || []};
+      publishPaused: state.publishPaused || null, version: state.version ?? null, shownVersion: newerVersion(state.selfPublished, state.version), selfPublished: state.selfPublished ?? null, noAccess: state.noAccess === true, appliedAt: state.appliedAt ?? null, teamSyncPending: teamSyncPending(), notices: collapseNotices(state.notices), pendingSecrets: (state.pendingSecrets || []).length, secretsPending: state.secretsPending || []};
   }
 
   // Preview shares the lock because dist:plan touches Git. Disconnect shares it so it cannot

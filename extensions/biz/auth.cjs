@@ -350,21 +350,30 @@ function store({env = process.env, transport = fetch, now = Date.now} = {}) {
     try { return await fn(); } finally { fs.rmdirSync(lock); }
   }
 
-  /** A valid access token of the agent grant, or of the profile grant, refreshed when it expires within a minute. */
+  /**
+   * A valid access token of the agent grant, or of the profile grant, refreshed when it expires within a minute.
+   * `force` renews it even when it has not expired: Biz refused it (HTTP 401) before its time. `stale` is the token
+   * Biz refused; when the saved grant already holds another one (a renewal that finished meanwhile, under the same
+   * lock) that one is the answer, so a rotating refresh token is spent once. Rejected by Biz (`access_denied`) means
+   * the person has to authorize again.
+   */
   const accessToken = () => renewed(tokensFile);
   const profileAccessToken = () => renewed(profileFile);
-  async function renewed(file) {
+  const refreshAccessToken = stale => renewed(tokensFile, {force: true, stale});
+  const refreshProfileAccessToken = stale => renewed(profileFile, {force: true, stale});
+  async function renewed(file, {force = false, stale = null} = {}) {
     const current = () => {
       const saved = readJson(file);
       return saved?.origin === bizOrigin() && saved.accessToken ? saved : null;
     };
+    const usable = saved => saved.expiresAt - now() > 60000 && (!force || (stale !== null && saved.accessToken !== stale));
     let saved = current();
     if (!saved) throw Error('not_connected');
-    if (saved.expiresAt - now() > 60000) return saved.accessToken;
+    if (usable(saved)) return saved.accessToken;
     return locked(async () => {
       saved = current();
       if (!saved) throw Error('not_connected');
-      if (saved.expiresAt - now() > 60000) return saved.accessToken;
+      if (usable(saved)) return saved.accessToken;
       if (!saved.refreshToken) throw Error('not_connected');
       const body = await grant(await metadata(), {grant_type: 'refresh_token', refresh_token: saved.refreshToken, client_id: saved.clientId});
       save(body, saved.clientId, saved, file);
@@ -382,16 +391,26 @@ function store({env = process.env, transport = fetch, now = Date.now} = {}) {
     const saved = readJson(profileFile);
     return {connected: saved?.origin === bizOrigin() && Boolean(saved.accessToken && saved.refreshToken)};
   };
+  // A profile grant is on disk for this Biz, whether or not it can still be renewed (profileStatus needs a refresh token too).
+  const profileSaved = () => {
+    const saved = readJson(profileFile);
+    return saved?.origin === bizOrigin() && Boolean(saved.accessToken);
+  };
   const profileLogout = () => fs.rmSync(profileFile, {force: true});
 
-  return {begin: redirectUri => begin(redirectUri), finish, accessToken, status, logout, metadata,
+  return {begin: redirectUri => begin(redirectUri), finish, accessToken, refreshAccessToken, refreshProfileAccessToken, status, logout, metadata,
     beginProfile: redirectUri => begin(redirectUri, PROFILE_SCOPE),
     beginLoopbackProfile: redirectUri => {
       if (!loopbackRedirect(redirectUri)) throw Error('invalid_redirect');
       return begin(redirectUri, PROFILE_SCOPE, LOOPBACK_CALLBACK);
     },
+<<<<<<< HEAD
     finishProfile, nativeClientId, finishNative, claimPanelGrant, refreshProfile, revokeProfile,
     saveProfile, profileAccessToken, profileStatus, profileLogout, profileRef, sharedProfile};
+=======
+    finishProfile, claimPanelGrant, refreshProfile, revokeProfile,
+    saveProfile, profileAccessToken, profileStatus, profileSaved, profileLogout, profileRef, sharedProfile};
+>>>>>>> refs/integration/develop/pr-68
 }
 
 module.exports = {origin, addresses, store, dataDir, loopbackRedirect};

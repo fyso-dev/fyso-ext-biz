@@ -22,7 +22,7 @@ function request(handler, url, {method = 'GET', cookie} = {}) {
   return Promise.resolve(handler({method, url, headers: {cookie}}, response)).then(() => result);
 }
 
-function fixture(t) {
+function fixture(t, options = {}) {
   let clock = 1000;
   let state = 0;
   const auth = {
@@ -32,7 +32,7 @@ function fixture(t) {
     }),
     finish: t.mock.fn(async () => {}),
   };
-  const handler = server({env, auth, now: () => clock}).listeners('request')[0];
+  const handler = server({env, auth, now: () => clock, ...options}).listeners('request')[0];
   return {
     auth, handler,
     advance(ms) { clock += ms; },
@@ -65,6 +65,28 @@ test('routes health and login, then consumes the bound callback exactly once', a
   assert.equal(code, 'grant');
   assert.match((await request(f.handler, url, {cookie})).body, /invalid_callback/);
   assert.equal(f.auth.finish.mock.callCount(), 1);
+});
+
+test('a consent that completes resumes the team sync waiting for it, and never because of one that failed', async t => {
+  let resumed = 0;
+  const f = fixture(t, {resume: () => { resumed++; }});
+  const {url, cookie} = await f.login();
+  assert.equal((await request(f.handler, url + '&code=grant', {cookie})).status, 302);
+  assert.equal(resumed, 1);
+  const denied = await f.login();
+  await request(f.handler, denied.url + '&error=denied', {cookie: denied.cookie});
+  const failing = await f.login();
+  f.auth.finish.mock.mockImplementation(async () => { throw Error('remote_unavailable'); });
+  assert.equal((await request(f.handler, failing.url + '&code=grant', {cookie: failing.cookie})).status, 502);
+  assert.equal(resumed, 1);
+});
+
+test('a resume that fails does not fail the sign-in', async t => {
+  const f = fixture(t, {resume: () => { throw Error('spawn failed'); }});
+  const {url, cookie} = await f.login();
+  const result = await request(f.handler, url + '&code=grant', {cookie});
+  assert.equal(result.status, 302);
+  assert.equal(result.headers.Location, page);
 });
 
 test('rejects missing, mismatched, expired, swept and denied callbacks', async t => {

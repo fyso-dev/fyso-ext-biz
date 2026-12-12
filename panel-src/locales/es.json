@@ -632,6 +632,13 @@
     "reauthorizePaused": "Volvé a autorizar para reanudar la sincronización.",
     "reconnect": "Reconectar con Fyso Biz",
     "reauthorizeButton": "Volver a autorizar",
+    "teamSyncPending": "La extensión está instalada. La sincronización de equipos está pendiente de volver a autorizar {{grant}}; no se cambió nada. Se reanuda sola cuando autorices de nuevo.",
+    "teamSyncGrant": {
+      "agent": "la conexión del agente",
+      "profile": "tu inicio de sesión de Fyso Biz"
+    },
+    "teamSyncReauthorizeAgent": "Autorizar la conexión del agente",
+    "teamSyncAdminOnly": "Un administrador de la organización de Fyso Biz tiene que conectar el agente.",
     "showMore": "Ver más",
     "showLess": "Ver menos",
     "showAll": "Ver todos ({{count}})",

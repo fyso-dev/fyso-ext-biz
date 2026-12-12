@@ -352,9 +352,9 @@ const ERRORS = ['invalid_origin','missing_token','access_denied','remote_unavail
   'templates_not_supported','publish_not_supported','unknown_department','version_conflict','conflict','no_package','departamento_requerido','acceso_denegado','unexpected_response',
   'invalid_request','request_mismatch','proposals_not_supported','department_not_allowed','linked_to_biz','not_renamed','not_published','biz_http_error','operation_failed'];
 // A personal token (sops) wins; otherwise the grant from the panel's OAuth login.
-async function token(env = process.env) {
+async function token(env = process.env, {transport = fetch} = {}) {
   if (env.BOT_FYSO_BIZ_TOKEN) return {token:env.BOT_FYSO_BIZ_TOKEN, oauth:false};
-  return {token:await auth.store({env}).accessToken(), oauth:true};
+  return {token:await auth.store({env, transport}).accessToken(), oauth:true};
 }
 async function teams(mcp, {root = process.cwd()} = {}) {
   await mcp.initialize();

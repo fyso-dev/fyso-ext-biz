@@ -29,6 +29,11 @@ const processAllowlist = {
     "const {spawn} = require('node:child_process');",
     "spawn(process.execPath, ['-e',",
   ],
+  'helpers/connect-hook.cjs': [
+    // The connection hook reduced to its managed-teams step, run as a child of the test.
+    "const {spawnSync} = require('node:child_process');",
+    "spawnSync(process.execPath, [path.join(__dirname, '../../extensions/biz/managed-teams.cjs')], {stdio: 'inherit', env: process.env})",
+  ],
   'machine-paths.test.cjs': [
     // Read the repository file list, including new source files.
     gitImport,
@@ -45,6 +50,11 @@ const processAllowlist = {
     gitImport, tempGit,
     "execFileSync('bash', ['extensions/biz/connect.sh'], {cwd: repo, env: {PATH: `${bin}:${process.env.PATH}`, ...ENV}})",
     "require('node:child_process').spawnSync(process.execPath, [path.join(__dirname, '../extensions/biz/managed-teams.cjs')], {",
+  ],
+  'managed-teams-reauthorize.test.cjs': [
+    // Local Node processes (the hook and the connection hook) run against a fake Biz on loopback.
+    "const {spawn} = require('node:child_process');",
+    "spawn(process.execPath, [script, ...args], {cwd, env, stdio: ['ignore', 'pipe', 'pipe']})",
   ],
   'helpers/reauthorize.cjs': [
     // The extension's own command in a Node process of its own, against the fake Biz on loopback.
