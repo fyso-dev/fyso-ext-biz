@@ -107,4 +107,10 @@ function serve({input = process.stdin, output = process.stdout, relay = upstream
 }
 
 module.exports = {ALLOWED, handle, listTools, upstream, serve};
-if (require.main === module) serve();
+if (require.main === module) {
+  // The default address-family race can exhaust all reachable addresses before
+  // a slow TLS connection opens. Keep the existing overall request deadline.
+  const net = require('node:net');
+  if (net.getDefaultAutoSelectFamilyAttemptTimeout() < 3000) net.setDefaultAutoSelectFamilyAttemptTimeout(3000);
+  serve();
+}
