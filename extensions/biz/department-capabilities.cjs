@@ -112,6 +112,12 @@ function expandCapabilities(report, {inventory = {extensions: [], apps: [], work
       'action:biz:read-objective', 'action:biz:read-work', 'action:biz:read-mailboxes');
   }
   if (objetivos >= 2) add.push('action:biz:create-work', 'action:biz:manage-mailboxes');
+  // Sharing a wiki page as a note: a Member or Lead of a department writes there (the API checks which one).
+  const writes = (report.departments || []).some(d => ['lider', 'miembro'].includes(d?.role?.id));
+  if (report.admin === true || writes) add.push('action:biz:share-context');
+  // Asking for work is the same right: a Member or Lead creates Requests in their department whatever level Biz gives the role's
+  // objectives (a stock Member has level 1); which department it is stays the API's own check.
+  if (writes) add.push('action:biz:create-work');
   return {...report, capabilities: [...new Set([...report.capabilities, ...add])]};
 }
 

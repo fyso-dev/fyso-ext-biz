@@ -51,6 +51,7 @@ const processAllowlist = {
   ],
   'team.test.cjs': [gitImport, tempGit], // Git in a temporary team repository.
   'teams-sync.test.cjs': [gitImport, tempGit], // Git in a temporary sync repository.
+  'team-departments.test.cjs': [gitImport, tempGit], // Git in a temporary sync repository.
 };
 
 const productionHost = /https:\/\/(?:[\w-]+\.)*fyso\.biz\b|\bapi\.fyso\.dev\b/i;

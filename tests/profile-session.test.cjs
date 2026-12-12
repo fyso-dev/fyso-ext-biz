@@ -74,6 +74,9 @@ test('binds the one-time OAuth callback and session to the authenticated browser
   const session = sessionCookie.split(';')[0];
   assert.equal((await profiles.current(request('/', 'ana', {cookie: session}))).subject, 'person-1');
   assert.equal((await profiles.current(request('/', 'luis', {cookie: session}))), null);
+  // `report` is the access report of a gateway user's live session (the extension routes get `Remote-User`, never the cookie).
+  assert.deepEqual((await profiles.report('ana')).departments, []);
+  assert.equal(await profiles.report('luis'), null);
   const report = await invoke(profiles, request('/profile/access', 'ana', {cookie: session}));
   assert.deepEqual(JSON.parse(report.body), {
     capabilities: ['app:panel', 'app:mcp'], remoteCredentialPath: '/api/ext/biz/profile/mcp-token',

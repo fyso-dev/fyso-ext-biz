@@ -82,6 +82,28 @@ ol.biz-benefits li::before { content: counter(biz-step); width: 20px; height: 20
 .biz-bar span { display: block; height: 100%; border-radius: inherit; background: var(--fy-accent); }
 .biz-lever { display: flex; flex-direction: column; gap: 4px; padding-top: 10px; border-top: 1px solid var(--fy-line); }
 
+/* Department dashboard and lever detail: a wide column and a side column that stack when narrow. */
+.biz-picker { padding: 16px 20px; gap: 12px 20px; }
+.biz-cols { display: flex; flex-wrap: wrap; gap: 20px; align-items: flex-start; }
+.biz-main { flex: 999 1 560px; min-width: 0; display: flex; flex-direction: column; gap: 20px; }
+.biz-side { flex: 1 1 320px; min-width: 0; display: flex; flex-direction: column; gap: 20px; }
+.biz-flat { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; }
+.biz-row-btn { width: 100%; background: none; border: 0; font: inherit; color: inherit; text-align: left; cursor: pointer; }
+.biz-row-btn:hover { background: var(--fy-surface-2); }
+.biz-objective { display: flex; flex-direction: column; gap: 10px; padding-top: 14px; border-top: 1px solid var(--fy-line); }
+.biz-objective:first-of-type { border-top: 0; padding-top: 0; }
+.biz-pct { font-weight: 700; font-variant-numeric: tabular-nums; }
+.biz-kr-line { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 16px; font-size: 13px; }
+.biz-kr { padding-top: 8px; border-top: 0; }
+.biz-lever-head { display: flex; flex-wrap: wrap; align-items: flex-start; justify-content: space-between; gap: 12px; }
+.biz-lever-title { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; }
+.biz-back { align-self: flex-start; }
+.biz-field { display: flex; flex-direction: column; gap: 4px; min-width: 0; overflow-wrap: anywhere; }
+.biz-label { font-size: 12px; font-weight: 700; color: var(--fy-mute); text-transform: uppercase; letter-spacing: .04em; }
+.biz-facts { display: grid; grid-template-columns: repeat(auto-fit, minmax(180px, 1fr)); gap: 12px; }
+.biz-learning { display: flex; flex-direction: column; gap: 4px; padding: 12px 0; border-top: 1px solid var(--fy-line); }
+.biz-learning:first-child { border-top: 0; padding-top: 0; }
+
 .biz-partner { display: flex; align-items: center; gap: 12px; padding: 14px 18px; }
 .biz-sync { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 10px; }
 .biz-sync-row { display: flex; flex-direction: column; gap: 8px; padding: 14px; border-radius: var(--fy-radius-box); background: var(--fy-surface-2); }
@@ -96,6 +118,21 @@ ol.biz-benefits li::before { content: counter(biz-step); width: 20px; height: 20
 /* Work: lists as panel rows. */
 .biz-work-list { margin: 0; }
 .biz-work-list .row { font-size: 13px; }
+.biz-route-select { max-width: 260px; }
+.biz-label { font-size: 12px; font-weight: 700; color: var(--fy-mute); text-transform: uppercase; letter-spacing: .04em; }
+.biz-form-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 14px; }
+.biz-fieldset { border: 0; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 8px; min-width: 0; }
+.biz-req + .biz-req { border-top: 1px solid var(--fy-line); }
+.biz-req-head { all: unset; box-sizing: border-box; display: flex; align-items: center; gap: 12px; width: 100%; padding: 12px 20px; font-size: 13px; cursor: pointer; }
+.biz-req-head:hover { background: var(--fy-surface-2); }
+.biz-req-head:focus-visible { outline: 2px solid var(--fy-accent); outline-offset: -2px; }
+.biz-req-detail { display: flex; flex-wrap: wrap; gap: 20px; padding: 4px 20px 16px; font-size: 13px; }
+.biz-req-col { flex: 1 1 220px; display: flex; flex-direction: column; gap: 8px; min-width: 0; overflow-wrap: anywhere; }
+.biz-req-col:first-child { flex: 2 1 360px; }
+.biz-req-step { display: flex; gap: 10px; }
+.biz-req-step > :first-child { white-space: nowrap; }
+.biz-req-plan { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 4px; }
+@media (max-width: 640px) { .biz-form-grid { grid-template-columns: 1fr; } }
 
 /* Publish and apply previews: totals, one summary row per kind, lists that open on demand. */
 .biz-preview-panel { display: flex; flex-direction: column; gap: 14px; padding: 16px; border-radius: var(--fy-radius-box); background: var(--fy-surface-2); }
@@ -163,3 +200,17 @@ button.btn[aria-busy="true"]::before {
 @media (prefers-reduced-motion: reduce) {
   button.btn[aria-busy="true"]::before { animation: none; }
 }
+
+/* Shared context tab: the list beside a side card, and the share dialog (scrim from the text token, never a literal color). */
+.biz-context { display: flex; flex-wrap: wrap; gap: 20px; align-items: flex-start; }
+.biz-context-main { flex: 999 1 560px; min-width: 0; }
+.biz-context-side { flex: 1 1 300px; min-width: 0; display: flex; flex-direction: column; gap: 20px; }
+.biz-context-search { flex: 1 1 260px; min-width: 0; }
+.biz-context-list { margin: 0; padding: 0; list-style: none; }
+.biz-context-row { align-items: flex-start; gap: 12px; padding: 14px 0; overflow-wrap: anywhere; }
+.biz-dialog-backdrop { position: fixed; inset: 0; z-index: 50; display: flex; align-items: flex-start; justify-content: center; padding: 60px 16px; overflow: auto;
+  background: color-mix(in srgb, var(--fy-text) 40%, transparent); }
+.biz-dialog { width: 100%; max-width: 560px; padding: 24px; display: flex; flex-direction: column; gap: 14px; box-shadow: var(--fy-shadow-card); background: var(--fy-surface); }
+.biz-dialog-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 14px; }
+.biz-dialog-actions { display: flex; justify-content: flex-end; gap: 8px; flex-wrap: wrap; }
+@media (max-width: 520px) { .biz-dialog-grid { grid-template-columns: minmax(0, 1fr); } }

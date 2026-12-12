@@ -4,6 +4,7 @@ const {allows} = require('./department-capabilities.cjs');
 const fs = require('node:fs');
 const path = require('node:path');
 const {addresses} = require('./auth.cjs');
+const {bearerOf} = require('./native-sign-in.cjs');
 
 const apiSignIn = '/api/ext/biz/profile/sign-in';
 const apiLogin = '/api/ext/biz/profile/login';
@@ -66,8 +67,17 @@ const exact = new Map([
   ['GET /api/ext/biz/teams', 'action:biz:read-teams'],
   ['GET /api/ext/biz/context', 'action:biz:read-context'],
   ['GET /api/ext/biz/objective', 'action:biz:read-objective'],
+  // A department's levers, people and bots: the same reading as the objectives they serve.
+  ['GET /api/ext/biz/department', 'action:biz:read-objective'],
   ['GET /api/ext/biz/work', 'action:biz:read-work'],
+  ['GET /api/ext/biz/requests', 'action:biz:read-work'],
+  ['GET /api/ext/biz/request', 'action:biz:read-work'],
   ['POST /api/ext/biz/work', 'action:biz:create-work'],
+  ['GET /api/ext/biz/notes', 'action:biz:read-context'],
+  // Sharing from the wiki: the pages and the note. The department check (Member or Lead there) is the API's own.
+  ['GET /api/ext/biz/wiki', 'action:biz:share-context'],
+  ['GET /api/ext/biz/wiki/page', 'action:biz:share-context'],
+  ['POST /api/ext/biz/context/share', 'action:biz:share-context'],
   ['POST /api/ext/biz/logout', 'action:biz:disconnect-agent'],
   ['POST /api/composio/setup', 'action:connectors:configure'],
   ['GET /api/omb/connectors/catalog', 'action:connectors:read'],
@@ -218,7 +228,7 @@ function hasPanelPermission(report, {entryOnly, method, path, permission}) {
   return !required || allows(granted, required);
 }
 
-function projectPolicy({env = process.env, profiles, access = projectAccess({env}), root = process.cwd(), now = Date.now} = {}) {
+function projectPolicy({env = process.env, profiles, native, access = projectAccess({env}), root = process.cwd(), now = Date.now} = {}) {
   let appHosts = null, appHostsAt = 0;
   const hostCapability = sub => {
     if (!appHosts || now() - appHostsAt > APPS_TTL) { appHosts = appHostsOf(root, env.FYSO_WEB_DOMAIN); appHostsAt = now(); }
@@ -233,7 +243,7 @@ function projectPolicy({env = process.env, profiles, access = projectAccess({env
    * (which was bound to that same user when it was created). No session: 403, and a sign-in
    * redirect to the panel for a navigation to `/`. A frozen project allows reads only.
    */
-  async function appHost(req, res, {sub, method, path, reply}) {
+  async function appHost(req, res, {sub, method, path, reply, bearer}) {
     // The login for the agent's own Biz connection (`/login`, then Biz returns to `/callback`): it
     // changes state, so it needs the Biz page and is refused while frozen.
     const login = sub === 'biz';
@@ -241,7 +251,7 @@ function projectPolicy({env = process.env, profiles, access = projectAccess({env
     // The agent's connection is the project's single grant (bots, Biz page reads): only a Biz administrator sets it.
     const permission = login ? 'action:biz:connect-agent' : hostCapability(sub);
     if (!permission) return reply(403);
-    const session = await profiles.forUser?.(req.headers['remote-user']) ?? null;
+    const session = bearer ?? await profiles.forUser?.(req.headers['remote-user']) ?? null;
     // Where the person comes back to once signed in: this host's own `/` (or the agent login for `biz.`).
     const backTo = (page, pathname) => { const back = new URL(pathname, page.origin); back.hostname = `${sub}.${env.FYSO_WEB_DOMAIN}`; return back.href; };
     const signIn = (returnPath, error) => {
@@ -296,9 +306,10 @@ function projectPolicy({env = process.env, profiles, access = projectAccess({env
     }
   }
 
-  async function panelHost(req, res, {method, path, reply}) {
+  async function panelHost(req, res, {method, path, reply, bearer}) {
     // Opening the session renews its token; a session Biz ended reads as none, so `/` signs in again.
-    const session = await profiles.current(req);
+    // A native bearer (D113) is the session of its own.
+    const session = bearer ?? await profiles.current(req);
     if (method === 'GET' && path === '/' && !session) {
       return res.writeHead(303, {'Cache-Control': 'no-store', Location: signInOf(root)}).end();
     }
@@ -325,8 +336,15 @@ function projectPolicy({env = process.env, profiles, access = projectAccess({env
     const path = req.headers['x-fyso-policy-path'] || '';
     if (path.includes('%') || path.includes('\\') || path.includes('//') ||
         path.split('/').some(segment => segment === '.' || segment === '..')) return reply(403);
-    if (!panel) return appHost(req, res, {sub, method, path, reply});
-    return panelHost(req, res, {method, path, reply});
+    // A native helper's request (D113) carries the opaque bearer the gateway accepted: the session it opens
+    // holds the person's own Biz token, and must be the person the gateway identified.
+    let bearer = null;
+    if (native && bearerOf(req)) {
+      try { bearer = await native.current(req); } catch { return reply(503); }
+      if (!bearer || bearer.subject !== req.headers['remote-user']) return reply(401);
+    }
+    if (!panel) return appHost(req, res, {sub, method, path, reply, bearer});
+    return panelHost(req, res, {method, path, reply, bearer});
   };
 }
 

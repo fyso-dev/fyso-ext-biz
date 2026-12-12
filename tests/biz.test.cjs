@@ -1,6 +1,6 @@
 const {test} = require('node:test');
 const assert = require('node:assert/strict');
-const {client,collect,endpoint,vision,failureOf} = require('../extensions/biz/biz.cjs');
+const {client,collect,endpoint,vision,failureOf,krProgress,normalizeVision,anchorBelongs} = require('../extensions/biz/biz.cjs');
 const text = data=>({content:[{type:'text',text:JSON.stringify(data)}]});
 function fixture({deny=false,sse=false}={}) {
   const calls=[];
@@ -87,4 +87,73 @@ test('the panel workflow passes its selected Biz id and the local department sep
     publishDepartment(mcp, {...params, FYSO_BIZ_LOCAL_DEPARTMENT: 'Local', FYSO_BIZ_DEPARTMENT_ID: id}, root);
     assert.deepEqual(publish.mock.calls.at(-1).arguments, [{mcp, root, department: 'Local', departmentId: id}]);
   }
+});
+
+test('KR progress mirrors Biz: (current - initial) / (target - initial) clamped, binary and degenerate cases',()=>{
+  assert.equal(krProgress(80,90,100),0.5);
+  assert.equal(krProgress(10,7.5,5),0.5);            // decreasing metric
+  assert.equal(krProgress(80,70,100),0);              // moved away: clamped
+  assert.equal(krProgress(80,120,100),1);             // overshoot: clamped
+  assert.equal(krProgress(0,0.5,1),0);                // binary
+  assert.equal(krProgress(0,1,1),1);
+  assert.equal(krProgress(5,5,5),1);                  // target == initial
+  assert.equal(krProgress(5,4,5),0);
+  assert.equal(krProgress(null,10,100),0);            // no baseline yet
+  assert.equal(krProgress(0,null,100),0);
+});
+test('overview carries the initial value and computes KR and objective progress server side; it has no levers field',async()=>{
+  const mcp={initialize:async()=>{},tools:async()=>[{name:'contexto'}],call:async()=>({departamento:{id:'d1'},kpis:[],objetivos:[
+    {id:'o1',nombre:'Grow',keyResults:[{id:'a',kpi_id:'k',valor_inicial:80,valor_actual:90,meta:100},{id:'b',kpi_id:'k',valor_inicial:10,valor_actual:7.5,meta:5},{id:'c',kpi_id:'k',valor_inicial:0,valor_actual:0,meta:1}]},
+    {id:'o2',nombre:'Empty',keyResults:[]}]})};
+  const data=await collect(mcp,'d1'),[o1,o2]=data.objectives;
+  assert.deepEqual(o1.keyResults.map(k=>[k.initial,k.progress]),[[80,0.5],[10,0.5],[0,0]]);
+  assert.equal(o1.progress,1/3);assert.equal(o2.progress,0);
+  assert.ok(!('levers' in data));
+});
+// Biz's `contexto` counts the key results of an objective (`key_results: 2`); `listar_objetivos` carries them.
+const summarized = () => {
+  const calls=[];
+  return {calls,mcp:{initialize:async()=>{},tools:async()=>[{name:'contexto'},{name:'listar_objetivos'}],call:async(name,args)=>{
+    calls.push([name,args]);
+    if(name==='contexto') return {departamento:{id:'d1',nombre:'Ventas'},kpis:[],objetivos:[{id:'o1',nombre:'Grow',key_results:2},{id:'o2',nombre:'Empty',key_results:0}]};
+    if(name==='listar_objetivos') return [{id:'o1',keyResults:[{id:'a',nombre:'A',kpi_id:'k',valor_inicial:80,valor_actual:90,meta:100,estado:'activo'},{id:'b',nombre:'B',kpi_id:'k',valor_inicial:6,valor_actual:4,meta:2,estado:'activo'}]},{id:'o2',keyResults:[]}];
+    throw Error('unexpected '+name);
+  }}};
+};
+test('key results come from listar_objetivos when contexto only counts them',async()=>{
+  const {mcp,calls}=summarized(),data=await collect(mcp,'d1'),[o1,o2]=data.objectives;
+  assert.deepEqual(o1.keyResults.map(k=>[k.name,k.initial,k.value,k.target,k.progress]),[['A',80,90,100,0.5],['B',6,4,2,0.5]]);
+  assert.equal(o1.progress,0.5);assert.equal(o2.progress,0);
+  assert.deepEqual(calls.find(c=>c[0]==='listar_objetivos'),['listar_objetivos',{departamento_id:'d1',estado:'activo'}]);
+  assert.deepEqual(data.warnings,[]);
+});
+test('a failed listar_objetivos keeps the context and warns',async()=>{
+  const {mcp}=summarized(),call=mcp.call;
+  mcp.call=async(name,args)=>{ if(name==='listar_objetivos') throw Error('tool_denied'); return call(name,args); };
+  const data=await collect(mcp,'d1');
+  assert.deepEqual(data.objectives[0].keyResults,[]);assert.deepEqual(data.warnings,['objectives']);
+});
+test('a key result is anchored only on an objective that has it, whichever shape contexto answers with',async()=>{
+  assert.equal(await anchorBelongs(summarized().mcp,{department:'d1',objective:'o1',kr:'a'}),true);
+  assert.equal(await anchorBelongs(summarized().mcp,{department:'d1',objective:'o1',kr:'zzz'}),false);
+  assert.equal(await anchorBelongs(summarized().mcp,{department:'d1',objective:'o2',kr:'a'}),false);
+  const inline={initialize:async()=>{},call:async()=>({objetivos:[{id:'o1',keyResults:[{id:'a'}]}]})};
+  assert.equal(await anchorBelongs(inline,{department:'d1',objective:'o1',kr:'a'}),true);
+});
+test('a chosen department keeps the others pickable: Biz lists them only while none is chosen',async()=>{
+  const calls=[];
+  const mcp={initialize:async()=>{},tools:async()=>[{name:'contexto'}],call:async(name,args)=>{
+    calls.push(args);
+    return args.departamento_id ? {departamento:{id:'d2',nombre:'Operaciones'},kpis:[],objetivos:[]}
+      : {departamentos_disponibles:[{id:'d1',nombre:'Ventas'},{id:'d2',nombre:'Operaciones'}]};
+  }};
+  const data=await collect(mcp,'d2');
+  assert.deepEqual(data.departments.map(d=>d.id),['d1','d2']);assert.equal(data.department,'d2');
+  // When that second read fails the chosen department is still shown.
+  const broken={...mcp,call:async(name,args)=>{ if(!args.departamento_id) throw Error('tool_denied'); return mcp.call(name,args); }};
+  assert.deepEqual((await collect(broken,'d2')).departments.map(d=>d.id),['d2']);
+});
+test('vision exposes the lever trigger: single, recurring or unknown',()=>{
+  const plan=normalizeVision({objetivo:{id:'o1',nombre:'G'},palancas:[{id:'a',disparo:{tipo:'unico'}},{id:'b',disparo:{tipo:'recurrente',repeticion:{tipo:'diaria'}}},{id:'c'}]});
+  assert.deepEqual(plan.levers.map(l=>l.trigger),['single','recurring','']);
 });

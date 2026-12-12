@@ -13,6 +13,8 @@ permissions:
   contents: read
 
 jobs:
+  # The nightly run on main comes from main's schedule. On the rolling branch canary,
+  # canary-sync.yml (on main) dispatches this file every night; the run uses canary's version.
   teams:
     runs-on: ubuntu-24.04
     timeout-minutes: 90
@@ -32,9 +34,11 @@ jobs:
           path: business
           token: ${{ secrets.FYSO_BUSINESS_READ_TOKEN }}
           persist-credentials: false
+      # canary pairs with agentic-framework's canary, the framework Fyso Canary environments run.
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
         with:
           repository: fyso-dev/agentic-framework
+          ref: ${{ github.ref_name == 'canary' && 'canary' || '' }}
           path: framework
           token: ${{ secrets.FYSO_BUSINESS_READ_TOKEN }}
           persist-credentials: false
@@ -81,3 +85,39 @@ jobs:
         if: always()
         working-directory: business
         run: npm run local:full:down
+  # Only the rolling branch has an issue: runs dispatched on canary.
+  report:
+    needs: teams
+    if: always() && github.repository == 'fyso-dev/fyso-ext-biz' && github.ref == 'refs/heads/canary'
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+      issues: write
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          sparse-checkout: scripts
+          persist-credentials: false
+      - name: Open, update or close the end-to-end issue
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          TITLE: "canary: e2e failing"
+          TEAMS: ${{ needs.teams.result }}
+          REVISION: ${{ github.sha }}
+          RUN: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          if [ "$TEAMS" = success ]; then
+            bash scripts/canary-issue.sh close "$TITLE" "canary at $REVISION passes the local end-to-end suite: $RUN"
+            exit 0
+          fi
+          if [ "$TEAMS" = cancelled ]; then echo "Cancelled; the issue is left as it is."; exit 0; fi
+          body="$RUNNER_TEMP/e2e.md"
+          {
+            echo "\`canary\` at $REVISION does not pass the local end-to-end suite (setup and team permissions: $TEAMS)."
+            echo
+            echo "Run: $RUN (results and traces are in its artifacts)"
+            echo
+            echo "Fix it on the branch that brought the change, merge it into \`canary\` again, or run **Canary sync** once fixed; the next green run closes this issue."
+          } > "$body"
+          bash scripts/canary-issue.sh open "$TITLE" "$body"

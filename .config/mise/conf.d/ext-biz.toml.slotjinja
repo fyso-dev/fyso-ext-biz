@@ -24,6 +24,9 @@ run = "framework/scripts/run-ext.sh biz -- node extensions/biz/biz.cjs"
 [tasks."biz:status"]
 description = "Show whether this project is connected to Fyso Biz"
 run = "framework/scripts/run-ext.sh biz -- node extensions/biz/biz.cjs status"
+[tasks."biz:checkin"]
+description = "Ask each department's bot to prepare its due Fyso Biz check-ins (a person completes them in Biz)"
+run = "framework/scripts/run-ext.sh biz -- node extensions/biz/checkin.cjs"
 [tasks."biz:teams"]
 description = "List the Fyso Biz agent teams this connection can download"
 run = "framework/scripts/run-ext.sh biz -- node extensions/biz/biz.cjs teams"

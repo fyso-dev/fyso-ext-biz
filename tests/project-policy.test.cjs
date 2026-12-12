@@ -470,3 +470,12 @@ test('connector account deletion requires management permission', async t => {
   assert.equal(await check(handler, route, {...request, user: 'manager'}), 204);
   assert.equal(await check(handler, route, {...request, user: 'reader'}), 403);
 });
+
+test('request lists and details need the read-work permission, like the work page', async () => {
+  const permissions = new Set(['app:panel']);
+  const handler = projectPolicy({env, profiles: {current: () => ({accessToken: 'person'})}, access: {capabilities: async () => [...permissions]}});
+  for (const path of ['/api/ext/biz/requests', '/api/ext/biz/request']) assert.equal(await check(handler, path), 403);
+  permissions.add('action:biz:read-work');
+  for (const path of ['/api/ext/biz/requests', '/api/ext/biz/request']) assert.equal(await check(handler, path), 204);
+  assert.equal(await check(handler, '/api/ext/biz/requests', {method: 'POST'}), 403);
+});

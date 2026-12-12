@@ -61,6 +61,14 @@ biz_people_project:
     {% if biz_people_project and not (biz_people_project | regex_search('^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$')) %}
     Enter the project UUID from Fyso Biz.
     {% endif %}
+biz_checkin_schedule:
+  type: str
+  default: "0 9 * * 1-5"
+  help: Cron schedule of the check-in preparation workflow (default weekdays at 09:00 local time; also runnable on demand with `mise run biz:checkin`)
+  validator: >-
+    {% if not (biz_checkin_schedule | regex_search('^[0-9*/,-]+( [0-9*/,A-Za-z-]+){4}$')) %}
+    Enter a five-field cron expression.
+    {% endif %}
 panel_publication:
   type: bool
   default: false
