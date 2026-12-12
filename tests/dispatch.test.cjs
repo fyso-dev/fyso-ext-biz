@@ -15,7 +15,7 @@ test('an empty poll does not wake the configured bot', async () => {
   const {env, configure} = fixture();
   configure({enabled:true, kind:'bot', target:'bot-id'});
   const deliver = () => assert.fail('an empty poll must not dispatch');
-  assert.deepEqual(await dispatch({env, mcp:remote([]), deliver}), {enabled:true, sent:0, uncertain:0});
+  assert.deepEqual(await dispatch({env, mcp:remote([]), deliver}), {enabled:true, sent:0, uncertain:0, skipped:0});
   assert.deepEqual(status(env).entries, []);
 });
 test('only requests explicitly assigned to this identity are delivered once',async()=>{

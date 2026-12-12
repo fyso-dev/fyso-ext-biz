@@ -214,7 +214,7 @@ test('the gateway policy gates the new routes by capability', async () => {
   const policyEnv = {FYSO_WEB_DOMAIN:'project.test', FYSO_BIZ_ACCESS_ORGANIZATION:'acme', FYSO_BIZ_ACCESS_PROJECT:'project-id'};
   const check = async (permissions, route, method = 'GET') => {
     const handler = projectPolicy({env:policyEnv, profiles:{current:() => ({accessToken:'person'})}, access:{capabilities:async () => permissions}});
-    const req = {headers:{'remote-user':'ana', 'x-fyso-policy-host':'panel.project.test', 'x-fyso-policy-path':route, 'x-forwarded-method':method}};
+    const req = {headers:{'remote-user':'ana', 'remote-groups':'acme', 'x-fyso-policy-host':'panel.project.test', 'x-fyso-policy-path':route, 'x-forwarded-method':method}};
     return handler(req, {writeHead:status => ({end:() => status})});
   };
   assert.equal(await check(['app:panel', 'action:biz:read-context'], '/api/ext/biz/notes'), 204);

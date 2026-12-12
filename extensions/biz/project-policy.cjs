@@ -16,6 +16,7 @@ const profileRoutes = new Map([
   ['/api/panel-access', ['GET']],
   // GET goes straight to Biz (the policy's redirect); POST is the sign-in page's button.
   [apiLogin, ['GET', 'POST']],
+  ['/api/ext/biz/profile/switch-account', ['POST']],
   // The Fyso desktop app's panel sign-in in the person's browser (profile-session.cjs, handoff).
   ['/api/ext/biz/profile/handoff', ['POST']],
   ['/api/ext/biz/profile/handoff/claim', ['POST']],
@@ -212,6 +213,16 @@ function subdomainOf(host, domain) {
   return hostLabel.test(sub) ? sub : null;
 }
 
+/** A navigation to `/` gets an actionable state page; API requests keep the bare status. */
+function stateRedirect(res, root, env, {sub, method, path, error, reply, status}) {
+  if (method !== 'GET' || path !== '/') return reply(status);
+  try {
+    const target = signInOf(root, undefined, error);
+    const location = sub ? new URL(target, new URL(addresses(env).page)).href : target;
+    return res.writeHead(303, {'Cache-Control': 'no-store', Location: location}).end();
+  } catch { return reply(status); }
+}
+
 function isPanelEntry(method, path) {
   // The Marketplace starts a read-only lookup and polls its result through Dagu.
   if (method === 'POST') return path === catalogStart;
@@ -281,9 +292,11 @@ function projectPolicy({env = process.env, profiles, native, access = projectAcc
         if (sent) return sent[0];
       }
       const granted = new Set(report.capabilities);
-      return reply(granted.has('app:panel') && allows(granted, permission) ? 204 : 403);
+      if (granted.has('app:panel') && allows(granted, permission)) return reply(204);
+      const error = report.reauthorizeRequired ? 'reauthorize_required' : !granted.has('app:panel') ? 'panel_access_denied' : null;
+      return error ? stateRedirect(res, root, env, {sub, method, path, reply, status: 403, error}) : reply(403);
     } catch {
-      return reply(503);
+      return stateRedirect(res, root, env, {sub, method, path, reply, status: 503, error: 'biz_unavailable'});
     }
   }
 
@@ -309,9 +322,10 @@ function projectPolicy({env = process.env, profiles, native, access = projectAcc
         // Automatic sign-in would see the old cookie and return here again. Show the reconnect form.
         return res.writeHead(303, {'Cache-Control': 'no-store', Location: signInOf(root, undefined, 'reauthorize_required')}).end();
       }
-      return reply(hasPanelPermission(report, {entryOnly, method, path, permission}) ? 204 : 403);
+      if (hasPanelPermission(report, {entryOnly, method, path, permission})) return reply(204);
+      return stateRedirect(res, root, env, {method, path, reply, status: 403, error: 'panel_access_denied'});
     } catch {
-      return reply(503);
+      return stateRedirect(res, root, env, {method, path, reply, status: 503, error: 'biz_unavailable'});
     }
   }
 
@@ -350,7 +364,6 @@ function projectPolicy({env = process.env, profiles, native, access = projectAcc
     if (!panel && !sub) return reply(403);
     if (path.includes('%') || path.includes('\\') || path.includes('//') ||
         path.split('/').some(segment => segment === '.' || segment === '..')) return reply(403);
-    if (bizManaged(env) && !bizIdentity(env, req.headers)) return refuseLocal(res, {sub, method, path, reply});
     // A native helper's request (D113) carries the opaque bearer the gateway accepted: the session it opens
     // holds the person's own Biz token, and must be the person the gateway identified.
     let bearer = null;
@@ -358,6 +371,8 @@ function projectPolicy({env = process.env, profiles, native, access = projectAcc
       try { bearer = await native.current(req); } catch { return reply(503); }
       if (!bearer || bearer.subject !== req.headers['remote-user']) return reply(401);
     }
+    // A native bearer is itself a verified Biz identity; browser sessions need the managed web-login marker.
+    if (bizManaged(env) && !bearer && !bizIdentity(env, req.headers)) return refuseLocal(res, {sub, method, path, reply});
     if (!panel) return appHost(req, res, {sub, method, path, reply, bearer});
     return panelHost(req, res, {method, path, reply, bearer});
   };

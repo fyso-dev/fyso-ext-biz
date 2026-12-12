@@ -200,7 +200,8 @@ test('a panel grant file that cannot be read is a retryable 503, not "no grant",
   const dir = path.join(data, 'ext', 'biz'), file = path.join(dir, 'panel-grant.json');
   fs.mkdirSync(dir, {recursive: true});
   const now = Date.parse('2026-12-01T12:00:00Z');
-  fs.writeFileSync(file, JSON.stringify({origin: 'https://biz.test', clientId: 'app-client', accessToken: 'token-person-1', refreshToken: 'refresh',
+  const claimSecret = 'c'.repeat(43);
+  fs.writeFileSync(file, JSON.stringify({origin: 'https://biz.test', clientId: 'app-client', accessToken: 'token-person-1', refreshToken: 'refresh', claimSecret,
     expiresAt: now + 3600000, connectedAt: new Date(now).toISOString()}));
   const scoped = {...env, FYSO_DATA: data};
   const profiles = profileSessions({
@@ -214,7 +215,7 @@ test('a panel grant file that cannot be read is a retryable 503, not "no grant",
     if (failing && path.basename(String(target)) === 'panel-grant.json') throw Object.assign(Error('EIO: i/o error'), {code: 'EIO'});
     return original.call(this, target, ...rest);
   });
-  const claim = () => invoke(profiles, {url: '/profile/handoff/claim', method: 'POST', headers: {'remote-user': 'admin'}});
+  const claim = () => invoke(profiles, {url: '/profile/handoff/claim', method: 'POST', headers: {'remote-user': 'person-1', 'remote-groups': 'org, acme', 'x-fyso-grant-claim': claimSecret}});
   assert.equal((await claim()).status, 503);
   assert.equal(fs.existsSync(file), true, 'the grant is kept');
   failing = false;
@@ -470,8 +471,8 @@ test('signing in again resumes a team sync waiting for authorization: once the g
     const auth = {async beginProfile() { return {state: 's', url: 'https://biz.test/oauth/authorize?state=s'}; },
       async finishProfile() { return {accessToken: 'renewed', expiresAt: Date.now() + 3600000}; }};
     const p = profileSessions({env, auth, managedSetup, access: {async identity() { return {subject: 'x'}; }}});
-    const login = await invoke(p, request('/profile/login', 'ana', {method: 'POST'}));
-    const cb = await invoke(p, request('/profile/callback?state=s&code=c', 'ana', {cookie: login.headers['Set-Cookie'].split(';')[0]}));
+    const login = await invoke(p, request('/profile/login', 'x', {method: 'POST'}));
+    const cb = await invoke(p, request('/profile/callback?state=s&code=c', 'x', {cookie: login.headers['Set-Cookie'].split(';')[0]}));
     assert.equal(cb.status, 303);
     for (let turn = 0; turn < 4; turn++) await new Promise(resolve => setImmediate(resolve));
     assert.deepEqual(calls, resumed ? [['reauthorized'], ['sync'], ['resume', true]] : [['reauthorized'], ['resume', true]], 'the delivery comes after the grant is kept and the paused sync');
@@ -482,8 +483,8 @@ test('signing in again resumes a team sync waiting for authorization: once the g
   const auth = {async beginProfile() { return {state: 's', url: 'https://biz.test/oauth/authorize?state=s'}; },
     async finishProfile() { return {accessToken: 'renewed', expiresAt: Date.now() + 3600000}; }};
   const p = profileSessions({env, auth, managedSetup: {status: () => ({connected: true}), reauthorized: () => false}, access: {async identity() { return {subject: 'x'}; }}});
-  const login = await invoke(p, request('/profile/login', 'ana', {method: 'POST'}));
-  assert.equal((await invoke(p, request('/profile/callback?state=s&code=c', 'ana', {cookie: login.headers['Set-Cookie'].split(';')[0]}))).status, 303);
+  const login = await invoke(p, request('/profile/login', 'x', {method: 'POST'}));
+  assert.equal((await invoke(p, request('/profile/callback?state=s&code=c', 'x', {cookie: login.headers['Set-Cookie'].split(';')[0]}))).status, 303);
 });
 
 test('the setup status carries the version Biz shows, and records a self-published one', async () => {
@@ -711,7 +712,7 @@ test('a v0.8.11 panel session survives a refresh timeout and recovers after rest
   const dir = h.project.path('.data/ext/biz/profile');
   fs.mkdirSync(dir, {recursive: true});
   fs.writeFileSync(h.project.path(`.data/ext/biz/profile/${filename}`), JSON.stringify(record));
-  const req = request('/', 'ana', {cookie});
+  const req = request('/', 'person-1', {cookie});
 
   h.clock.advance(3_600_000 - 60_000);
   h.biz.queue('oauth.token', fakeBiz.http(408));
@@ -741,7 +742,7 @@ test('a temporary profile store read error keeps the persisted session available
   });
   const profiles = restart(h);
   try {
-    assert.equal(await profiles.current(request('/', 'person-1', {cookie})), null);
+    await assert.rejects(profiles.current(request('/', 'person-1', {cookie})), {code: 'EIO'});
     assert.equal(fs.existsSync(file), true, 'a transient read error must not delete the record');
   } finally {
     mock.mock.restore();

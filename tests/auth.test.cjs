@@ -311,13 +311,14 @@ test('a panel grant the app left that cannot be read is an error and the file st
   const auth = store({env: e, transport, now: () => now});
   const dir = path.join(e.FYSO_DATA, 'ext', 'biz'), file = path.join(dir, 'panel-grant.json');
   fs.mkdirSync(dir, {recursive: true});
-  fs.writeFileSync(file, JSON.stringify({origin: BIZ, clientId: 'app-client', accessToken: 'panel-access', refreshToken: 'panel-refresh',
+  const claimSecret = 'c'.repeat(43);
+  fs.writeFileSync(file, JSON.stringify({origin: BIZ, clientId: 'app-client', accessToken: 'panel-access', refreshToken: 'panel-refresh', claimSecret,
     expiresAt: now + 3600000, connectedAt: new Date(now).toISOString()}));
   const fault = failReading(t, 'panel-grant.json');
   await assert.rejects(auth.claimPanelGrant(), {message: 'state_unavailable'});
   assert.equal(fs.existsSync(file), true);
   fault.heal();
-  assert.equal((await auth.claimPanelGrant()).accessToken, 'panel-access');
+  assert.equal((await auth.claimPanelGrant(claimSecret)).accessToken, 'panel-access');
   assert.equal(fs.existsSync(file), false);
 });
 

@@ -227,7 +227,9 @@ function profileSessions({env = process.env, auth = store({env}), access = proje
 
   /** The session this browser's cookie opens, without asking Biz. */
   function fromCookie(req) {
-    const secret = cookieValue(req, sessionCookie);
+    // v0.8.x used a host-only cookie. Read it during upgrades so existing managed sessions
+    // survive the switch to the shared-domain cookie used by D115.
+    const secret = cookieValue(req, sessionCookie) || (shared ? cookieValue(req, '__Host-fyso_biz_profile') : null);
     const index = sessionStore.cookieIndex(secret);
     if (!index) return null;
     let session = sessions.get(index);
@@ -286,8 +288,11 @@ function profileSessions({env = process.env, auth = store({env}), access = proje
    * Whether a session is this gateway user's. In a Biz-managed environment it is also the same Biz subject, and
    * the user is a Biz web login: a session bound to a local user (or to a subject another login now carries) is none.
    */
-  const owns = (session, user, req) => session.user === user &&
-    (!managed || (session.subject === user && webIdentity(req) !== null));
+  // Managed sessions are tied to Biz's subject, which also lets pre-D115 Biz grants survive the authority migration
+  // when the same Biz identity signs in. Local identities still cannot open them because webIdentity requires this org.
+  const owns = (session, user, req) => managed
+    ? session.subject === user && webIdentity(req) !== null
+    : session.user === user;
 
   /** The signed-in person of this browser and gateway user, with a usable access token, or null. */
   async function current(req) {
