@@ -488,6 +488,9 @@ if (require.main === module) (async()=>{
     if (!tools.some(t=>t.name === 'contexto')) throw Error('context_not_supported');
     await mcp.call('contexto');
     console.log(JSON.stringify({ok:true,toolCount:tools.length}));
+  } else if (command === 'context-sync') {
+    const {syncContext} = require('./context-sync.cjs');
+    console.log(JSON.stringify(await syncContext({mcp, credential:credential.token})));
   } else if (command === 'vision') console.log(JSON.stringify(await vision(mcp,process.env.FYSO_BIZ_OBJECTIVE)));
   else if (command === 'team-prepare') {
     const {execFileSync} = require('node:child_process');

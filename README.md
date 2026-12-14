@@ -45,6 +45,12 @@ Bots and coding agents load the `fyso-biz` MCP server from `.mcp.json`. It is a 
 
 Every other tool is hidden from `tools/list` and refused on `tools/call` with a JSON-RPC error. Person-side decisions (approving palancas, authorizing execution, accepting deliveries) stay in Biz. Biz does not push work: a bot finds it with `solicitudes_disponibles`. The personal-token path goes through the same proxy and allow-list.
 
+## Synchronize shared notes
+
+Run `mise run biz:context-sync` in the installed project. Set `FYSO_BIZ_DEPARTMENT` to a department ID to refresh only its notes and the organization notes. With no department specified, the task refreshes all notes accessible to the project's current Biz credential. It reports the private snapshot path, refresh time and note count.
+
+Read the returned snapshot alongside the project's own knowledge. Every successful refresh replaces that copy with the current notes and drops archived or replaced notes. The copy lives under `$FYSO_DATA/ext/biz/context/`, outside Git, the project wiki and published setup bundles. Select the copy from the current command output because it is specific to the credential and department used. Document searches still run live with `buscar_contexto`.
+
 ## Download an agent team
 
 Panel → Fyso Biz → *Agent teams* lists the teams in the connection's scope (`listar_equipos`). *Download* reads the team's export (`exportar_equipo`, format `fyso-equipo/v1`) and:
