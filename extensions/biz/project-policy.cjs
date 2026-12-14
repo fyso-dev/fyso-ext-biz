@@ -89,7 +89,7 @@ const exact = new Map([
   ['POST /api/connectors/mcp', 'action:connectors:manage'],
 ]);
 
-const panelMetadata = new Set(['/config/project.json', '/config/apps.json', '/config/extensions.json']);
+const panelMetadata = new Set(['/config/project.json', '/config/apps.json', '/config/extensions.json', '/config/panel-menu.json']);
 const dagName = '([a-z0-9][a-z0-9_.-]{0,127})';
 const dag = new RegExp(`^/api/dagu/dags/${dagName}(?:/(dag-runs|start|enqueue))?$`);
 const run = new RegExp(`^/api/dagu/dag-runs/${dagName}/[a-zA-Z0-9_-]{1,128}(?:/(outputs))?$`);

@@ -194,6 +194,28 @@ test('separates workflow metadata, execution, outputs, and extension actions', a
   assert.equal(await check(handler, '/api/dagu/dags/invoice'), 403);
 });
 
+test('panel pin metadata is read-only and saving still needs the workflow grant', async () => {
+  const metadata = '/config/panel-menu.json';
+  const save = '/api/dagu/dags/fyso-app-pins/enqueue';
+  const permissions = new Set(['app:panel']);
+  const handler = projectPolicy({
+    env, profiles: {current: () => ({accessToken: 'person'})},
+    access: {capabilities: async () => [...permissions]},
+  });
+  assert.equal(await check(handler, metadata), 204);
+  assert.equal(await check(handler, metadata, {method: 'HEAD'}), 204);
+  assert.equal(await check(handler, '/config/unlisted.json'), 403);
+  assert.equal(await check(handler, save, {method: 'POST'}), 403);
+
+  permissions.add('workflow:fyso-app-pins:run');
+  assert.equal(await check(handler, save, {method: 'POST'}), 204);
+  assert.equal(await check(handler, metadata, {method: 'POST'}), 403);
+  permissions.delete('app:panel');
+  assert.equal(await check(handler, metadata), 403);
+  assert.equal(await check(handler, metadata, {method: 'HEAD'}), 403);
+  assert.equal(await check(handler, save, {method: 'POST'}), 403);
+});
+
 test('panel members can load the Marketplace catalog with only panel access', async () => {
   let session = {accessToken: 'person'};
   let capabilities = ['app:panel'];
