@@ -19,9 +19,10 @@ function fixture(t) {
   configure(true);
   const delivered = [];
   const pending = [];
+  let toolsAvailable = true;
   const mcp = {initialize:async () => {}, call:async () => ({agente:'Project A', solicitudes:pending})};
   const deliver = async (_target, _port, id) => { delivered.push(id); };
-  const runDispatch = () => dispatch({env, mcp, deliver});
+  const runDispatch = () => dispatch({env, mcp, deliver, access:async()=>toolsAvailable});
   const controller = new AbortController();
   t.after(() => controller.abort());
   const reads = [];
@@ -30,10 +31,12 @@ function fixture(t) {
     const result = await runDispatch();
     reads.push(result);
     readWaiters[reads.length - 1]?.resolve();
+    return result;
   };
   const waitReads = n => reads.length >= n ? Promise.resolve() : (readWaiters[n - 1] ??= deferred()).promise;
   const options = {env, signal:controller.signal, credential:async () => ({oauth:true, token:'oauth-access-token'}), reconcile, report:() => {}};
-  return {env, configure, delivered, pending, runDispatch, controller, waitReads, options};
+  return {env, configure, delivered, pending, runDispatch, controller, waitReads, options,
+    setToolsAvailable:value=>{toolsAvailable=value;}};
 }
 
 function sse() {
@@ -75,6 +78,22 @@ test('a reconnect reconciles an assignment that arrived while disconnected', {ti
   await f.waitReads(3);
   assert.equal(attempts, 2);
   assert.deepEqual(f.delivered, ['during-disconnect']);
+  f.controller.abort();
+  await listening;
+});
+
+test('the listener retries an assignment waiting for Biz tools without another signal', {timeout:3000}, async t => {
+  const f=fixture(t), stream=sse();
+  const listening=listen({...f.options, transport:async()=>stream.response});
+  await f.waitReads(2);
+  f.setToolsAvailable(false);
+  f.pending.push(available('existing-wake'));
+  stream.emit(event);
+  await f.waitReads(3);
+  assert.deepEqual(f.delivered,[]);
+  f.setToolsAvailable(true);
+  await f.waitReads(4);
+  assert.deepEqual(f.delivered,['existing-wake']);
   f.controller.abort();
   await listening;
 });

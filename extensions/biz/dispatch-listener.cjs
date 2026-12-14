@@ -73,9 +73,28 @@ async function listen({env = process.env, signal, transport = fetch, sleep = wai
   const enabled = () => {
     try { return Boolean(config(env.FYSO_ROOT)); } catch { return false; }
   };
-  const runDispatch = async () => {
-    try { await reconcile(); } catch { if (!signal.aborted) report('reconciliation failed'); }
+  let readinessTimer, reconciliation;
+  let readinessDelay = 1000;
+  const clearReadiness = () => clearTimeout(readinessTimer);
+  const reconcileNow = async () => {
+    try {
+      const result = await reconcile();
+      if (result?.waitingForAccess && !signal.aborted && enabled()) {
+        // The assignment already exists. Retry readiness without relying on another SSE event.
+        readinessTimer = setTimeout(() => { void runDispatch(); }, readinessDelay);
+        readinessDelay = Math.min(readinessDelay * 2, 60000);
+      } else readinessDelay = 1000;
+    } catch { if (!signal.aborted) report('reconciliation failed'); }
   };
+  const runDispatch = async () => {
+    clearReadiness();
+    if (reconciliation) return reconciliation;
+    if (!signal.aborted && enabled()) {
+      reconciliation = reconcileNow();
+      try { await reconciliation; } finally { reconciliation = undefined; }
+    }
+  };
+  signal.addEventListener('abort', clearReadiness, {once:true});
   let started = false;
   let unavailable = false;
   let retry = 1000;
@@ -109,6 +128,8 @@ async function listen({env = process.env, signal, transport = fetch, sleep = wai
     if (!signal.aborted) await sleep(retry, signal);
     retry = Math.min(retry * 2, 60000);
   }
+  clearReadiness();
+  signal.removeEventListener('abort', clearReadiness);
 }
 
 if (require.main === module) {

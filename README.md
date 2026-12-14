@@ -43,7 +43,9 @@ Bots and coding agents load the `fyso-biz` MCP server from `.mcp.json`. It is a 
 - the request work cycle: `solicitudes_disponibles`, `tomar_solicitud`, `soltar_solicitud`, `registrar_avance`, `subir_evidencia`, `cerrar_solicitud`, `crear_nota`.
 - proposals: `crear_solicitud`, `guardar_plan_objetivo`. Cloud execution through `crear_solicitud` is blocked because Biz authorizes and queues it immediately.
 
-Every other tool is hidden from `tools/list` and refused on `tools/call` with a JSON-RPC error. Person-side decisions (approving palancas, authorizing execution, accepting deliveries) stay in Biz. Biz does not push work: a bot finds it with `solicitudes_disponibles`. The personal-token path goes through the same proxy and allow-list.
+Every other tool is hidden from `tools/list` and refused on `tools/call` with a JSON-RPC error. Person-side decisions (approving palancas, authorizing execution, accepting deliveries) stay in Biz. Agents find assigned work with `solicitudes_disponibles`. The personal-token path goes through the same proxy and allow-list.
+
+When `project/biz-dispatch.json` enables dispatch, the OAuth connection listens for a Biz wake-up and checks the same MCP list for the original request. The 15-minute Dagu workflow also checks that list. Dispatch waits to reserve a request until the configured recipient can use the required Biz tools. The agent OAuth callback refreshes the existing project-owned native connector's health if it was tested before consent.
 
 ## Download an agent team
 
