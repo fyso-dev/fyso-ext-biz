@@ -73,6 +73,20 @@ async function json(response) {
 function store({env = process.env, transport = fetch, now = Date.now} = {}) {
   const dir = dataDir(env), tokensFile = path.join(dir, 'oauth.json'), profileFile = path.join(dir, 'profile-oauth.json');
   const bizOrigin = () => origin(env.FYSO_BIZ_URL || '');
+  const contextKey = saved => {
+    if (!saved?.accessToken || typeof saved.origin !== 'string') return null;
+    const identity = [saved.origin, saved.clientId, saved.contextGrantId || saved.connectedAt || 'legacy'];
+    return `oauth-${crypto.createHash('sha256').update(JSON.stringify(identity)).digest('hex')}`;
+  };
+  const discardContext = saved => {
+    const key = contextKey(saved);
+    if (key) fs.rmSync(path.join(dir, 'context', key), {recursive:true, force:true});
+  };
+  function contextGrant(accessToken) {
+    const saved = readJson(tokensFile);
+    if (saved?.origin !== bizOrigin() || (accessToken !== undefined && saved.accessToken !== accessToken)) return null;
+    return contextKey(saved);
+  }
 
   async function metadata() {
     const base = bizOrigin();
@@ -221,6 +235,7 @@ function store({env = process.env, transport = fetch, now = Date.now} = {}) {
     refreshToken: body.refresh_token || previous.refreshToken || null,
     expiresAt: now() + Math.max(60, Number(body.expires_in) || 3600) * 1000,
     connectedAt: previous.connectedAt || new Date(now()).toISOString(),
+    ...(file === tokensFile && {contextGrantId: previous.contextGrantId || (previous.accessToken ? previous.connectedAt || 'legacy' : crypto.randomUUID())}),
     ...(previous.ref && {ref: previous.ref}),
   });
 
@@ -232,7 +247,10 @@ function store({env = process.env, transport = fetch, now = Date.now} = {}) {
   }
 
   async function finish(pending, code) {
-    save(await exchange(pending, code, AGENT_SCOPE), pending.clientId);
+    const body = await exchange(pending, code, AGENT_SCOPE);
+    const previous = readJson(tokensFile);
+    save(body, pending.clientId);
+    discardContext(previous);
   }
 
   function profileGrant(body, clientId, previousRefreshToken = null) {
@@ -379,7 +397,12 @@ function store({env = process.env, transport = fetch, now = Date.now} = {}) {
       if (!saved) throw Error('not_connected');
       if (usable(saved)) return saved.accessToken;
       if (!saved.refreshToken) throw Error('not_connected');
-      const body = await grant(await metadata(), {grant_type: 'refresh_token', refresh_token: saved.refreshToken, client_id: saved.clientId});
+      let body;
+      try { body = await grant(await metadata(), {grant_type: 'refresh_token', refresh_token: saved.refreshToken, client_id: saved.clientId}); }
+      catch (error) {
+        if (file === tokensFile && error.message === 'access_denied') discardContext(saved);
+        throw error;
+      }
       save(body, saved.clientId, saved, file);
       return body.access_token;
     });
@@ -390,7 +413,11 @@ function store({env = process.env, transport = fetch, now = Date.now} = {}) {
     return saved?.origin === bizOrigin() && saved.accessToken
       ? {connected: true, connectedAt: saved.connectedAt, renewable: !!saved.refreshToken} : {connected: false};
   }
-  function logout() { fs.rmSync(tokensFile, {force: true}); }
+  function logout() {
+    const previous = readJson(tokensFile);
+    fs.rmSync(tokensFile, {force: true});
+    discardContext(previous);
+  }
   const profileStatus = () => {
     const saved = readJson(profileFile);
     return {connected: saved?.origin === bizOrigin() && Boolean(saved.accessToken && saved.refreshToken)};
@@ -404,7 +431,7 @@ function store({env = process.env, transport = fetch, now = Date.now} = {}) {
   const profileSavedAt = () => { const at = readJson(profileFile)?.connectedAt; return typeof at === 'string' && at ? at : null; };
   const profileLogout = () => fs.rmSync(profileFile, {force: true});
 
-  return {begin: redirectUri => begin(redirectUri), finish, accessToken, refreshAccessToken, refreshProfileAccessToken, status, logout, metadata,
+  return {begin: redirectUri => begin(redirectUri), finish, accessToken, refreshAccessToken, refreshProfileAccessToken, status, logout, metadata, contextGrant,
     beginProfile: redirectUri => begin(redirectUri, PROFILE_SCOPE),
     beginLoopbackProfile: redirectUri => {
       if (!loopbackRedirect(redirectUri)) throw Error('invalid_redirect');

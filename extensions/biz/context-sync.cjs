@@ -1,7 +1,13 @@
-const path = require('node:path');
+const fs = require('node:fs'), path = require('node:path');
 const {createHash} = require('node:crypto');
-const {dataDir} = require('./auth.cjs');
-const {writePrivate} = require('./atomic-write.cjs');
+const {dataDir, store} = require('./auth.cjs');
+const {preparePrivate, writePrivate} = require('./atomic-write.cjs');
+const {lockPrivate} = require('./private-lock.cjs');
+
+const hash = inputs => createHash('sha256').update(JSON.stringify(inputs)).digest('hex');
+const refused = error => [401, 403].includes(error?.status) ||
+  ['access_denied', 'department_mismatch', 'not_connected'].includes(error?.message) ||
+  ['acceso_denegado', 'departamento_inexistente', 'reauthorize_required'].includes(error?.bizCode);
 
 async function readNote(mcp, id, department) {
   let note;
@@ -24,11 +30,7 @@ async function readNote(mcp, id, department) {
   };
 }
 
-/** Refresh the private copy for the credential and department that made the reads. */
-async function syncContext({mcp, credential, env = process.env}) {
-  const department = env.FYSO_BIZ_DEPARTMENT || '';
-  const key = createHash('sha256').update(JSON.stringify([mcp.origin, credential, department])).digest('hex');
-  const file = path.resolve(dataDir(env), 'context', `${key}.json`);
+async function readContext(mcp, department) {
   await mcp.initialize();
   const names = new Set((await mcp.tools()).map(tool => tool.name));
   if (!names.has('buscar_contexto') || !names.has('ver_nota') || (department && !names.has('contexto'))) {
@@ -57,9 +59,37 @@ async function syncContext({mcp, credential, env = process.env}) {
     page = result.siguientePagina;
   }
 
-  const syncedAt = new Date().toISOString();
-  writePrivate(file, {version: 1, syncedAt, notes});
-  return {file, syncedAt, count: notes.length};
+  return notes;
+}
+
+/** Refresh one private view, serializing its reads and publication. */
+async function syncContext({mcp, credential, env = process.env}) {
+  const department = env.FYSO_BIZ_DEPARTMENT || '';
+  const oauth = credential.oauth && store({env});
+  const grant = oauth ? oauth.contextGrant(credential.token) : `personal-${hash([mcp.origin, credential.token])}`;
+  const checkGrant = () => {
+    if (oauth && (!grant || oauth.contextGrant() !== grant)) throw Error('not_connected');
+  };
+  checkGrant();
+  const dir = path.resolve(dataDir(env), 'context', grant);
+  const file = path.join(dir, `${hash([department])}.json`);
+  preparePrivate(dir);
+  const release = lockPrivate(`${file}.lock`, {busy:'context_sync_busy', createDirectory:false});
+  try {
+    checkGrant();
+    const notes = await readContext(mcp, department);
+    checkGrant();
+    const syncedAt = new Date().toISOString();
+    // Disconnect removes the grant's directory. A late refresh cannot recreate it.
+    writePrivate(file, {version: 1, syncedAt, notes}, {existingDirectory:true});
+    return {file, syncedAt, count: notes.length};
+  } catch (error) {
+    if (refused(error)) fs.rmSync(file, {force:true});
+    checkGrant();
+    throw error;
+  } finally {
+    release();
+  }
 }
 
 module.exports = {syncContext};
