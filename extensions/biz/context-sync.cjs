@@ -6,7 +6,7 @@ const {lockPrivate} = require('./private-lock.cjs');
 
 const hash = inputs => createHash('sha256').update(JSON.stringify(inputs)).digest('hex');
 const refused = error => [401, 403].includes(error?.status) ||
-  ['access_denied', 'department_mismatch', 'not_connected'].includes(error?.message) ||
+  ['access_denied', 'context_not_supported', 'department_mismatch', 'not_connected'].includes(error?.message) ||
   ['acceso_denegado', 'departamento_inexistente', 'reauthorize_required'].includes(error?.bizCode);
 
 async function readNote(mcp, id, department) {

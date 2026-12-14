@@ -98,19 +98,26 @@ function oldGrant(env, token = 'agent-original') {
   }));
 }
 
-test('OAuth refresh replaces the same copy and definitive grant rejection removes only that connection', async t => {
-  const env = local(t);
-  oldGrant(env);
-  let permitRenewal = true;
-  const auth = store({env, transport:async url => {
+function authWith(env, respond) {
+  return store({env, transport:async (url, options) => {
     if (url.endsWith('/.well-known/oauth-authorization-server')) return Response.json({
       authorization_endpoint:`${env.FYSO_BIZ_URL}/oauth/authorize`, token_endpoint:`${env.FYSO_BIZ_URL}/oauth/token`,
       registration_endpoint:`${env.FYSO_BIZ_URL}/oauth/register`, code_challenge_methods_supported:['S256'],
     });
     assert.equal(url, `${env.FYSO_BIZ_URL}/oauth/token`);
-    if (!permitRenewal) return Response.json({error:'invalid_grant'}, {status:400});
-    return Response.json({access_token:'agent-renewed', token_type:'bearer', refresh_token:'rotated'});
+    return respond(new URLSearchParams(options.body));
   }});
+}
+
+const newGrant = token => Response.json({access_token:token, token_type:'bearer', refresh_token:'rotated'});
+const freshConsent = (env, auth) => auth.finish({origin:env.FYSO_BIZ_URL, scope:'mcp', clientId:'agent-client',
+  redirectUri:'http://localhost/callback', verifier:'fixture'}, 'new-code');
+
+test('OAuth refresh replaces the same copy and definitive grant rejection removes only that connection', async t => {
+  const env = local(t);
+  oldGrant(env);
+  let permitRenewal = true;
+  const auth = authWith(env, () => permitRenewal ? newGrant('agent-renewed') : Response.json({error:'invalid_grant'}, {status:400}));
   const first = await syncContext({mcp:server([['old']], {old:note('old')}), credential:connected('agent-original'), env});
   const token = await auth.refreshAccessToken('agent-original');
   const second = await syncContext({mcp:server([['current']], {current:note('current')}), credential:connected(token), env});
@@ -119,6 +126,7 @@ test('OAuth refresh replaces the same copy and definitive grant rejection remove
   const unrelated = await syncContext({mcp:server([[]], {}), credential:personal('personal'), env});
   permitRenewal = false;
   await assert.rejects(auth.refreshAccessToken(token), /access_denied/);
+  await assert.rejects(syncContext({mcp:server([[]], {}), credential:connected(token), env}), /not_connected/);
   assert.equal(fs.existsSync(second.file), false);
   assert.equal(fs.existsSync(unrelated.file), true);
 });
@@ -126,13 +134,10 @@ test('OAuth refresh replaces the same copy and definitive grant rejection remove
 test('fresh OAuth consent removes the previous connection without touching personal copies', async t => {
   const env = local(t);
   oldGrant(env);
-  const auth = store({env, transport:async url => url.endsWith('/oauth/token')
-    ? Response.json({access_token:'new-consent', token_type:'bearer', refresh_token:'fresh'})
-    : Response.json({authorization_endpoint:`${env.FYSO_BIZ_URL}/oauth/authorize`, token_endpoint:`${env.FYSO_BIZ_URL}/oauth/token`,
-      registration_endpoint:`${env.FYSO_BIZ_URL}/oauth/register`, code_challenge_methods_supported:['S256']})});
+  const auth = authWith(env, () => newGrant('new-consent'));
   const previous = await syncContext({mcp:server([['old']], {old:note('old')}), credential:connected('agent-original'), env});
   const personalCopy = await syncContext({mcp:server([[]], {}), credential:personal('personal'), env});
-  await auth.finish({origin:env.FYSO_BIZ_URL, scope:'mcp', clientId:'agent-client', redirectUri:'http://localhost/callback', verifier:'fixture'}, 'new-code');
+  await freshConsent(env, auth);
   assert.equal(fs.existsSync(previous.file), false);
   assert.equal(fs.existsSync(personalCopy.file), true);
   const next = await syncContext({mcp:server([[]], {}), credential:connected(await auth.accessToken()), env});
@@ -147,6 +152,51 @@ test('a scope refusal removes only that snapshot and keeps unrelated scope copie
   await assert.rejects(syncContext({mcp:denied, credential, env}), /department_mismatch/);
   assert.equal(fs.existsSync(scoped.file), false);
   assert.equal(fs.existsSync(broad.file), true);
+  const catalog = server([[]], {});
+  catalog.tools = async () => [];
+  await assert.rejects(syncContext({mcp:catalog, credential, env:{...env, FYSO_BIZ_DEPARTMENT:''}}), /context_not_supported/);
+  assert.equal(fs.existsSync(broad.file), false);
+});
+
+for (const replacement of ['logout', 'consent']) {
+  test(`OAuth renewal cannot replace ${replacement} after the provider responds`, async t => {
+    const env = local(t);
+    oldGrant(env);
+    const blocked = Promise.withResolvers(), started = Promise.withResolvers();
+    const auth = authWith(env, async form => {
+      if (form.get('grant_type') === 'authorization_code') return newGrant('fresh-consent');
+      started.resolve();
+      await blocked.promise;
+      return newGrant('stale-renewal');
+    });
+    const previous = await syncContext({mcp:server([[]], {}), credential:connected('agent-original'), env});
+    const renewal = auth.refreshAccessToken('agent-original');
+    await started.promise;
+    try {
+      if (replacement === 'logout') auth.logout();
+      else await freshConsent(env, auth);
+    } finally { blocked.resolve(); }
+    await assert.rejects(renewal, /not_connected/);
+    assert.equal(fs.existsSync(previous.file), false);
+    if (replacement === 'logout') await assert.rejects(auth.accessToken(), /not_connected/);
+    else assert.equal(await auth.accessToken(), 'fresh-consent');
+  });
+}
+
+test('an interrupted retirement leaves a durable fence and the next sync completes cleanup', async t => {
+  const env = local(t);
+  oldGrant(env);
+  const auth = store({env});
+  const snapshot = await syncContext({mcp:server([[]], {}), credential:connected('agent-original'), env});
+  const oauthFile = path.join(env.FYSO_DATA, 'ext', 'biz', 'oauth.json');
+  const saved = JSON.parse(fs.readFileSync(oauthFile, 'utf8'));
+  // Files after the retirement marker was committed but before removal of the directory.
+  fs.writeFileSync(oauthFile, JSON.stringify({...saved, contextRevoked:true}));
+  assert.equal(fs.existsSync(snapshot.file), true);
+  await assert.rejects(syncContext({mcp:server([[]], {}), credential:connected('agent-original'), env}), /not_connected/);
+  assert.equal(fs.existsSync(snapshot.file), false);
+  auth.logout();
+  assert.equal(fs.existsSync(oauthFile), false);
 });
 
 test('logout retires the copy and an in-flight refresh cannot restore it', async t => {

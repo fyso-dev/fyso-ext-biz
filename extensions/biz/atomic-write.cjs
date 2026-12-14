@@ -60,4 +60,4 @@ function writePrivate(file, value, {existingDirectory = false} = {}) {
   syncDirectory(dir);
 }
 
-module.exports = {writePrivate, preparePrivate};
+module.exports = {writePrivate, preparePrivate, syncDirectory};

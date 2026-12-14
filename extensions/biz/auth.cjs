@@ -2,7 +2,8 @@
 // Tokens live only in this project's runtime data (.data/ext/biz/), never in git,
 // browser storage, URLs or workflow parameters.
 const fs = require('node:fs'), path = require('node:path'), crypto = require('node:crypto');
-const {writePrivate, preparePrivate} = require('./atomic-write.cjs');
+const {writePrivate, preparePrivate, syncDirectory} = require('./atomic-write.cjs');
+const {lockPrivate} = require('./private-lock.cjs');
 const {readText} = require('./read-state.cjs');
 
 const AGENT_SCOPE = 'mcp';
@@ -78,13 +79,31 @@ function store({env = process.env, transport = fetch, now = Date.now} = {}) {
     const identity = [saved.origin, saved.clientId, saved.contextGrantId || saved.connectedAt || 'legacy'];
     return `oauth-${crypto.createHash('sha256').update(JSON.stringify(identity)).digest('hex')}`;
   };
-  const discardContext = saved => {
+  function discardContext(saved) {
     const key = contextKey(saved);
-    if (key) fs.rmSync(path.join(dir, 'context', key), {recursive:true, force:true});
-  };
+    const directory = path.join(dir, 'context');
+    if (key && fs.existsSync(directory)) {
+      fs.rmSync(path.join(directory, key), {recursive:true, force:true});
+      syncDirectory(directory);
+    }
+  }
+  function mutateAgent(fn) {
+    const release = lockPrivate(path.join(dir, 'agent-grant.lock'), {now, busy:'refresh_busy'});
+    try { return fn(); } finally { release(); }
+  }
+  function retireContext(saved) {
+    if (!contextKey(saved)) return;
+    // Fence publication durably before deletion. Keep the reference until cleanup succeeds.
+    if (!saved.contextRevoked) writePrivate(tokensFile, {...saved, contextRevoked:true});
+    discardContext(saved);
+  }
   function contextGrant(accessToken) {
     const saved = readJson(tokensFile);
     if (saved?.origin !== bizOrigin() || (accessToken !== undefined && saved.accessToken !== accessToken)) return null;
+    if (saved.contextRevoked) {
+      discardContext(saved);
+      return null;
+    }
     return contextKey(saved);
   }
 
@@ -248,9 +267,10 @@ function store({env = process.env, transport = fetch, now = Date.now} = {}) {
 
   async function finish(pending, code) {
     const body = await exchange(pending, code, AGENT_SCOPE);
-    const previous = readJson(tokensFile);
-    save(body, pending.clientId);
-    discardContext(previous);
+    mutateAgent(() => {
+      retireContext(readJson(tokensFile));
+      save(body, pending.clientId);
+    });
   }
 
   function profileGrant(body, clientId, previousRefreshToken = null) {
@@ -397,13 +417,25 @@ function store({env = process.env, transport = fetch, now = Date.now} = {}) {
       if (!saved) throw Error('not_connected');
       if (usable(saved)) return saved.accessToken;
       if (!saved.refreshToken) throw Error('not_connected');
+      const stillCurrent = candidate => candidate?.accessToken === saved.accessToken &&
+        contextKey(candidate) === contextKey(saved) && Boolean(candidate.contextRevoked) === Boolean(saved.contextRevoked);
       let body;
       try { body = await grant(await metadata(), {grant_type: 'refresh_token', refresh_token: saved.refreshToken, client_id: saved.clientId}); }
       catch (error) {
-        if (file === tokensFile && error.message === 'access_denied') discardContext(saved);
+        if (file === tokensFile && error.message === 'access_denied') mutateAgent(() => {
+          const candidate = current();
+          if (stillCurrent(candidate)) retireContext(candidate);
+        });
         throw error;
       }
-      save(body, saved.clientId, saved, file);
+      if (file === tokensFile) mutateAgent(() => {
+        const candidate = current();
+        if (!stillCurrent(candidate)) throw Error('not_connected');
+        if (candidate.contextRevoked) retireContext(candidate);
+        const previous = candidate.contextRevoked ? {...candidate, contextGrantId:crypto.randomUUID()} : candidate;
+        save(body, previous.clientId, previous);
+      });
+      else save(body, saved.clientId, saved, file);
       return body.access_token;
     });
   }
@@ -414,9 +446,10 @@ function store({env = process.env, transport = fetch, now = Date.now} = {}) {
       ? {connected: true, connectedAt: saved.connectedAt, renewable: !!saved.refreshToken} : {connected: false};
   }
   function logout() {
-    const previous = readJson(tokensFile);
-    fs.rmSync(tokensFile, {force: true});
-    discardContext(previous);
+    mutateAgent(() => {
+      retireContext(readJson(tokensFile));
+      fs.rmSync(tokensFile, {force: true});
+    });
   }
   const profileStatus = () => {
     const saved = readJson(profileFile);
