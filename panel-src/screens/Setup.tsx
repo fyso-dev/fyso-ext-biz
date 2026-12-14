@@ -22,6 +22,8 @@ const CHECK_TONE = (value:string) => /^(ok|passed|pass|success)$/i.test(value) ?
 const CHECK_GLYPH = (value:string) => /^(ok|passed|pass|success)$/i.test(value) ? "✓" : /^(failed|error)$/i.test(value) ? "×" : "·";
 
 const NOTICES_SHOWN = 5;
+const SETUP_STATUS = "/api/ext/biz/profile/setup/status";
+const TEAM_SYNC_POLL_MS = 2_000;
 // Pause reasons currently written by managed-setup.cjs. Sign-in clears these five for a connected, unfrozen project
 // when the person who signs in may connect the agent. `setup_not_in_biz` is not one: it is fixed in the project's
 // distribution.yaml, not by signing in.
@@ -102,12 +104,31 @@ export function Setup({access}:{access:BizAccess|null|undefined}) {
   const [reauth, setReauth] = useState(false);
   const [allNotices, setAllNotices] = useState(false);
   const load = async () => {
-    const response = await fetch("/api/ext/biz/profile/setup/status", {cache:"no-store"}).catch(()=>null);
+    const response = await fetch(SETUP_STATUS, {cache:"no-store"}).catch(()=>null);
     // 403: no profile session (never connected, or it expired): offer the Connect action.
     setNoSession(response?.status === 403);
     setStatus(response?.ok ? await response.json().catch(()=>undefined) : undefined);
   };
   useEffect(()=>{ void load(); }, []);
+  const pendingTeamSync = status?.teamSyncPending;
+  useEffect(() => {
+    if (!pendingTeamSync || busy) return;
+    const request = new AbortController();
+    let timer: number;
+    // Consent returns before the separate delivery process clears the marker.
+    const poll = async () => {
+      const response = await fetch(SETUP_STATUS, {cache:"no-store", signal:request.signal}).catch(()=>null);
+      const latest: SetupStatus | null = response?.ok ? await response.json().catch(()=>null) : null;
+      if (request.signal.aborted) return;
+      if (latest && Object.hasOwn(latest, "teamSyncPending")) {
+        setStatus(current => current?.teamSyncPending === pendingTeamSync ? {...current, teamSyncPending:latest.teamSyncPending} : current);
+        if (!latest.teamSyncPending) return;
+      }
+      timer = window.setTimeout(poll, TEAM_SYNC_POLL_MS);
+    };
+    timer = window.setTimeout(poll, TEAM_SYNC_POLL_MS);
+    return () => { window.clearTimeout(timer); request.abort(); };
+  }, [pendingTeamSync, busy]);
   const errorText = (code:string, fallback:string) => t(`setup.errors.${code}`, {defaultValue:fallback});
   const diagnostic = (text:string) => errorText(text, "") || text.replace(/\b[a-z][a-z0-9]*(?:_[a-z0-9]+)+\b/g, code=>errorText(code, code));
   const withDetail = (headline:string, detail?:string) => detail ? `${headline} (${diagnostic(detail)})` : headline;
