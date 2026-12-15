@@ -400,6 +400,8 @@ function store({env = process.env, transport = fetch, now = Date.now} = {}) {
     const saved = readJson(profileFile);
     return saved?.origin === bizOrigin() && Boolean(saved.accessToken);
   };
+  // When the stored profile grant was connected (a safe field: the grant's tokens never leave this file).
+  const profileSavedAt = () => { const at = readJson(profileFile)?.connectedAt; return typeof at === 'string' && at ? at : null; };
   const profileLogout = () => fs.rmSync(profileFile, {force: true});
 
   return {begin: redirectUri => begin(redirectUri), finish, accessToken, refreshAccessToken, refreshProfileAccessToken, status, logout, metadata,
@@ -409,7 +411,7 @@ function store({env = process.env, transport = fetch, now = Date.now} = {}) {
       return begin(redirectUri, PROFILE_SCOPE, LOOPBACK_CALLBACK);
     },
     finishProfile, nativeClientId, finishNative, claimPanelGrant, refreshProfile, revokeProfile,
-    saveProfile, profileAccessToken, profileStatus, profileSaved, profileLogout, profileRef, sharedProfile};
+    saveProfile, profileAccessToken, profileStatus, profileSaved, profileSavedAt, profileLogout, profileRef, sharedProfile};
 }
 
 module.exports = {origin, addresses, store, dataDir, loopbackRedirect};

@@ -7,9 +7,9 @@ export const setupErrors = [
   'preview_stale', 'preview_required', 'publish_failed', 'unexpected_response', 'invalid_input',
   'not_found', 'key_unavailable', 'invalid_age_key', 'biz_access_unavailable',
   'invalid_biz_access_decision', 'profile_required', 'biz_access_not_configured', 'invalid_origin',
-  'biz_unreachable', 'unexpected_empty_response',
+  'biz_unreachable', 'unexpected_empty_response', 'setup_not_in_biz',
 ];
 
 export const pauseReasons = [
-  'reauthorize_required', 'not_connected', 'biz_unreachable', 'unexpected_empty_response',
+  'reauthorize_required', 'not_connected', 'biz_unreachable', 'unexpected_empty_response', 'setup_not_in_biz',
 ];

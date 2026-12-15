@@ -741,9 +741,29 @@ function setup({env = process.env, root = process.cwd(), access, store, run = de
     try { return /^_commit:\s*['"]?(v\d+(?:\.\d+){0,2})['"]?\s*$/m.exec(fs.readFileSync(path.join(root, '.copier-answers.dist.yml'), 'utf8'))?.[1] ?? null; } catch { return null; }
   }
 
+  /**
+   * The `repo` of project/distribution.yaml, the way framework/scripts/dist.cjs reads it: `biz` is the Biz transport and
+   * anything else is a git repository. Read from the file (no `dist:publish --dry-run`, which clones a git repository);
+   * null when the file or the key is missing. Credentials in a URL are dropped, since the value is shown to people.
+   */
+  function distributionRepo() {
+    try {
+      const line = /^repo:[ \t]*(.*)$/m.exec(fs.readFileSync(path.join(root, 'project/distribution.yaml'), 'utf8'))?.[1] ?? '';
+      const value = line.replace(/(^|\s)#.*$/, '').trim().replace(/^(['"])(.*)\1$/, '$2').trim();
+      return value ? redactPaths(value.replace(/\/\/[^/@\s]*@/, '//')).slice(0, 200) : null;
+    } catch { return null; }
+  }
+
   /** A publisher is a project that publishes to Biz (`repo: biz` in project/distribution.yaml). */
-  function isPublisher() {
-    try { return /^repo:\s*['"]?biz['"]?\s*(#.*)?$/m.test(fs.readFileSync(path.join(root, 'project/distribution.yaml'), 'utf8')); } catch { return false; }
+  function isPublisher() { return distributionRepo() === 'biz'; }
+
+  /**
+   * Why Biz has no setup for a project that had one. A project that published its setup (`selfPublished`) to a git
+   * repository (`repo` is not `biz`) never sent it to Biz: that is not Biz's fault, and it is fixed in the project.
+   */
+  function missingSetup(state) {
+    const repo = distributionRepo();
+    return state.selfPublished && repo && repo !== 'biz' ? {reason: 'setup_not_in_biz', repo} : {reason: 'unexpected_empty_response'};
   }
 
   /**
@@ -849,21 +869,38 @@ function setup({env = process.env, root = process.cwd(), access, store, run = de
   }
 
   /** Stop without touching anything: record why and tell the person once. */
-  function pause(reason, error) {
+  function pause(reason, error, {repo} = {}) {
     const cause = error?.cause ?? error;
     // What failed, for the log and the panel's state (never shown as such): the status or message, without paths.
     const detail = redactPaths(String(cause?.status ?? cause?.message ?? '')).slice(0, 100);
-    save({paused: {reason, at: new Date(now()).toISOString(), ...(detail ? {detail} : {})}});
+    save({paused: {reason, at: new Date(now()).toISOString(), ...(detail ? {detail} : {}), ...(repo ? {repo} : {})}});
     if (detail) console.error(`Fyso Biz setup: sync paused (${reason}): ${detail}`);
-    notify('paused', `Sync paused: ${reason}. Nothing was changed.`);
-    return {status: 'paused', reason};
+    notify('paused', repo
+      ? `Sync paused: ${reason}. The setup was published to ${repo} instead of Fyso Biz: set "repo: biz" in project/distribution.yaml and publish again. Nothing was changed.`
+      : `Sync paused: ${reason}. Nothing was changed.`);
+    return {status: 'paused', reason, ...(repo ? {repo} : {})};
   }
 
-  /** An answer that must not drive removals: empty where it cannot be, or without the setup it had. */
+  /** An answer with no capabilities where the person had some: it must not drive removals. */
+  function emptied(report, state) {
+    return !report.frozen && !report.admin && report.capabilities.length === 0 && (state.lastCapabilities || 0) > 0;
+  }
+
+  /** An answer without the setup this project had: nothing may be applied or removed from it. */
   function suspicious(report, state) {
-    if (report.frozen) return false;
-    if (!report.admin && report.capabilities.length === 0 && (state.lastCapabilities || 0) > 0) return true;
-    return state.version && !report.setup;
+    return !report.frozen && (emptied(report, state) || Boolean(state.version && !report.setup));
+  }
+
+  /** The grant's owner (never a token): looked up once per stored grant, so `status` can say whose connection this is. */
+  async function noteConnection(bearer) {
+    try {
+      const at = store.profileSavedAt?.();
+      if (!at || !access.identity || readState(env).connection?.at === at) return;
+      const person = await access.identity(bearer);
+      const text = value => typeof value === 'string' && value ? value.slice(0, 200) : null;
+      if (!text(person?.subject)) return;
+      save({connection: {subject: text(person.subject), ...(text(person.email) && {email: text(person.email)}), ...(text(person.name) && {name: text(person.name)}), at}});
+    } catch { /* the owner is a convenience: the next sync tries again */ }
   }
 
   async function sync() {
@@ -876,6 +913,7 @@ function setup({env = process.env, root = process.cwd(), access, store, run = de
     } catch (error) {
       return pause(pauseReason(error), error);
     }
+    await noteConnection(bearer);
     if (report.frozen && !state.version && !state.frozen) {
       // Never received a setup: nothing to freeze or delete, and nothing to apply.
       if (!state.noAccess) save({noAccess: true});
@@ -889,13 +927,17 @@ function setup({env = process.env, root = process.cwd(), access, store, run = de
       if (!state.frozen && state.version && state.paused?.reason === 'unexpected_empty_response') return pause('frozen_unconfirmed');
       return {status: 'frozen', changed: true, ...freeze()};
     }
-    if (suspicious(report, state)) return pause('unexpected_empty_response');
+    if (emptied(report, state)) return pause('unexpected_empty_response');
     if (state.frozen) {
-      // Access is back: register the key again and take the setup as a first delivery.
+      // Access is back. Lifting the freeze only restores writes and removes nothing, so a missing setup does not hold it
+      // (it used to: the project could never recover). Register the key again and take the setup as a first delivery.
       save({frozen: false, etag: null, pendingSecrets: [], frozenAt: null, restoreSecrets: true});
-      notify('unfrozen', 'Access restored: the setup is applied again, secrets included when the published version was encrypted for your key (otherwise they arrive with the next version).');
+      notify('unfrozen', report.setup
+        ? 'Access restored: the setup is applied again, secrets included when the published version was encrypted for your key (otherwise they arrive with the next version).'
+        : 'Access restored: writes are allowed again. Fyso Biz has no setup to apply, so nothing else changed.');
       if (report.setup) await access.registerRecipient(bearer, ageKey()).catch(() => {});
     }
+    if (suspicious(report, state)) { const {reason, repo} = missingSetup(state); return pause(reason, undefined, {repo}); }
     const result = {status: 'noop'};
     if (report.admin && isPublisher()) {
       try {
@@ -959,11 +1001,19 @@ function setup({env = process.env, root = process.cwd(), access, store, run = de
     return {...marker, ...(login && {login})};
   }
 
+  /** Whose connection the sync uses and since when: the identity Biz gave for the stored grant, never the grant itself. */
+  function connectionOf(state) {
+    const owner = state.connection;
+    if (!owner || typeof owner.subject !== 'string') return null;
+    const text = value => typeof value === 'string' && value ? value : null;
+    return {subject: owner.subject, email: text(owner.email), name: text(owner.name), at: text(owner.at)};
+  }
+
   /** What the panel shows. */
   function status() {
     const state = readState(env), grant = store.profileStatus();
     return {connected: Boolean(state.connected) && grant.connected, grant: grant.connected, frozen: state.frozen === true, paused: state.paused || null,
-      publishPaused: state.publishPaused || null, version: state.version ?? null, shownVersion: newerVersion(state.selfPublished, state.version), selfPublished: state.selfPublished ?? null, noAccess: state.noAccess === true, appliedAt: state.appliedAt ?? null, teamSyncPending: teamSyncPending(), notices: collapseNotices(state.notices), pendingSecrets: (state.pendingSecrets || []).length, secretsPending: state.secretsPending || []};
+      publishPaused: state.publishPaused || null, version: state.version ?? null, shownVersion: newerVersion(state.selfPublished, state.version), selfPublished: state.selfPublished ?? null, noAccess: state.noAccess === true, appliedAt: state.appliedAt ?? null, teamSyncPending: teamSyncPending(), notices: collapseNotices(state.notices), pendingSecrets: (state.pendingSecrets || []).length, secretsPending: state.secretsPending || [], connection: connectionOf(state)};
   }
 
   // Preview shares the lock because dist:plan touches Git. Disconnect shares it so it cannot

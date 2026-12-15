@@ -1321,3 +1321,107 @@ test('sync: a receiver with an admin session applies a new version without publi
   assert.ok(!h.calls.some(call => call.includes('dist:publish')));
   assert.ok(!readState(h.env).notices.some(notice => notice.kind === 'publish_failed'));
 });
+
+// A project whose setup went to a git repository: Biz never had it, whatever the state recorded as published.
+function publishedElsewhere(h, repo = "'gh:fyso-dev/grupoauditor-dist'  # git transport") {
+  fs.mkdirSync(path.join(h.root, 'project'), {recursive: true});
+  fs.writeFileSync(path.join(h.root, 'project/distribution.yaml'), `repo: ${repo}\n`);
+  writeState(h.env, {...readState(h.env), selfPublished: 'v3'});
+}
+
+test('sync: a frozen project whose access is back unfreezes even though Biz has no setup, and applies nothing', async () => {
+  for (const [publisher, reason, repo] of [[true, 'setup_not_in_biz', 'gh:fyso-dev/grupoauditor-dist'], [false, 'unexpected_empty_response', undefined]]) {
+    const h = harness({plan: PLAN()});
+    await h.s.apply({digest: (await h.s.preview()).digest});
+    if (publisher) publishedElsewhere(h);
+    writeState(h.env, {...readState(h.env), frozen: true, frozenAt: 'then', pendingSecrets: [], etag: null});
+    assert.equal(isFrozen(h.env), true);
+    h.state.current = report({admin: true, setup: null, etag: 'none'});
+    h.calls.length = 0;
+    const before = fs.readdirSync(h.root).sort();
+    const result = await h.s.sync();
+    assert.deepEqual([result.status, result.reason, result.repo], ['paused', reason, repo]);
+    // Writes are allowed again; nothing was applied, removed or delivered.
+    assert.equal(isFrozen(h.env), false);
+    assert.equal(h.s.status().frozen, false);
+    assert.deepEqual(h.calls, []);
+    assert.deepEqual(fs.readdirSync(h.root).sort(), before);
+    assert.equal(h.s.status().paused.reason, reason);
+    assert.equal(h.s.status().notices.some(n => n.kind === 'unfrozen' && /no setup to apply/.test(n.text)), true);
+    const paused = h.s.status().notices.find(n => n.kind === 'paused');
+    if (publisher) {
+      assert.match(paused.text, /published to gh:fyso-dev\/grupoauditor-dist instead of Fyso Biz/);
+      assert.match(paused.text, /"repo: biz"/);
+      assert.equal(h.s.status().paused.repo, 'gh:fyso-dev/grupoauditor-dist');
+    } else assert.equal(h.s.status().paused.repo, undefined);
+    // Still no setup: it pauses again, without freezing again.
+    h.calls.length = 0;
+    assert.equal((await h.s.sync()).reason, reason);
+    assert.equal(isFrozen(h.env), false);
+    assert.deepEqual(h.calls, []);
+  }
+});
+
+test('sync: a frozen project does not unfreeze on an empty answer from a person who had capabilities', async () => {
+  const h = harness({plan: PLAN()});
+  await h.s.apply({digest: (await h.s.preview()).digest});
+  writeState(h.env, {...readState(h.env), frozen: true, lastCapabilities: 3});
+  h.state.current = report({capabilities: [], etag: 'x'});
+  assert.equal((await h.s.sync()).reason, 'unexpected_empty_response');
+  assert.equal(isFrozen(h.env), true);
+});
+
+test('sync: a missing setup for a project that is not frozen still pauses without applying; the reason says where the setup went', async () => {
+  const cases = [
+    ['git repository, published by this project', h => publishedElsewhere(h), 'setup_not_in_biz'],
+    ['repo: biz', h => { fs.mkdirSync(path.join(h.root, 'project'), {recursive: true}); fs.writeFileSync(path.join(h.root, 'project/distribution.yaml'), 'repo: biz\n'); writeState(h.env, {...readState(h.env), selfPublished: 'v3'}); }, 'unexpected_empty_response'],
+    ['git repository, never published by this project', h => { fs.mkdirSync(path.join(h.root, 'project'), {recursive: true}); fs.writeFileSync(path.join(h.root, 'project/distribution.yaml'), 'repo: gh:a/b\n'); }, 'unexpected_empty_response'],
+    ['no distribution.yaml', () => {}, 'unexpected_empty_response'],
+  ];
+  for (const [name, prepare, reason] of cases) {
+    const h = harness({plan: PLAN()});
+    await h.s.apply({digest: (await h.s.preview()).digest});
+    prepare(h);
+    h.state.current = report({admin: true, setup: null, etag: 'none'});
+    h.calls.length = 0;
+    const before = fs.readdirSync(h.root).sort();
+    const result = await h.s.sync();
+    assert.deepEqual([result.status, result.reason], ['paused', reason], name);
+    assert.deepEqual(h.calls, [], name);
+    assert.deepEqual(fs.readdirSync(h.root).sort(), before, name);
+  }
+});
+
+test('sync: credentials in the distribution repository are never shown', async () => {
+  const h = harness({plan: PLAN()});
+  await h.s.apply({digest: (await h.s.preview()).digest});
+  publishedElsewhere(h, 'https://user:s3cret@github.com/fyso-dev/dist.git');
+  h.state.current = report({admin: true, setup: null, etag: 'none'});
+  const result = await h.s.sync();
+  assert.equal(result.reason, 'setup_not_in_biz');
+  assert.equal(result.repo, 'https://github.com/fyso-dev/dist.git');
+  assert.doesNotMatch(JSON.stringify(readState(h.env)), /s3cret|user:/);
+});
+
+test('status: shows who owns the project connection and since when, never a token', async () => {
+  const h = harness({plan: PLAN()});
+  h.store.profileSavedAt = () => '2026-12-14T10:00:00.000Z';
+  let lookups = 0;
+  h.access.identity = async token => { lookups++; assert.equal(token, 'profile-token'); return {subject: 'u-1', organization: 'acme', email: 'ana@example.com', name: 'Ana', accessToken: 'leak'}; };
+  assert.equal(h.s.status().connection, null);
+  await h.s.apply({digest: (await h.s.preview()).digest});
+  await h.s.sync();
+  const {connection} = h.s.status();
+  assert.deepEqual(connection, {subject: 'u-1', email: 'ana@example.com', name: 'Ana', at: '2026-12-14T10:00:00.000Z'});
+  assert.doesNotMatch(JSON.stringify(h.s.status()), /profile-token|leak|refresh/);
+  // Looked up once per stored grant; a new grant looks up again, and a failed lookup changes nothing.
+  await h.s.sync();
+  assert.equal(lookups, 1);
+  h.store.profileSavedAt = () => '2026-12-15T09:00:00.000Z';
+  h.access.identity = async () => { throw Error('invalid_biz_profile'); };
+  await h.s.sync();
+  assert.equal(h.s.status().connection.at, '2026-12-14T10:00:00.000Z');
+  h.access.identity = async () => ({subject: 'u-2'});
+  await h.s.sync();
+  assert.deepEqual(h.s.status().connection, {subject: 'u-2', email: null, name: null, at: '2026-12-15T09:00:00.000Z'});
+});

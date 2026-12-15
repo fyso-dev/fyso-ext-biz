@@ -422,3 +422,41 @@ test('shows a team move separately from agent removals', async () => {
   expect(screen.getByText('Retired')).toBeTruthy();
   expect(screen.queryByText('Speaker')).toBeNull();
 });
+
+test('a setup published outside Biz says where it went and how to fix it, and signing in is not offered as the fix', async () => {
+  const repo = 'gh:fyso-dev/grupoauditor-dist';
+  serveStatus(status({
+    bizVersion: null, offered: null, version: 'v3', selfPublished: 'v3',
+    paused: { reason: 'setup_not_in_biz', at, repo },
+    notices: [{ at, kind: 'paused', text: `Sync paused: setup_not_in_biz. The setup was published to ${repo} instead of Fyso Biz: set "repo: biz" in project/distribution.yaml and publish again. Nothing was changed.` }],
+  }));
+  await mount();
+  const text = document.body.textContent;
+  expect(text).toContain(t('setup.notInBiz', { repo }));
+  expect(text).toContain(repo);
+  expect(text).toMatch(/repo: biz/);
+  expect(text).toContain(t('setup.noticePaused', { reason: t('setup.codes.setup_not_in_biz') }));
+  expect(screen.queryByRole('button', { name: t('setup.reauthorizeButton') })).toBeNull();
+  assertNoCodes();
+});
+
+test('a frozen project offers the reconnect action, whose form goes through the consent flow', async () => {
+  serveStatus(status({ frozen: true, remoteFrozen: false, bizVersion: null, offered: null }));
+  await mount();
+  const reconnect = button(t('setup.reconnect'));
+  expect(reconnect.form.getAttribute('action')).toBe('/api/ext/biz/profile/login?consent=1');
+  expect(reconnect.form.method).toBe('post');
+  expect(reconnect.form.target).toBe('_top');
+  assertNoCodes();
+});
+
+test('shows whose connection the project syncs with and since when, never a token', async () => {
+  serveStatus(status({ connection: { subject: 'u-1', email: 'ana@example.com', name: 'Ana Pérez', at } }));
+  await mount();
+  expect(document.body.textContent).toContain(t('setup.connectionOwner', { who: 'Ana Pérez · ana@example.com' }));
+  expect(document.body.textContent).toContain(t('setup.connectionSince'));
+  serveStatus(status({ connection: { subject: 'u-9', email: null, name: null, at: null } }));
+  document.body.innerHTML = '';
+  await mount();
+  expect(document.body.textContent).toContain(t('setup.connectionOwner', { who: 'u-9' }));
+});
