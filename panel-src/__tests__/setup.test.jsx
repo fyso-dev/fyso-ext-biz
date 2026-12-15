@@ -67,6 +67,7 @@ test.each([
   ['not_connected', 'not_connected', 'Fyso Biz no está conectado'],
   ['biz_unreachable', '503', 'no se pudo consultar Fyso Biz'],
   ['unexpected_empty_response', undefined, 'Fyso Biz respondió algo inesperado'],
+  ['frozen_unconfirmed', undefined, 'Fyso Biz informó un acceso revocado justo después de una respuesta inesperada; se está confirmando antes de dejar el proyecto en solo lectura'],
 ])('regression: a pause always offers a way out (%s)', async (reason, detail, explanation) => {
   const grant = reason !== 'not_connected';
   serveStatus(status({
@@ -104,6 +105,17 @@ test.each([false, true])('shows revoked access on a frozen, paused project (acce
   expect(screen.getByText('La sincronización está en pausa: no se pudo consultar Fyso Biz. No se cambió nada.')).toBeTruthy();
   expect(screen.queryByRole('button', { name: t('setup.reauthorizeButton') })).toBeNull();
   expect(screen.queryByRole('button', { name: t('access.reconnect') })).toBeNull();
+  assertNoCodes();
+});
+
+test('a frozen project says it is read-only and how to recover: sign in again as an administrator, or Disconnect and Connect', async () => {
+  serveStatus(status({ frozen: true, remoteFrozen: true, bizVersion: null, offered: null, admin: false }));
+  await mount();
+  const notice = screen.getByRole('alert').textContent;
+  expect(notice).toContain(t('setup.frozen'));
+  expect(notice).toContain(t('setup.frozenRecover'));
+  expect(notice).toMatch(/solo lectura/);
+  expect(notice).toMatch(/Desconectar/);
   assertNoCodes();
 });
 

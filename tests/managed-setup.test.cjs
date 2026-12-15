@@ -32,11 +32,13 @@ function project() {
 function harness({reports, plan, recipients = {recipients: [], etag: 'r1'}, teams = {managed: true, teams: []}, tokenFails = false, sopsKeys = null, nativeRequest, dry = DRY(), published = 'published v3 (234 files) to Biz'} = {}) {
   const p = project();
   const calls = [];
-  const state = {registered: [], grant: true, tree: 'tree1', dry, published, current: [].concat(reports || report())[0]};
+  const state = {registered: [], grant: true, tree: 'tree1', dry, published, current: [].concat(reports || report())[0], byToken: {}};
   const access = {
-    report: async () => {
-      if (state.current instanceof Error) throw state.current;
-      return state.current;
+    // `byToken` answers a grant other than the stored one (a person signing in again) with its own report.
+    report: async token => {
+      const answer = token in state.byToken ? state.byToken[token] : state.current;
+      if (answer instanceof Error) throw answer;
+      return answer;
     },
     registerRecipient: async (_t, key) => { state.registered.push(key); },
     recipients: async () => recipients,
@@ -790,34 +792,80 @@ test('notices: repeated failures of every sync are counted in the state and the 
   assert.ok(!shown[0].text.includes(SYSTEM_TMP));
 });
 
-test('reauthorize: signing in again clears a pause for it, keeps the new grant and notes it; other pauses stay', async () => {
+const ADMIN = (over = {}) => report({capabilities: ['app:panel', 'action:biz:connect-agent'], admin: true, ...over});
+
+test('reauthorize: a grant replaces the stored one only when its own report may connect the agent', async () => {
   const h = harness({plan: PLAN()});
   await h.s.apply({digest: (await h.s.preview()).digest});
   const saved = [];
   h.store.saveProfile = grant => saved.push(grant);
-  // Not paused: nothing to resume.
-  assert.equal(h.s.reauthorized({accessToken: 'new'}), false);
+  // Not paused: nothing to resume, and the new grant is not even read.
+  assert.equal(await h.s.reauthorized({accessToken: 'new'}), false);
   h.state.current = report({reauthorizeRequired: true});
   assert.equal((await h.s.sync()).reason, 'reauthorize_required');
   assert.equal(h.s.status().paused.reason, 'reauthorize_required');
-  assert.equal(h.s.reauthorized({accessToken: 'new'}), true);
+  // Someone without `action:biz:connect-agent`, a frozen report, a reauthorize answer or an unreadable report: refused, nothing changes.
+  for (const answer of [report({admin: false}), report({capabilities: [], frozen: true}), ADMIN({reauthorizeRequired: true}), new Error('biz_access_unavailable')]) {
+    h.state.byToken.other = answer;
+    assert.equal(await h.s.reauthorized({accessToken: 'other'}), false);
+    assert.equal(h.s.status().paused.reason, 'reauthorize_required');
+  }
+  assert.deepEqual(saved, []);
+  // A grant that may connect the agent is adopted, the pause is cleared and noted.
+  h.state.byToken.new = ADMIN();
+  assert.equal(await h.s.reauthorized({accessToken: 'new'}), true);
   assert.deepEqual(saved, [{accessToken: 'new'}]);
   assert.equal(h.s.status().paused, null);
   assert.equal(readState(h.env).notices.at(-1).kind, 'reconnected');
   // The sync that follows works again with the renewed credential.
   h.state.current = report({etag: 'e2'});
   assert.equal((await h.s.sync()).status, 'applied');
-  // A pause for any other reason is cleared by a sign-in too; a frozen project is not a pause and stays frozen.
+  // A pause for any other reason is cleared by such a sign-in too.
   h.state.current = new Error('biz_access_unavailable');
   assert.equal((await h.s.sync()).reason, 'biz_unreachable');
-  assert.equal(h.s.reauthorized({accessToken: 'newer'}), true);
+  h.state.byToken.newer = ADMIN();
+  assert.equal(await h.s.reauthorized({accessToken: 'newer'}), true);
   assert.equal(h.s.status().paused, null);
   assert.equal(saved.length, 2);
+});
+
+test('reauthorize: a frozen project takes a grant that may connect the agent, and the next sync unfreezes it', async () => {
+  const h = harness({plan: PLAN(), sopsKeys: ['API_KEY', 'OTHER']});
+  await h.s.apply({digest: (await h.s.preview()).digest});
+  const saved = [];
+  h.store.saveProfile = grant => saved.push(grant);
+  h.state.current = report({frozen: true, capabilities: [], etag: 'f'});
+  assert.equal((await h.s.sync()).status, 'frozen');
+  assert.equal(h.s.status().frozen, true);
+  // The stored grant is revoked, but a frozen report on the new grant, or one without connect-agent, changes nothing.
+  h.state.byToken.revoked = report({frozen: true, capabilities: []});
+  h.state.byToken.member = report({admin: false});
+  assert.equal(await h.s.reauthorized({accessToken: 'revoked'}), false);
+  assert.equal(await h.s.reauthorized({accessToken: 'member'}), false);
+  assert.deepEqual(saved, []);
+  assert.equal(h.s.status().frozen, true);
+  // An administrator's grant is adopted; the project stays frozen until the sync reads the report with it.
+  h.state.byToken.admin = ADMIN({etag: 'e3'});
+  assert.equal(await h.s.reauthorized({accessToken: 'admin'}), true);
+  assert.deepEqual(saved, [{accessToken: 'admin'}]);
+  assert.equal(h.s.status().frozen, true);
+  assert.match(readState(h.env).notices.at(-1).text, /checking the access again/);
+  h.state.current = report({etag: 'e3'});
+  const result = await h.s.sync();
+  assert.equal(result.status, 'applied');
+  assert.equal(h.s.status().frozen, false);
+  assert.equal(readState(h.env).notices.some(n => n.kind === 'unfrozen'), true);
+});
+
+test('reauthorize: it does not race the sync that holds the lock', async () => {
+  const h = harness({plan: PLAN()});
+  await h.s.apply({digest: (await h.s.preview()).digest});
   h.state.current = new Error('biz_access_unavailable');
   await h.s.sync();
-  writeState(h.env, {...readState(h.env), frozen: true});
-  assert.equal(h.s.reauthorized({accessToken: 'frozen'}), false);
-  assert.equal(h.s.status().paused.reason, 'biz_unreachable');
+  h.state.byToken.admin = ADMIN();
+  const hold = h.s.sync();
+  assert.equal(await h.s.reauthorized({accessToken: 'admin'}), false);
+  await hold;
 });
 
 test('sync: why Biz could not be read decides the pause: a rejected or unrenewable credential is reauthorize, only a failed call is unreachable', async () => {
@@ -992,7 +1040,7 @@ test('a frozen report leaves first contact intact and revokes only delivered sec
   checkSops(h.runner.last(CMD.sopsDecrypt), decryptArgs);
 });
 
-test('regression: every pause but frozen has a reauthorize way out', async t => {
+test('regression: every pause and a frozen project have a reauthorize way out, for someone who may connect the agent', async t => {
   const cases = [
     ['reauthorize_required', h => h.biz.scenario('reauthorize')],
     ['biz_unreachable', h => h.biz.queue('report', fakeBiz.http(503))],
@@ -1010,9 +1058,16 @@ test('regression: every pause but frozen has a reauthorize way out', async t => 
       assert.equal(h.managed.status().paused.reason, reason);
 
       h.biz.scenario('member');
-      assert.equal(h.managed.reauthorized(grant), true);
+      // A member who may not connect the agent cannot replace the project's grant; an administrator can.
+      h.biz.person('renewed-profile', {scenario: 'member'});
+      assert.equal(await h.managed.reauthorized(grant), false);
+      assert.equal(h.managed.status().paused.reason, reason);
+      h.biz.person('renewed-profile', {scenario: 'admin'});
+      assert.equal(await h.managed.reauthorized(grant), true);
       assert.equal(h.managed.status().paused, null);
       assert.equal(h.managed.status().notices.at(-1).kind, 'reconnected');
+      // The administrator's report only opened the way; the sync that follows reads the grant's report as a member (no publishing).
+      h.biz.person('renewed-profile', {scenario: 'member'});
       assert.equal(await h.store.profileAccessToken(), grant.accessToken);
       assert.deepEqual(await h.managed.sync(), {status: 'noop'});
       assert.equal(h.biz.last('report').token, grant.accessToken);
@@ -1023,12 +1078,67 @@ test('regression: every pause but frozen has a reauthorize way out', async t => 
     h.connect({version: 'v2', etag: 'e1'});
     assert.equal((await h.managed.sync()).status, 'frozen');
     const grant = h.project.readProfileGrant();
-    assert.equal(h.managed.reauthorized({...grant, accessToken: 'unused'}), false);
+    // The new grant's own report is frozen too, or has no connect-agent: the stored grant stays.
+    h.biz.person('other', {scenario: 'frozen'});
+    h.biz.person('member', {scenario: 'member'});
+    assert.equal(await h.managed.reauthorized({...grant, accessToken: 'other'}), false);
+    assert.equal(await h.managed.reauthorized({...grant, accessToken: 'member'}), false);
     assert.equal(h.managed.status().frozen, true);
     assert.equal(await h.store.profileAccessToken(), grant.accessToken);
+    // An administrator's grant replaces it, and the sync that follows lifts the freeze.
+    h.biz.person('renewed-profile', {scenario: 'admin'});
+    assert.equal(await h.managed.reauthorized({...grant, accessToken: 'renewed-profile'}), true);
+    assert.equal(await h.store.profileAccessToken(), 'renewed-profile');
+    assert.equal(h.managed.status().frozen, true);
+    h.biz.person('renewed-profile', {scenario: 'member'});
+    await h.managed.sync();
+    assert.equal(h.managed.status().frozen, false);
+    assert.equal(h.managed.status().notices.some(n => n.kind === 'unfrozen'), true);
   });
 });
 
+test('sync: a frozen answer right after an empty one is confirmed once before the project is frozen', async () => {
+  const h = harness({plan: PLAN(), sopsKeys: ['API_KEY', 'OTHER']});
+  await h.s.apply({digest: (await h.s.preview()).digest});
+  const frozenReport = report({frozen: true, capabilities: [], etag: 'f'});
+  // Empty answer where there had been capabilities: paused as before.
+  h.state.current = report({capabilities: [], etag: 'x'});
+  assert.equal((await h.s.sync()).reason, 'unexpected_empty_response');
+  // Frozen next: not frozen yet, paused as unconfirmed, secrets untouched.
+  h.state.current = frozenReport;
+  h.calls.length = 0;
+  assert.deepEqual(await h.s.sync(), {status: 'paused', reason: 'frozen_unconfirmed'});
+  assert.equal(h.s.status().frozen, false);
+  assert.equal(isFrozen(h.env), false);
+  assert.deepEqual(h.calls.filter(c => c.startsWith('sops unset')), []);
+  assert.equal(fs.existsSync(path.join(h.root, 'state/dist/secrets.sops.yaml')), true);
+  // Frozen again: now it is a revocation.
+  const second = await h.s.sync();
+  assert.equal(second.status, 'frozen');
+  assert.equal(second.removedSecrets, 2);
+  assert.equal(isFrozen(h.env), true);
+  // An unfrozen answer in between clears the doubt: a later frozen answer freezes at once.
+  const g = harness({plan: PLAN()});
+  await g.s.apply({digest: (await g.s.preview()).digest});
+  g.state.current = report({capabilities: [], etag: 'x'});
+  await g.s.sync();
+  g.state.current = report({etag: 'e2'});
+  assert.equal((await g.s.sync()).status, 'applied');
+  g.state.current = frozenReport;
+  assert.equal((await g.s.sync()).status, 'frozen');
+  assert.equal(isFrozen(g.env), true);
+});
+
+test('sync: a frozen answer that does not follow an empty one freezes at once', async () => {
+  for (const paused of [null, 'biz_unreachable', 'reauthorize_required']) {
+    const h = harness({plan: PLAN()});
+    await h.s.apply({digest: (await h.s.preview()).digest});
+    if (paused) writeState(h.env, {...readState(h.env), paused: {reason: paused, at: new Date().toISOString()}});
+    h.state.current = report({frozen: true, capabilities: [], etag: 'f'});
+    assert.equal((await h.s.sync()).status, 'frozen');
+    assert.equal(isFrozen(h.env), true);
+  }
+});
 
 test('a team sync an extension update left waiting for authorization: the status shows it; signing in again keeps the grant and the delivery clears it', async t => {
   const pending = require('../extensions/biz/managed-teams-pending.cjs');
@@ -1041,17 +1151,17 @@ test('a team sync an extension update left waiting for authorization: the status
   // Waiting for the agent grant says nothing about the profile grant: a sign-in with no pause keeps nothing.
   const saved = [];
   h.store.saveProfile = grant => saved.push(grant.accessToken);
-  assert.equal(h.managed.reauthorized({accessToken: 'signed-in'}), false);
+  assert.equal(await h.managed.reauthorized({accessToken: 'signed-in'}), false);
   assert.deepEqual(saved, []);
   // Waiting for the profile grant: the new grant is kept (no pause to clear, so the sync does not start).
   pending.record('profile', {env: h.env});
   assert.deepEqual(h.managed.status().teamSyncPending, {reason: 'reauthorize_required', grant: 'profile', since: '1970-01-01T00:00:00.000Z', action: 'reauthorize-profile'});
-  assert.equal(h.managed.reauthorized({accessToken: 'signed-in'}), false);
+  assert.equal(await h.managed.reauthorized({accessToken: 'signed-in'}), false);
   assert.deepEqual(saved, ['signed-in']);
   assert.equal(h.managed.status().notices.some(notice => notice.kind === 'reconnected'), false);
   // A frozen project keeps nothing either.
   h.project.patchState({frozen: true});
-  assert.equal(h.managed.reauthorized({accessToken: 'frozen'}), false);
+  assert.equal(await h.managed.reauthorized({accessToken: 'frozen'}), false);
   assert.deepEqual(saved, ['signed-in']);
 });
 
@@ -1062,20 +1172,20 @@ test('a team sync waiting for the profile grant keeps the new grant even when th
   h.store.saveProfile = grant => saved.push(grant.accessToken);
   assert.notEqual(h.project.readState().connected, true);
   // Not connected and nothing waiting: nothing is kept.
-  assert.equal(h.managed.reauthorized({accessToken: 'idle'}), false);
+  assert.equal(await h.managed.reauthorized({accessToken: 'idle'}), false);
   assert.deepEqual(saved, []);
   // Not connected, waiting for the agent grant: still nothing to keep.
   pending.record('agent', {env: h.env, now: () => 0});
-  assert.equal(h.managed.reauthorized({accessToken: 'agent-wait'}), false);
+  assert.equal(await h.managed.reauthorized({accessToken: 'agent-wait'}), false);
   assert.deepEqual(saved, []);
   // Not connected, waiting for the profile grant: the new one replaces the old one; no pause, so the sync does not start.
   pending.record('profile', {env: h.env});
-  assert.equal(h.managed.reauthorized({accessToken: 'signed-in'}), false);
+  assert.equal(await h.managed.reauthorized({accessToken: 'signed-in'}), false);
   assert.deepEqual(saved, ['signed-in']);
   assert.equal(h.managed.status().notices.some(notice => notice.kind === 'reconnected'), false);
   // Frozen, waiting for the profile grant: nothing is kept.
   h.project.patchState({frozen: true});
-  assert.equal(h.managed.reauthorized({accessToken: 'frozen'}), false);
+  assert.equal(await h.managed.reauthorized({accessToken: 'frozen'}), false);
   assert.deepEqual(saved, ['signed-in']);
 });
 

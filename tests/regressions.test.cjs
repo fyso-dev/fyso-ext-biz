@@ -17,9 +17,9 @@ const regressions = [
   [8, 'tests/managed-setup-notices.test.cjs', 'regression: the local path check finds no machine-specific paths in the extension source'],
   [9, 'tests/managed-setup.test.cjs', 'regression: a 401 is reported as reauthorize_required, not biz_unreachable'],
   [10, 'tests/managed-setup-notices.test.cjs', 'regression: repeated identical notices collapse'],
-  [11, 'tests/managed-setup.test.cjs', 'regression: every pause but frozen has a reauthorize way out'],
+  [11, 'tests/managed-setup.test.cjs', 'regression: every pause and a frozen project have a reauthorize way out, for someone who may connect the agent'],
   [11, 'panel-src/__tests__/setup.test.jsx', 'regression: a pause always offers a way out (%s)'],
-  [11, 'tests/profile-session.test.cjs', 'sign-in saves the replacement credential and resumes the paused setup sync'],
+  [11, 'tests/profile-session.test.cjs', 'sign-in by someone who may connect the agent saves the replacement credential and resumes the paused setup sync'],
   [12, 'tests/managed-setup-publish.test.cjs', 'regression: extension status picks up a newer version from local distribution answers'],
   [13, 'tests/reauthorize-recovery.test.cjs', 'regression: a person with no panel session reaches the agent login through the sign-in, and the grant is replaced with no manual step'],
 ];

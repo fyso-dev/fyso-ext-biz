@@ -19,6 +19,7 @@ const execFileAsync = promisify(execFile);
 const auth = require('./auth.cjs');
 const pendingTeams = require('./managed-teams-pending.cjs');
 const {writePrivate} = require('./atomic-write.cjs');
+const {allows} = require('./department-capabilities.cjs');
 
 // Linux start ticks and boot ID distinguish a reused PID. Where procfs is
 // unavailable, an existing PID is conservatively treated as the owner.
@@ -758,22 +759,44 @@ function setup({env = process.env, root = process.cwd(), access, store, run = de
   }
 
   /**
-   * The person signed in again: keep the new grant for the distribution commands and, when the sync was paused (whatever
-   * the reason; a frozen project is not a pause), resume it. The caller runs `sync()` afterwards. Returns whether it was paused.
+   * A person signed in again while the sync is paused or the project is frozen. Their grant replaces the project's only
+   * when it is good: its own access report is not frozen, not asking to reauthorize, and grants `action:biz:connect-agent`
+   * (only someone who could press Connect for the agent may replace the project's grant). Otherwise, or when the report
+   * cannot be read, the stored grant and the state stay as they are. The caller runs `sync()` afterwards, whose unfreeze
+   * path restores a frozen project. Returns whether the grant was adopted.
    */
-  function reauthorized(grant) {
-    const state = readState(env);
-    if (state.frozen) return false;
-    // An extension update left its team sync waiting for this grant: the new one is kept too (even if the setup is not
-    // connected yet, or the sync would reuse the old grant and stay pending), and the delivery resumes.
-    const waiting = pendingTeams.read(env)?.grant === 'profile';
-    const paused = state.connected && state.paused;
-    if (!paused && !waiting) return false;
-    store.saveProfile(grant);
-    if (!paused) return false;
-    save({paused: null});
-    notify('reconnected', 'Biz connection renewed; syncing again.');
-    return true;
+  async function reauthorized(grant) {
+    let release;
+    try { release = setupLock(); } catch (error) {
+      if (error.message === 'busy') return false;
+      throw error;
+    }
+    try {
+      const state = readState(env);
+      // An extension update left its team sync waiting for this grant: the new one is kept too (even if the setup is not
+      // connected yet, or the sync would reuse the old grant and stay pending), and the delivery resumes.
+      const waiting = pendingTeams.read(env)?.grant === 'profile';
+      const paused = state.connected && state.paused;
+      const frozen = state.frozen === true;
+      // Frozen without a connection (nothing to check the grant against) keeps nothing, as before.
+      if (frozen && !state.connected) return false;
+      if (!paused && !frozen) {
+        if (!waiting || !grant?.accessToken) return false;
+        store.saveProfile(grant);
+        return false;
+      }
+      if (!grant?.accessToken) return false;
+      let report;
+      try {
+        access.invalidate?.(grant.accessToken);
+        report = await readReport(grant.accessToken);
+      } catch { return false; }
+      if (report.frozen === true || report.reauthorizeRequired === true || !allows(report.capabilities, 'action:biz:connect-agent')) return false;
+      store.saveProfile(grant);
+      save({paused: null});
+      notify('reconnected', state.frozen ? 'Biz connection renewed; checking the access again.' : 'Biz connection renewed; syncing again.');
+      return true;
+    } finally { release(); }
   }
 
   /** Names of the secrets the distribution delivered: the keys of its (encrypted) file, plus what earlier plans listed. */
@@ -861,6 +884,9 @@ function setup({env = process.env, root = process.cwd(), access, store, run = de
     if (state.noAccess) save({noAccess: false});
     if (report.frozen) {
       if (state.frozen && !(state.pendingSecrets || []).length) return {status: 'frozen', changed: false};
+      // A frozen answer right after an empty one for a project that had access is more likely Biz's own fault than a
+      // revocation: pause once and freeze only when the next sync is told the same.
+      if (!state.frozen && state.version && state.paused?.reason === 'unexpected_empty_response') return pause('frozen_unconfirmed');
       return {status: 'frozen', changed: true, ...freeze()};
     }
     if (suspicious(report, state)) return pause('unexpected_empty_response');
