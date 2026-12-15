@@ -523,6 +523,7 @@
     "loading": "Cargando…",
     "noAccess": "Todavía no tenés acceso al setup de la organización. Pedile a un administrador que te agregue a un departamento en Fyso Biz.",
     "frozen": "Tu acceso fue revocado: este proyecto es de solo lectura y se quitaron los secretos entregados por el setup.",
+    "frozenRecover": "Un administrador de Fyso Biz puede volver a iniciar sesión en el panel, o usar Desconectar y luego Conectar con una cuenta que tenga acceso.",
     "secretsPending": "Los secretos de la configuración todavía no están cifrados para la clave de esta instalación, por eso no se instalaron: {{names}}. Llegarán solos cuando la persona administradora publique de nuevo.",
     "paused": "La sincronización está en pausa: {{reason}}. No se cambió nada.",
     "connected": "Conectado. Setup {{version}} aplicado.",
@@ -650,6 +651,7 @@
       "not_connected": "Fyso Biz no está conectado",
       "biz_unreachable": "no se pudo consultar Fyso Biz",
       "unexpected_empty_response": "Fyso Biz respondió algo inesperado",
+      "frozen_unconfirmed": "Fyso Biz informó un acceso revocado justo después de una respuesta inesperada; se está confirmando antes de dejar el proyecto en solo lectura",
       "other": "motivo desconocido"
     },
     "noticePaused": "Sincronización en pausa: {{reason}}. No se cambió nada.",

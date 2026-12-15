@@ -443,21 +443,26 @@ test('forUser finds the latest live session of a web user, for hosts that never 
   assert.equal((await profiles.forUser('person-1')), null);
 });
 
-test('signing in again after a paused sync clears the pause and starts a sync; a normal sign-in does neither', async () => {
-  for (const resumed of [true, false]) {
-    const calls = [];
-    const managedSetup = {status: () => ({connected: true}), reauthorized: grant => { calls.push(['reauthorized', grant.accessToken]); return resumed; },
+test('signing in again offers the grant to the setup after the response; only an adopted grant starts a sync', async () => {
+  for (const adopted of [true, false, 'throws']) {
+    const calls = [], invalidated = [];
+    const managedSetup = {status: () => ({connected: true}),
+      reauthorized: async grant => {
+        calls.push(['reauthorized', grant.accessToken, typeof grant.ref]);
+        if (adopted === 'throws') throw Error('boom');
+        return adopted;
+      },
       sync: async () => { calls.push(['sync']); return {status: 'noop'}; }};
     const auth = {async beginProfile() { return {state: 's', url: 'https://biz.test/oauth/authorize?state=s'}; },
       async finishProfile() { return {accessToken: 'renewed', expiresAt: Date.now() + 3600000}; }};
-    const p = profileSessions({env, auth, managedSetup, access: {async identity() { return {subject: 'person-1'}; }}});
+    const p = profileSessions({env, auth, managedSetup, access: {async identity() { return {subject: 'person-1'}; }, invalidate: token => invalidated.push(token)}});
     const login = await invoke(p, request('/profile/login', 'person-1', {method: 'POST'}));
     const cb = await invoke(p, request('/profile/callback?state=s&code=c', 'person-1', {cookie: login.headers['Set-Cookie'].split(';')[0]}));
     assert.equal(cb.status, 303);
-    assert.deepEqual(calls, [['reauthorized', 'renewed']], 'the pause is cleared before the redirect; the sync waits for the response');
-    await new Promise(resolve => setImmediate(resolve));
-    await new Promise(resolve => setImmediate(resolve));
-    assert.deepEqual(calls, resumed ? [['reauthorized', 'renewed'], ['sync']] : [['reauthorized', 'renewed']]);
+    assert.deepEqual(calls, [], 'nothing runs before the response: the grant is checked against Biz afterwards');
+    for (let i = 0; i < 4; i++) await new Promise(resolve => setImmediate(resolve));
+    assert.deepEqual(calls, adopted === true ? [['reauthorized', 'renewed', 'string'], ['sync']] : [['reauthorized', 'renewed', 'string']]);
+    assert.ok(invalidated.includes('renewed'));
   }
 });
 
@@ -607,27 +612,51 @@ test('forUser skips a newer short-lived session and returns the older live sessi
   assert.ok(renewed && renewed.accessToken !== 'access-1');
 });
 
-test('sign-in saves the replacement credential and resumes the paused setup sync', async t => {
+test('sign-in by someone who may connect the agent saves the replacement credential and resumes the paused setup sync', async t => {
   const h = harness(t);
   h.connect({version: 'v2', etag: h.biz.etag});
   h.biz.revoke('profile-token');
   assert.deepEqual(await h.managed.sync(), {status: 'paused', reason: 'reauthorize_required'});
   h.biz.publish('v3');
+  // The signing-in person is an administrator; the sync that follows reads their grant as an ordinary member (no publishing).
+  h.biz.person('access-1', {scenario: 'admin'});
 
-  // Observe completion of the real sync triggered by the callback.
+  // Observe completion of the real reauthorization and sync triggered after the callback.
   let sync;
-  const managedSetup = {...h.managed, sync() { return sync = h.managed.sync(); }};
+  const managedSetup = {...h.managed,
+    async reauthorized(grant) { const adopted = await h.managed.reauthorized(grant); h.biz.person('access-1', {scenario: 'member'}); return adopted; },
+    sync() { return sync = h.managed.sync(); }};
   const {begin} = browserLogin(h, 'person-1', managedSetup);
   const callback = await begin();
   assert.equal((await callback()).status, 303);
-  assert.equal(h.managed.status().paused, null);
-  assert.equal(h.project.readProfileGrant().accessToken, 'access-1');
   assert.equal(sync, undefined);
-  await new Promise(resolve => setImmediate(resolve));
+  for (let i = 0; i < 200 && !sync; i++) await new Promise(resolve => setImmediate(resolve));
   assert.ok(sync, 'the callback scheduled a sync');
   assert.equal((await sync).status, 'applied');
+  assert.equal(h.managed.status().paused, null);
+  assert.equal(h.project.readProfileGrant().accessToken, 'access-1');
   assert.equal(h.biz.last('report').token, 'access-1');
   assert.equal(h.project.readState().version, 'v3');
+});
+
+test('sign-in by someone who may not connect the agent leaves the stored credential and the pause alone', async t => {
+  const h = harness(t);
+  h.connect({version: 'v2', etag: h.biz.etag});
+  h.biz.revoke('profile-token');
+  assert.deepEqual(await h.managed.sync(), {status: 'paused', reason: 'reauthorize_required'});
+  h.biz.person('access-1', {scenario: 'member'});
+  let adopted = null, sync = false;
+  const managedSetup = {...h.managed,
+    async reauthorized(grant) { return adopted = await h.managed.reauthorized(grant); },
+    sync() { sync = true; return h.managed.sync(); }};
+  const {begin} = browserLogin(h, 'person-1', managedSetup);
+  assert.equal((await (await begin())()).status, 303);
+  for (let i = 0; i < 200 && adopted === null; i++) await new Promise(resolve => setImmediate(resolve));
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(adopted, false);
+  assert.equal(sync, false);
+  assert.equal(h.managed.status().paused.reason, 'reauthorize_required');
+  assert.notEqual(h.project.readProfileGrant().accessToken, 'access-1');
 });
 
 test('OAuth denial and credentials with less than a second of life cannot start a session', async t => {

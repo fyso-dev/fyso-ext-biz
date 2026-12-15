@@ -213,6 +213,8 @@ function subdomainOf(host, domain) {
   return hostLabel.test(sub) ? sub : null;
 }
 
+const FROZEN_TEXT = 'This project is read-only: its Fyso Biz access was revoked. A Fyso Biz administrator can sign in to the panel again, or Disconnect and Connect on the Fyso Biz page.';
+
 /** A navigation to `/` gets an actionable state page; API requests keep the bare status. */
 function stateRedirect(res, root, env, {sub, method, path, error, reply, status}) {
   if (method !== 'GET' || path !== '/') return reply(status);
@@ -242,6 +244,8 @@ function hasPanelPermission(report, {entryOnly, method, path, permission}) {
 
 function projectPolicy({env = process.env, profiles, native, access = projectAccess({env}), root = process.cwd(), now = Date.now} = {}) {
   let appHosts = null, appHostsAt = 0;
+  // The refusal of a frozen project says why, so the panel or the app can show it instead of a bare 403.
+  const frozenReply = res => res.writeHead(403, {'Cache-Control': 'no-store', 'Content-Type': 'text/plain; charset=utf-8', 'X-Fyso-Denied-Reason': 'project_frozen'}).end(FROZEN_TEXT);
   const hostCapability = sub => {
     if (!appHosts || now() - appHostsAt > APPS_TTL) { appHosts = appHostsOf(root, env.FYSO_WEB_DOMAIN); appHostsAt = now(); }
     return frameworkHosts.get(sub) ?? appHosts.get(sub) ?? null;
@@ -284,7 +288,7 @@ function projectPolicy({env = process.env, profiles, native, access = projectAcc
     }
     try {
       const report = await reportOf(access, session.accessToken);
-      if (report.frozen === true || isFrozen(env)) return reply(!login && read.has(method) ? 204 : 403);
+      if (report.frozen === true || isFrozen(env)) return !login && read.has(method) ? reply(204) : frozenReply(res);
       // The agent's grant expires with the person's own panel session, and Biz asks both to authorize again. A bare 403 here
       // would leave nowhere to go: the panel's sign-in (manual, as for the panel itself) renews the session, then this opens.
       if (login && report.reauthorizeRequired && method === 'GET' && path === '/login') {
@@ -316,7 +320,7 @@ function projectPolicy({env = process.env, profiles, native, access = projectAcc
       // A frozen project (the person lost access) is read-only, as the `cuidado` preset: Biz says so
       // (`frozen`) or the last sync recorded it, so it holds while Biz cannot be reached.
       // Biz sends `capabilities: []` when frozen, so reads are allowed here without them.
-      if (report.frozen === true || isFrozen(env)) return reply(read.has(method) ? 204 : 403);
+      if (report.frozen === true || isFrozen(env)) return read.has(method) ? reply(204) : frozenReply(res);
       if (report.reauthorizeRequired) {
         if (method !== 'GET' || path !== '/') return reply(403);
         // Automatic sign-in would see the old cookie and return here again. Show the reconnect form.

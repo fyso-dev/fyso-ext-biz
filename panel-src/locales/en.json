@@ -523,6 +523,7 @@
     "loading": "Loading…",
     "noAccess": "You do not have access to the organization's setup yet. Ask an administrator to add you to a department in Fyso Biz.",
     "frozen": "Your access was revoked: this project is read-only and the secrets delivered by the setup were removed.",
+    "frozenRecover": "A Fyso Biz administrator can sign in to the panel again, or use Disconnect and then Connect with an account that has access.",
     "secretsPending": "The setup's secrets are not encrypted for this installation's key yet, so they were not installed: {{names}}. They arrive automatically once the administrator publishes again.",
     "paused": "Sync is paused: {{reason}}. Nothing was changed.",
     "connected": "Connected. Setup {{version}} applied.",
@@ -650,6 +651,7 @@
       "not_connected": "Fyso Biz is not connected",
       "biz_unreachable": "Fyso Biz could not be reached",
       "unexpected_empty_response": "Fyso Biz sent an unexpected answer",
+      "frozen_unconfirmed": "Fyso Biz reported revoked access right after an unexpected answer; it is being confirmed before the project becomes read-only",
       "other": "unknown reason"
     },
     "noticePaused": "Sync paused: {{reason}}. Nothing was changed.",

@@ -22,8 +22,9 @@ const CHECK_TONE = (value:string) => /^(ok|passed|pass|success)$/i.test(value) ?
 const CHECK_GLYPH = (value:string) => /^(ok|passed|pass|success)$/i.test(value) ? "✓" : /^(failed|error)$/i.test(value) ? "×" : "·";
 
 const NOTICES_SHOWN = 5;
-// Pause reasons currently written by managed-setup.cjs. Sign-in clears all four for a connected, unfrozen project.
-const SIGN_IN_PAUSES = new Set(["reauthorize_required", "not_connected", "biz_unreachable", "unexpected_empty_response"]);
+// Pause reasons currently written by managed-setup.cjs. Sign-in clears all five for a connected, unfrozen project
+// when the person who signs in may connect the agent.
+const SIGN_IN_PAUSES = new Set(["reauthorize_required", "not_connected", "biz_unreachable", "unexpected_empty_response", "frozen_unconfirmed"]);
 
 const post = async (op:string, body?:object) => {
   const response = await fetch(`/api/ext/biz/profile/setup/${op}`, {method:"POST", headers:{"Content-Type":"application/json"}, body:JSON.stringify(body ?? {})});
@@ -201,7 +202,7 @@ export function Setup({access}:{access:BizAccess|null|undefined}) {
       </p>}
     </div>
     {status.noAccess && <Notice tone="warn">{t("setup.noAccess")}</Notice>}
-    {status.frozen && <Notice tone="down">{t("setup.frozen")}</Notice>}
+    {status.frozen && <Notice tone="down">{t("setup.frozen")} {t("setup.frozenRecover")}</Notice>}
     {(status.secretsPending?.length ?? 0) > 0 && <Notice tone="warn">{t("setup.secretsPending", {names:status.secretsPending!.join(", ")})}</Notice>}
     {status.teamSyncPending && <TeamSyncPendingNotice pending={status.teamSyncPending} />}
     {canReauthorize && <Reauthorize expired={needsReauth} />}

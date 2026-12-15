@@ -4,6 +4,7 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 const {projectPolicy} = require('../extensions/biz/project-policy.cjs');
+const {writeState} = require('../extensions/biz/managed-setup.cjs');
 const {harness} = require('./helpers/index.cjs');
 const {expandCapabilities, inventoryOf} = require('../extensions/biz/department-capabilities.cjs');
 
@@ -412,6 +413,35 @@ test('a frozen project allows reads on app hosts and refuses writes', async () =
   assert.equal(await check(frozen.handler, '/', {host: 'omb.project.test'}), 204);
   assert.equal(await check(frozen.handler, '/api/chat', {host: 'omb.project.test', method: 'POST'}), 403);
   assert.equal(await check(frozen.handler, '/login', {host: 'biz.project.test'}), 403);
+});
+
+test('a request refused only because the project is frozen says why; other refusals stay bare', async () => {
+  const seen = [];
+  const ask = (handler, path, {host = 'omb.project.test', method = 'GET'} = {}) => handler(
+    {headers: {'remote-user': 'ana', 'remote-groups': 'acme', 'x-fyso-policy-host': host, 'x-fyso-policy-path': path, 'x-forwarded-method': method}},
+    {writeHead: (status, headers) => ({end: body => { seen.push({status, headers, body}); return status; }})});
+  const frozen = hostPolicy({report: {capabilities: ['app:panel', 'app:omb'], frozen: true, admin: false, departments: [], policy: null}});
+  assert.equal(await ask(frozen.handler, '/api/chat', {method: 'POST'}), 403);
+  assert.equal(seen.at(-1).headers['X-Fyso-Denied-Reason'], 'project_frozen');
+  assert.equal(seen.at(-1).headers['Cache-Control'], 'no-store');
+  assert.match(seen.at(-1).body, /read-only.*Disconnect and Connect/);
+  // The local freeze flag does too, whatever the person's own report grants; reads still pass.
+  const data = fs.mkdtempSync(path.join(os.tmpdir(), 'frozen-policy-'));
+  try {
+    const localEnv = {...env, FYSO_DATA: data, FYSO_HTTP_PORT: '8080'};
+    writeState(localEnv, {connected: true, frozen: true});
+    const local = projectPolicy({env: localEnv, root: projectRoot(),
+      profiles: {current: () => ({accessToken: 'person'})},
+      access: {report: async () => ({capabilities: ['app:panel', 'app:omb'], admin: false, departments: [], policy: null})}});
+    assert.equal(await ask(local, '/api/chat', {method: 'POST'}), 403);
+    assert.equal(seen.at(-1).headers['X-Fyso-Denied-Reason'], 'project_frozen');
+    assert.equal(await ask(local, '/'), 204);
+  } finally { fs.rmSync(data, {recursive: true, force: true}); }
+  // The panel host, and a refusal that has nothing to do with the freeze, stays a bare 403.
+  const open = hostPolicy({report: {capabilities: ['app:panel'], admin: false, departments: [], policy: null}});
+  assert.equal(await ask(open.handler, '/api/chat', {method: 'POST'}), 403);
+  assert.equal(seen.at(-1).headers['X-Fyso-Denied-Reason'], undefined);
+  assert.equal(seen.at(-1).body, undefined);
 });
 
 test('extension and project apps map their url host to app:<id>', async () => {

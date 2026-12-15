@@ -480,19 +480,19 @@ function profileSessions({env = process.env, auth = store({env}), access = proje
       accessLifetime: token.lifetime, endsAt, lastSeenAt: now()});
     sessions.set(session.index, session);
     if (token.refreshToken) persist(session);
-    // A sync paused because the credential expired resumes with the new one: the pause is cleared before the
-    // response, the sync itself runs right after it (the panel only needs the state to refresh).
-    // The kept grant is this session's from now on (`ref`): the session renews through it.
-    let resume = false;
-    try { resume = setupOf().reauthorized?.(Object.defineProperty(token, 'ref', {value: session.index})) === true; } catch { /* the sign-in itself succeeded */ }
+    // A sync paused (or a frozen project) is resumed with the new grant, once the response is out: the grant only
+    // replaces the project's when Biz says this person may connect the agent (managed-setup `reauthorized`), then the
+    // sync runs. The kept grant is this session's from now on (`ref`): the session renews through it.
+    const grant = Object.defineProperty(token, 'ref', {value: session.index});
     return {
       cookie: sessionSetCookie(secret, endsAt - now()),
       after: () => {
         // A team sync an extension update left waiting for this consent runs once the grant is kept (never twice, never blocking).
         const deliverPending = () => { try { require('./managed-teams-pending.cjs').resume({env}); } catch { /* the sync workflow delivers it */ } };
-        if (!resume) return deliverPending();
         setImmediate(async () => {
-          try { await setupOf().sync(); } catch { /* sync records its own failures */ }
+          try {
+            if (await setupOf().reauthorized?.(grant) === true) await setupOf().sync();
+          } catch { /* the sign-in itself succeeded; sync records its own failures */ }
           finally { access.invalidate?.(token.accessToken); }
           deliverPending();
         });
