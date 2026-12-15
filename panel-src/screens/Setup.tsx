@@ -10,7 +10,7 @@ type Added = {added:string[]; removed:string[]};
 type Changes = Added & {modified:string[]};
 type PublishPreview = {version:string|null; base?:string|null; changed:boolean; uncommitted_changes?:boolean; blocked?:boolean; error?:string; files?:Changes; files_count?:number; bots?:Changes & {moved?:{name:string; team:string}[]}; extensions?:Added;
   mcp_servers?:Added; secrets?:string[]; recipients?:{count:number; changed:boolean}; framework?:string|null; checks:Record<string,string>; digest:string};
-type SetupStatus = {connected:boolean; account?:{name?:string; organization?:string}; selfPublished?:string|null; frozen:boolean; secretsPending?:string[]; noAccess?:boolean; remoteFrozen?:boolean; paused:{reason:string}|null; publishPaused?:{files?:string[]}|null; version:string|null; appliedAt:string|null; notices:{at:string; kind:string; text:string; count?:number}[]; bizVersion?:string|null; shownVersion?:string|null; admin:boolean; offered:{version:string}|null; teamSyncPending?:TeamSyncPending|null};
+type SetupStatus = {connected:boolean; account?:{name?:string; organization?:string}; selfPublished?:string|null; frozen:boolean; secretsPending?:string[]; noAccess?:boolean; remoteFrozen?:boolean; paused:{reason:string; repo?:string}|null; connection?:{subject:string; email:string|null; name:string|null; at:string|null}|null; publishPaused?:{files?:string[]}|null; version:string|null; appliedAt:string|null; notices:{at:string; kind:string; text:string; count?:number}[]; bizVersion?:string|null; shownVersion?:string|null; admin:boolean; offered:{version:string}|null; teamSyncPending?:TeamSyncPending|null};
 
 /** The team sync an extension update left waiting for a grant's reauthorization (managed-teams-pending.cjs). `login` is the agent connection's address. */
 type TeamSyncPending = {reason:string; grant:"agent"|"profile"; since:string; action:string; login?:string};
@@ -22,8 +22,9 @@ const CHECK_TONE = (value:string) => /^(ok|passed|pass|success)$/i.test(value) ?
 const CHECK_GLYPH = (value:string) => /^(ok|passed|pass|success)$/i.test(value) ? "✓" : /^(failed|error)$/i.test(value) ? "×" : "·";
 
 const NOTICES_SHOWN = 5;
-// Pause reasons currently written by managed-setup.cjs. Sign-in clears all five for a connected, unfrozen project
-// when the person who signs in may connect the agent.
+// Pause reasons currently written by managed-setup.cjs. Sign-in clears these five for a connected, unfrozen project
+// when the person who signs in may connect the agent. `setup_not_in_biz` is not one: it is fixed in the project's
+// distribution.yaml, not by signing in.
 const SIGN_IN_PAUSES = new Set(["reauthorize_required", "not_connected", "biz_unreachable", "unexpected_empty_response", "frozen_unconfirmed"]);
 
 const post = async (op:string, body?:object) => {
@@ -196,17 +197,26 @@ export function Setup({access}:{access:BizAccess|null|undefined}) {
         {status.account?.organization && <> · {status.account.organization}</>}
       </p>
       {status.admin && <p className="hint">{t("setup.accountAdmin")}</p>}
+      {status.connection && <p className="hint">{t("setup.connectionOwner", {who:[status.connection.name, status.connection.email].filter(Boolean).join(" · ") || status.connection.subject})}
+        {status.connection.at && <> · {t("setup.connectionSince")} <RelTime at={status.connection.at} /></>}</p>}
       {!status.admin && access.departments.length > 0 && <p className="hint">
         {access.departments.map(department => department.role?.name
           ? `${department.name} (${department.role.name})` : department.name).join(", ")}
       </p>}
     </div>
     {status.noAccess && <Notice tone="warn">{t("setup.noAccess")}</Notice>}
-    {status.frozen && <Notice tone="down">{t("setup.frozen")} {t("setup.frozenRecover")}</Notice>}
+    {status.frozen && <Notice tone="down">
+      <span>{t("setup.frozen")} {t("setup.frozenRecover")}</span>
+      <form method="post" action="/api/ext/biz/profile/login?consent=1" target="_top" className="connector-actions">
+        <button type="submit" className="btn btn-sm btn-pri">{t("setup.reconnect")}</button>
+      </form>
+    </Notice>}
     {(status.secretsPending?.length ?? 0) > 0 && <Notice tone="warn">{t("setup.secretsPending", {names:status.secretsPending!.join(", ")})}</Notice>}
     {status.teamSyncPending && <TeamSyncPendingNotice pending={status.teamSyncPending} />}
     {canReauthorize && <Reauthorize expired={needsReauth} />}
-    {status.paused && !(canReauthorize && needsReauth) && <Notice tone="warn">{t("setup.paused", {reason:reason(status.paused.reason)})}</Notice>}
+    {status.paused && !(canReauthorize && needsReauth) && <Notice tone="warn">{status.paused.reason === "setup_not_in_biz"
+      ? t("setup.notInBiz", {repo:status.paused.repo || t("setup.notInBizRepo")})
+      : t("setup.paused", {reason:reason(status.paused.reason)})}</Notice>}
     {status.publishPaused && <Notice tone="warn">{t("setup.publishPaused", {files:(status.publishPaused.files ?? []).join(", ")})}</Notice>}
     {message && (!reauth || status.frozen) && <Notice tone={message.ok ? "ok" : "down"}>{message.text}</Notice>}
     {status.connected
