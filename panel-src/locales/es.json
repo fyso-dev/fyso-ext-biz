@@ -527,6 +527,7 @@
     "secretsPending": "Los secretos de la configuración todavía no están cifrados para la clave de esta instalación, por eso no se instalaron: {{names}}. Llegarán solos cuando la persona administradora publique de nuevo.",
     "paused": "La sincronización está en pausa: {{reason}}. No se cambió nada.",
     "notInBiz": "El setup de este proyecto se publicó en {{repo}} en lugar de Fyso Biz, por eso Fyso Biz no lo tiene. Para corregirlo, poné `repo: biz` en project/distribution.yaml y publicá de nuevo. No se cambió nada.",
+    "unfreezePending": "Fyso Biz informa que el acceso volvió; el proyecto sigue en solo lectura hasta que la próxima sincronización lo confirme.",
     "notInBizRepo": "otro repositorio",
     "connectionOwner": "Este proyecto sincroniza con la conexión de {{who}}",
     "connectionSince": "guardada",

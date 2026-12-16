@@ -10,14 +10,14 @@ type Added = {added:string[]; removed:string[]};
 type Changes = Added & {modified:string[]};
 type PublishPreview = {version:string|null; base?:string|null; changed:boolean; uncommitted_changes?:boolean; blocked?:boolean; error?:string; files?:Changes; files_count?:number; bots?:Changes & {moved?:{name:string; team:string}[]}; extensions?:Added;
   mcp_servers?:Added; secrets?:string[]; recipients?:{count:number; changed:boolean}; framework?:string|null; checks:Record<string,string>; digest:string};
-type SetupStatus = {connected:boolean; account?:{name?:string; organization?:string}; selfPublished?:string|null; frozen:boolean; secretsPending?:string[]; noAccess?:boolean; remoteFrozen?:boolean; paused:{reason:string; repo?:string}|null; connection?:{subject:string; email:string|null; name:string|null; at:string|null}|null; publishPaused?:{files?:string[]}|null; version:string|null; appliedAt:string|null; notices:{at:string; kind:string; text:string; count?:number}[]; bizVersion?:string|null; shownVersion?:string|null; admin:boolean; offered:{version:string}|null; teamSyncPending?:TeamSyncPending|null};
+type SetupStatus = {connected:boolean; account?:{name?:string; organization?:string}; selfPublished?:string|null; frozen:boolean; unfreezePending?:boolean; secretsPending?:string[]; noAccess?:boolean; remoteFrozen?:boolean; paused:{reason:string; repo?:string}|null; connection?:{subject:string; email:string|null; name:string|null; at:string|null}|null; publishPaused?:{files?:string[]}|null; version:string|null; appliedAt:string|null; notices:{at:string; kind:string; text:string; count?:number}[]; bizVersion?:string|null; shownVersion?:string|null; admin:boolean; offered:{version:string}|null; teamSyncPending?:TeamSyncPending|null};
 
 /** The team sync an extension update left waiting for a grant's reauthorization (managed-teams-pending.cjs). `login` is the agent connection's address. */
 type TeamSyncPending = {reason:string; grant:"agent"|"profile"; since:string; action:string; login?:string};
 
 const KINDS:ChangeKind[] = ["added", "modified", "removed"];
 const NOTICE_TONE:Record<string, string> = {connected:"ok", reconnected:"ok", applied:"ok", published:"ok", unfrozen:"ok", publish_failed:"down", failed:"down", frozen:"down",
-  paused:"warn", merge_conflict:"warn", setup_not_installed:"warn"};
+  paused:"warn", unfreeze_pending:"warn", merge_conflict:"warn", setup_not_installed:"warn"};
 const CHECK_TONE = (value:string) => /^(ok|passed|pass|success)$/i.test(value) ? "pill-ok" : /^(failed|error)$/i.test(value) ? "pill-down" : "pill-unk";
 const CHECK_GLYPH = (value:string) => /^(ok|passed|pass|success)$/i.test(value) ? "✓" : /^(failed|error)$/i.test(value) ? "×" : "·";
 
@@ -165,6 +165,7 @@ export function Setup({access}:{access:BizAccess|null|undefined}) {
       return withDetail(t("setup.errors.publish_failed"), n.text.replace(/^Could not publish:\s*/, ""));
     }
     if (n.kind === "reconnected") return t("setup.noticeReconnected");
+    if (n.kind === "unfreeze_pending") return t("setup.unfreezePending");
     return diagnostic(n.text);
   };
   const version = status.shownVersion ?? status.version;
@@ -205,12 +206,14 @@ export function Setup({access}:{access:BizAccess|null|undefined}) {
       </p>}
     </div>
     {status.noAccess && <Notice tone="warn">{t("setup.noAccess")}</Notice>}
+    {/* While Biz's answer that access is back is being confirmed, the recovery steps would contradict the hint below. */}
     {status.frozen && <Notice tone="down">
-      <span>{t("setup.frozen")} {t("setup.frozenRecover")}</span>
-      <form method="post" action="/api/ext/biz/profile/login?consent=1" target="_top" className="connector-actions">
+      <span>{t("setup.frozen")} {!status.unfreezePending && t("setup.frozenRecover")}</span>
+      {!status.unfreezePending && <form method="post" action="/api/ext/biz/profile/login?consent=1" target="_top" className="connector-actions">
         <button type="submit" className="btn btn-sm btn-pri">{t("setup.reconnect")}</button>
-      </form>
+      </form>}
     </Notice>}
+    {status.frozen && status.unfreezePending && <Notice tone="info">{t("setup.unfreezePending")}</Notice>}
     {(status.secretsPending?.length ?? 0) > 0 && <Notice tone="warn">{t("setup.secretsPending", {names:status.secretsPending!.join(", ")})}</Notice>}
     {status.teamSyncPending && <TeamSyncPendingNotice pending={status.teamSyncPending} />}
     {canReauthorize && <Reauthorize expired={needsReauth} />}

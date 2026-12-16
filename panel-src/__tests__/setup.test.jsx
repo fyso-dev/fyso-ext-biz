@@ -460,3 +460,14 @@ test('shows whose connection the project syncs with and since when, never a toke
   await mount();
   expect(document.body.textContent).toContain(t('setup.connectionOwner', { who: 'u-9' }));
 });
+
+test('a frozen project whose access is back says the next sync confirms it before writes work again', async () => {
+  serveStatus(status({ frozen: true, unfreezePending: true, bizVersion: null, offered: null }));
+  await mount();
+  expect(document.body.textContent).toContain(t('setup.unfreezePending'));
+  expect(document.body.textContent).toMatch(/solo lectura/);
+  // The recovery steps and the reconnect action would contradict "wait for the next sync".
+  expect(document.body.textContent).not.toContain(t('setup.frozenRecover'));
+  expect(screen.queryByRole('button', { name: t('setup.reconnect') })).toBeNull();
+  assertNoCodes();
+});
