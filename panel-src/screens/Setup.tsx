@@ -206,11 +206,12 @@ export function Setup({access}:{access:BizAccess|null|undefined}) {
       </p>}
     </div>
     {status.noAccess && <Notice tone="warn">{t("setup.noAccess")}</Notice>}
+    {/* While Biz's answer that access is back is being confirmed, the recovery steps would contradict the hint below. */}
     {status.frozen && <Notice tone="down">
-      <span>{t("setup.frozen")} {t("setup.frozenRecover")}</span>
-      <form method="post" action="/api/ext/biz/profile/login?consent=1" target="_top" className="connector-actions">
+      <span>{t("setup.frozen")} {!status.unfreezePending && t("setup.frozenRecover")}</span>
+      {!status.unfreezePending && <form method="post" action="/api/ext/biz/profile/login?consent=1" target="_top" className="connector-actions">
         <button type="submit" className="btn btn-sm btn-pri">{t("setup.reconnect")}</button>
-      </form>
+      </form>}
     </Notice>}
     {status.frozen && status.unfreezePending && <Notice tone="info">{t("setup.unfreezePending")}</Notice>}
     {(status.secretsPending?.length ?? 0) > 0 && <Notice tone="warn">{t("setup.secretsPending", {names:status.secretsPending!.join(", ")})}</Notice>}

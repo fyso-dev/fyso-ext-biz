@@ -26,6 +26,8 @@ const STATE = 'setup.json';
 const NOTICES = 20;
 // A failed lookup of the connection owner is not repeated for this long (the sync runs every 15 minutes).
 const CONNECTION_RETRY_MS = 60 * 60 * 1000;
+// The second answer that lifts a freeze comes at least this long after the first.
+const UNFREEZE_MIN_MS = 60 * 1000;
 const SECRETS_FILE = 'state/dist/secrets.sops.yaml';
 const NAME = /^[A-Za-z_][A-Za-z0-9_]{0,127}$/;
 const ID = /^[a-z][a-z0-9-]{1,30}$/;
@@ -283,8 +285,9 @@ function setup({env = process.env, root = process.cwd(), access, store, run = de
   }
 
   /** The access report, refusing the answers a change must never rest on. */
-  async function readReport(bearer) {
-    const report = await access.report(bearer);
+  async function readReport(bearer, {fresh = false} = {}) {
+    // `fresh`: a new answer from Biz, never one cached or the stale one served when the read fails.
+    const report = await access.report(bearer, ...(fresh ? [{fresh: true}] : []));
     if (report.reauthorizeRequired) throw Error('reauthorize_required');
     return report;
   }
@@ -322,6 +325,8 @@ function setup({env = process.env, root = process.cwd(), access, store, run = de
   }
 
   async function preview({register = true} = {}) {
+    // Only the sync lifts a freeze, after two fresh answers: a preview or an apply never does, whatever the report says.
+    if (readState(env).frozen === true) throw Error('frozen');
     const bearer = await token();
     const report = await readReport(bearer);
     // Biz also answers `frozen` to someone who never had access: that is "no access yet", not a revocation.
@@ -531,6 +536,7 @@ function setup({env = process.env, root = process.cwd(), access, store, run = de
 
   /** Confirm: what the person saw is what is applied, or nothing is. */
   async function apply({digest}) {
+    if (readState(env).frozen === true) throw Error('frozen');
     const current = await preview({register: false});
     if (!digest || current.digest !== digest) throw Error('preview_changed');
     const bearer = await token();
@@ -746,16 +752,21 @@ function setup({env = process.env, root = process.cwd(), access, store, run = de
     return typeof value === 'string' && value.trim() ? safeRepo(value.trim()) : null;
   }
 
-  /** The repository as shown to people: a URL loses its credentials, query and fragment; other forms (`gh:org/repo`, scp-like) stay. */
+  /** The repository as shown to people: a URL loses its credentials, query and fragment; an scp-like `user@host:org/repo` loses its user part; `gh:org/repo` stays. */
   function safeRepo(value) {
     let shown = value;
-    try {
-      const url = new URL(value);
-      if (url.username || url.password || url.search || url.hash) {
-        url.username = ''; url.password = ''; url.search = ''; url.hash = '';
-        shown = url.toString();
-      }
-    } catch { shown = value.replace(/\/\/[^/@\s]*@/, '//'); }
+    if (/^(?:https?|ssh|git|file|git\+ssh|ssh\+git):\/\//i.test(value)) {
+      try {
+        const url = new URL(value);
+        if (url.username || url.password || url.search || url.hash) {
+          url.username = ''; url.password = ''; url.search = ''; url.hash = '';
+          shown = url.toString();
+        }
+      } catch { shown = value.replace(/\/\/[^/@\s]*@/, '//'); }
+    } else {
+      // Not a URL: `gh:org/repo`, or the scp-like `user[:secret]@host:org/repo`, whose user part may be a token.
+      shown = value.replace(/^[^\s/@]+@/, '').replace(/\/\/[^/@\s]*@/, '//');
+    }
     return redactPaths(shown).slice(0, 200);
   }
 
@@ -924,7 +935,8 @@ function setup({env = process.env, root = process.cwd(), access, store, run = de
     let bearer, report;
     try {
       bearer = await token();
-      report = await readReport(bearer);
+      // While frozen, what lifts the freeze must be Biz's own, current answer: not a cached one, and not a failed read.
+      report = await readReport(bearer, {fresh: state.frozen === true});
     } catch (error) {
       return pause(pauseReason(error), error);
     }
@@ -961,6 +973,8 @@ function setup({env = process.env, root = process.cwd(), access, store, run = de
         notify('unfreeze_pending', 'Biz says access is back; the project stays read-only until the next sync confirms it.');
         return {status: 'frozen', changed: false, unfreezePending: true};
       }
+      // Two runs close together are one moment, not two confirmations: the first answer keeps its time.
+      if (now() - Date.parse(state.unfreezePending.at) < UNFREEZE_MIN_MS) return {status: 'frozen', changed: false, unfreezePending: true};
       // Access is back. Lifting the freeze only restores writes and removes nothing, so a missing setup does not hold it
       // (it used to: the project could never recover). Register the key again and take the setup as a first delivery.
       save({frozen: false, etag: null, pendingSecrets: [], frozenAt: null, restoreSecrets: true, unfreezePending: null});
@@ -970,7 +984,9 @@ function setup({env = process.env, root = process.cwd(), access, store, run = de
       // The key is public: register it with or without a setup, so a setup published later is encrypted for this installation.
       try { await access.registerRecipient(bearer, ageKey()); } catch { /* the next publish or sync registers it again */ }
     }
-    if (suspicious(report, state)) { const {reason, repo} = missingSetup(state); return pause(reason, undefined, {repo}); }
+    // The state as the unfreeze left it, not the one this run started with.
+    const current = readState(env);
+    if (suspicious(report, current)) { const {reason, repo} = missingSetup(current); return pause(reason, undefined, {repo}); }
     const result = {status: 'noop'};
     if (report.admin && isPublisher()) {
       try {

@@ -268,6 +268,7 @@ test('freeze: access revoked after a setup makes the project read-only and delet
   h.state.current = report({etag: 'e9'});
   assert.deepEqual(await h.s.sync(), {status: 'frozen', changed: false, unfreezePending: true});
   assert.equal(isFrozen(h.env), true);
+  h.state.clock += 61000;
   assert.equal((await h.s.sync()).status, 'applied');
   assert.equal(isFrozen(h.env), false);
 });
@@ -474,6 +475,7 @@ test('unfreeze: the setup is taken again although the version is current (the de
   assert.equal((await h.s.sync()).status, 'frozen');
   h.state.current = report({etag: 'e9'});
   await h.s.sync();
+  h.state.clock += 61000;
   h.calls.length = 0;
   assert.equal((await h.s.sync()).status, 'applied');
   assert.ok(h.calls.some(c => /dist:(add|update)/.test(c)), 'the secrets come back with the setup');
@@ -855,6 +857,7 @@ test('reauthorize: a frozen project takes a grant that may connect the agent, an
   assert.match(readState(h.env).notices.at(-1).text, /checking the access again/);
   h.state.current = report({etag: 'e3'});
   assert.equal((await h.s.sync()).unfreezePending, true);
+  h.state.clock += 61000;
   const result = await h.s.sync();
   assert.equal(result.status, 'applied');
   assert.equal(h.s.status().frozen, false);
@@ -1097,6 +1100,7 @@ test('regression: every pause and a frozen project have a reauthorize way out, f
     h.biz.person('renewed-profile', {scenario: 'member'});
     await h.managed.sync();
     assert.equal(h.managed.status().frozen, true);
+    h.clock.advance(61000);
     await h.managed.sync();
     assert.equal(h.managed.status().frozen, false);
     assert.equal(h.managed.status().notices.some(n => n.kind === 'unfrozen'), true);
@@ -1349,6 +1353,7 @@ test('sync: a frozen project whose access is back unfreezes even though Biz has 
     // The first answer is only noted; the second one lifts the freeze.
     assert.equal((await h.s.sync()).unfreezePending, true);
     assert.equal(isFrozen(h.env), true);
+    h.state.clock += 61000;
     const result = await h.s.sync();
     assert.deepEqual([result.status, result.reason, result.repo], ['paused', reason, repo]);
     // Writes are allowed again; nothing was applied, removed or delivered.
@@ -1399,7 +1404,8 @@ test('unfreeze: one answer is not enough; two consecutive explicit "not frozen" 
   assert.deepEqual(await h.s.sync(), {status: 'frozen', changed: false, unfreezePending: true});
   assert.deepEqual([h.s.status().frozen, h.s.status().unfreezePending], [true, true]);
   assert.equal(h.s.status().notices.at(-1).kind, 'unfreeze_pending');
-  // The second one unfreezes.
+  // The second one unfreezes, once a minute has passed since the first.
+  h.state.clock += 61000;
   assert.equal((await h.s.sync()).status, 'applied');
   assert.deepEqual([h.s.status().frozen, h.s.status().unfreezePending], [false, false]);
 
@@ -1413,6 +1419,7 @@ test('unfreeze: one answer is not enough; two consecutive explicit "not frozen" 
   h.state.current = report({etag: 'e9'});
   assert.equal((await h.s.sync()).unfreezePending, true);
   assert.equal(isFrozen(h.env), true);
+  h.state.clock += 61000;
   assert.equal((await h.s.sync()).status, 'applied');
 
   // An answer without the `frozen` flag confirms nothing, and resets the count.
@@ -1480,7 +1487,10 @@ test('sync: the distribution repository is shown without credentials, query or f
     ['https://github.com/fyso-dev/dist.git?token=s3cret#frag', 'https://github.com/fyso-dev/dist.git'],
     ["'ssh://deploy:pw@git.example.com/x/y.git'  # comment", 'ssh://git.example.com/x/y.git'],
     ['gh:fyso-dev/grupoauditor-dist', 'gh:fyso-dev/grupoauditor-dist'],
-    ['git@github.com:fyso-dev/dist.git', 'git@github.com:fyso-dev/dist.git'],
+    // scp-like: the user part (a token, or user:token) is dropped, not parsed as a URL scheme.
+    ['git@github.com:fyso-dev/dist.git', 'github.com:fyso-dev/dist.git'],
+    ['user:ghp_s3cret@github.com:fyso-dev/dist.git', 'github.com:fyso-dev/dist.git'],
+    ['ghp_s3cret@github.com:fyso-dev/dist.git', 'github.com:fyso-dev/dist.git'],
   ]) {
     const h = harness({plan: PLAN()});
     await h.s.apply({digest: (await h.s.preview()).digest});
@@ -1489,7 +1499,7 @@ test('sync: the distribution repository is shown without credentials, query or f
     const result = await h.s.sync();
     assert.equal(result.reason, 'setup_not_in_biz', written);
     assert.equal(result.repo, shown, written);
-    assert.doesNotMatch(JSON.stringify(readState(h.env)), /s3cret|pw@|user:|token=/, written);
+    assert.doesNotMatch(JSON.stringify(readState(h.env)), /s3cret|pw@|user:|token=|ghp_/, written);
   }
 });
 
@@ -1580,4 +1590,94 @@ test('status: a failed lookup of the connection owner is not repeated on every s
   assert.equal(lookups, 3);
   assert.equal(h.s.status().connection.subject, 'u-1');
   assert.equal(readState(h.env).connectionFailed, null);
+});
+
+test('unfreeze: a preview or a confirm never lifts a freeze, whatever Biz answers', async () => {
+  const h = harness({plan: PLAN()});
+  await h.s.apply({digest: (await h.s.preview()).digest});
+  h.state.current = report({frozen: true, capabilities: [], etag: 'f'});
+  assert.equal((await h.s.sync()).status, 'frozen');
+  // An answer without the flag, and an explicit "not frozen": neither is for the panel's connect flow to act on.
+  const {frozen, ...incomplete} = report({etag: 'e9'});
+  for (const answer of [incomplete, report({etag: 'e9'})]) {
+    h.state.current = answer;
+    h.calls.length = 0;
+    await assert.rejects(h.s.preview(), {message: 'frozen'});
+    await assert.rejects(h.s.apply({digest: 'anything'}), {message: 'frozen'});
+    assert.equal(isFrozen(h.env), true);
+    assert.equal(h.s.status().unfreezePending, false);
+    assert.deepEqual(h.calls, []);
+  }
+  assert.equal(h.state.registered.length, 1, 'only the first apply registered the key');
+});
+
+test('unfreeze: the second answer waits a minute after the first', async () => {
+  const h = harness({plan: PLAN()});
+  await h.s.apply({digest: (await h.s.preview()).digest});
+  h.state.current = report({frozen: true, capabilities: [], etag: 'f'});
+  await h.s.sync();
+  h.state.current = report({etag: 'e9'});
+  assert.equal((await h.s.sync()).unfreezePending, true);
+  const first = readState(h.env).unfreezePending.at;
+  // Runs close together are one moment: still pending, and the first answer keeps its time.
+  h.state.clock += 30000;
+  assert.deepEqual(await h.s.sync(), {status: 'frozen', changed: false, unfreezePending: true});
+  assert.equal(isFrozen(h.env), true);
+  assert.equal(readState(h.env).unfreezePending.at, first);
+  h.state.clock += 31000;
+  assert.equal((await h.s.sync()).status, 'applied');
+  assert.equal(isFrozen(h.env), false);
+});
+
+test('unfreeze: while frozen the sync asks Biz afresh; otherwise it may use the cached report', async () => {
+  const h = harness({plan: PLAN()});
+  const asked = [];
+  const ask = h.access.report;
+  h.access.report = async (token, options) => { asked.push(options); return ask(token, options); };
+  await h.s.apply({digest: (await h.s.preview()).digest});
+  asked.length = 0;
+  await h.s.sync();
+  assert.deepEqual(asked, [undefined]);
+  h.state.current = report({frozen: true, capabilities: [], etag: 'f'});
+  await h.s.sync();
+  asked.length = 0;
+  h.state.current = report({etag: 'e9'});
+  await h.s.sync();
+  h.state.clock += 61000;
+  await h.s.sync();
+  assert.equal(h.s.status().frozen, false);
+  assert.deepEqual(asked, [{fresh: true}, {fresh: true}]);
+  asked.length = 0;
+  await h.s.sync();
+  assert.deepEqual(asked, [undefined]);
+});
+
+test('unfreeze: a failed read while frozen is not answered from the cache', async t => {
+  const h = sharedHarness(t, {scenario: 'frozen'});
+  h.connect({version: 'v2', etag: 'e1'});
+  await h.managed.sync();
+  h.biz.scenario('member');
+  assert.equal((await h.managed.sync()).unfreezePending, true);
+  // Biz fails: the access layer would serve the report it kept (up to five minutes old) as a success when not frozen.
+  h.clock.advance(61000);
+  h.biz.queue('report', fakeBiz.http(503));
+  assert.deepEqual(await h.managed.sync(), {status: 'paused', reason: 'biz_unreachable'});
+  assert.equal(h.managed.status().frozen, true);
+  assert.equal(h.managed.status().unfreezePending, true);
+  // The next real answer confirms it.
+  assert.equal((await h.managed.sync()).status, 'applied');
+  assert.equal(h.managed.status().frozen, false);
+});
+
+test('unfreeze: a missing setup right after the unfreeze is judged with the state the unfreeze left', async () => {
+  const h = harness({plan: PLAN()});
+  await h.s.apply({digest: (await h.s.preview()).digest});
+  publishedElsewhere(h);
+  h.state.current = report({frozen: true, capabilities: [], etag: 'f'});
+  await h.s.sync();
+  h.state.current = report({admin: true, setup: null, etag: 'none'});
+  await h.s.sync();
+  h.state.clock += 61000;
+  const result = await h.s.sync();
+  assert.deepEqual([result.status, result.reason, isFrozen(h.env)], ['paused', 'setup_not_in_biz', false]);
 });

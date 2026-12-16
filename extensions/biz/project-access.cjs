@@ -128,9 +128,12 @@ function projectAccess({env = process.env, transport = fetch, now = Date.now, ro
      * `departments` and `policy` of department-based access, and `reauthorizeRequired`. A Biz that
      * does not send them yields `admin: false`, `departments: []`, `policy: null` and `false`.
      */
-    async report(profileToken) {
+    async report(profileToken, {fresh = false} = {}) {
       if (typeof profileToken !== 'string' || !profileToken) throw Error('profile_required');
       const key = keyOf(profileToken);
+      // `fresh`: Biz's current answer or an error. Nothing cached or in flight is used, and a failed read is not
+      // answered with an older report (what lifts a project's freeze must not rest on one).
+      if (fresh) { cache.delete(key); inflight.delete(key); }
       const hit = cache.get(key);
       if (hit && now() - hit.at < REPORT_TTL) return hit.report;
       if (inflight.has(key)) return inflight.get(key);
