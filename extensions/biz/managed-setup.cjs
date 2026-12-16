@@ -42,6 +42,8 @@ function ownerIsAlive({pid, start}) {
 
 const STATE = 'setup.json';
 const NOTICES = 20;
+// A failed lookup of the connection owner is not repeated for this long (the sync runs every 15 minutes).
+const CONNECTION_RETRY_MS = 60 * 60 * 1000;
 const SECRETS_FILE = 'state/dist/secrets.sops.yaml';
 const NAME = /^[A-Za-z_][A-Za-z0-9_]{0,127}$/;
 const ID = /^[a-z][a-z0-9-]{1,30}$/;
@@ -356,9 +358,14 @@ function setup({env = process.env, root = process.cwd(), access, store, run = de
     if (grant) store.saveProfile(grant);
     try { return await preview({register}); } catch (error) {
       // Drop a failed first-connect grant only when Biz rejected the credential or denied access.
-      if (grant && !status().connected && (GRANT_FAILURES.has(error.message) || [401, 403].includes(error.status))) store.profileLogout();
+      if (grant && !status().connected && (GRANT_FAILURES.has(error.message) || [401, 403].includes(error.status))) { store.profileLogout(); forgetConnection(); }
       throw error;
     }
+  }
+
+  /** The grant is gone: so is the record of whose it was. */
+  function forgetConnection() {
+    if (readState(env).connection || readState(env).connectionFailed) save({connection: null, connectionFailed: null});
   }
 
   function removeExtension(id) { mise('run', 'ext:remove', id); }
@@ -747,11 +754,27 @@ function setup({env = process.env, root = process.cwd(), access, store, run = de
    * null when the file or the key is missing. Credentials in a URL are dropped, since the value is shown to people.
    */
   function distributionRepo() {
+    let text;
+    try { text = fs.readFileSync(path.join(root, 'project/distribution.yaml'), 'utf8'); } catch { return null; }
+    let value;
+    try { value = (yaml ?? require('./team.cjs').yamlModule()).parse(text)?.repo; } catch {
+      // The yaml library is not available here (or the file does not parse): the one-line form still answers.
+      value = /^repo:[ \t]*(.*)$/m.exec(text)?.[1]?.replace(/(^|\s)#.*$/, '').trim().replace(/^(['"])(.*)\1$/, '$2');
+    }
+    return typeof value === 'string' && value.trim() ? safeRepo(value.trim()) : null;
+  }
+
+  /** The repository as shown to people: a URL loses its credentials, query and fragment; other forms (`gh:org/repo`, scp-like) stay. */
+  function safeRepo(value) {
+    let shown = value;
     try {
-      const line = /^repo:[ \t]*(.*)$/m.exec(fs.readFileSync(path.join(root, 'project/distribution.yaml'), 'utf8'))?.[1] ?? '';
-      const value = line.replace(/(^|\s)#.*$/, '').trim().replace(/^(['"])(.*)\1$/, '$2').trim();
-      return value ? redactPaths(value.replace(/\/\/[^/@\s]*@/, '//')).slice(0, 200) : null;
-    } catch { return null; }
+      const url = new URL(value);
+      if (url.username || url.password || url.search || url.hash) {
+        url.username = ''; url.password = ''; url.search = ''; url.hash = '';
+        shown = url.toString();
+      }
+    } catch { shown = value.replace(/\/\/[^/@\s]*@/, '//'); }
+    return redactPaths(shown).slice(0, 200);
   }
 
   /** A publisher is a project that publishes to Biz (`repo: biz` in project/distribution.yaml). */
@@ -854,7 +877,7 @@ function setup({env = process.env, root = process.cwd(), access, store, run = de
   function freeze() {
     const state = readState(env), secretNames = deliveredSecrets(state);
     const left = deleteSecrets(secretNames);
-    save({frozen: true, frozenAt: state.frozenAt || new Date(now()).toISOString(), pendingSecrets: left, paused: null, etag: null});
+    save({frozen: true, frozenAt: state.frozenAt || new Date(now()).toISOString(), pendingSecrets: left, paused: null, etag: null, unfreezePending: null});
     if (!state.frozen) notify('frozen', `Access revoked: read-only, ${secretNames.length - left.length} delivered secret(s) removed`);
     return {frozen: true, removedSecrets: secretNames.length - left.length, pendingSecrets: left.length};
   }
@@ -873,9 +896,12 @@ function setup({env = process.env, root = process.cwd(), access, store, run = de
     const cause = error?.cause ?? error;
     // What failed, for the log and the panel's state (never shown as such): the status or message, without paths.
     const detail = redactPaths(String(cause?.status ?? cause?.message ?? '')).slice(0, 100);
-    save({paused: {reason, at: new Date(now()).toISOString(), ...(detail ? {detail} : {}), ...(repo ? {repo} : {})}});
+    const before = readState(env).paused;
+    const repeated = before?.reason === reason && before.repo === repo;
+    // The same pause run after run keeps its first time and notice; only a different reason (or repository) is news.
+    save({paused: repeated ? {...before, ...(detail ? {detail} : {})} : {reason, at: new Date(now()).toISOString(), ...(detail ? {detail} : {}), ...(repo ? {repo} : {})}});
     if (detail) console.error(`Fyso Biz setup: sync paused (${reason}): ${detail}`);
-    notify('paused', repo
+    if (!repeated) notify('paused', repo
       ? `Sync paused: ${reason}. The setup was published to ${repo} instead of Fyso Biz: set "repo: biz" in project/distribution.yaml and publish again. Nothing was changed.`
       : `Sync paused: ${reason}. Nothing was changed.`);
     return {status: 'paused', reason, ...(repo ? {repo} : {})};
@@ -893,14 +919,21 @@ function setup({env = process.env, root = process.cwd(), access, store, run = de
 
   /** The grant's owner (never a token): looked up once per stored grant, so `status` can say whose connection this is. */
   async function noteConnection(bearer) {
+    let at;
     try {
-      const at = store.profileSavedAt?.();
-      if (!at || !access.identity || readState(env).connection?.at === at) return;
+      at = store.profileSavedAt?.();
+      const state = readState(env), failed = state.connectionFailed;
+      if (!at || !access.identity || state.connection?.at === at) return;
+      // A lookup that failed is retried after a while, or at once for another stored grant: not on every sync.
+      if (failed?.grant === at && now() - Date.parse(failed.at) < CONNECTION_RETRY_MS) return;
       const person = await access.identity(bearer);
       const text = value => typeof value === 'string' && value ? value.slice(0, 200) : null;
-      if (!text(person?.subject)) return;
-      save({connection: {subject: text(person.subject), ...(text(person.email) && {email: text(person.email)}), ...(text(person.name) && {name: text(person.name)}), at}});
-    } catch { /* the owner is a convenience: the next sync tries again */ }
+      if (!text(person?.subject)) throw Error('invalid_identity');
+      save({connectionFailed: null, connection: {subject: text(person.subject), ...(text(person.email) && {email: text(person.email)}), ...(text(person.name) && {name: text(person.name)}), at}});
+    } catch {
+      // The owner is a convenience: remember the failure so the next syncs leave Biz alone for a while.
+      try { if (at) save({connectionFailed: {grant: at, at: new Date(now()).toISOString()}}); } catch { /* state unwritable: tried again next time */ }
+    }
   }
 
   async function sync() {
@@ -921,21 +954,39 @@ function setup({env = process.env, root = process.cwd(), access, store, run = de
     }
     if (state.noAccess) save({noAccess: false});
     if (report.frozen) {
+      // A frozen answer between two "not frozen" ones: the confirmation starts again.
+      if (state.unfreezePending) save({unfreezePending: null});
       if (state.frozen && !(state.pendingSecrets || []).length) return {status: 'frozen', changed: false};
       // A frozen answer right after an empty one for a project that had access is more likely Biz's own fault than a
       // revocation: pause once and freeze only when the next sync is told the same.
       if (!state.frozen && state.version && state.paused?.reason === 'unexpected_empty_response') return pause('frozen_unconfirmed');
       return {status: 'frozen', changed: true, ...freeze()};
     }
-    if (emptied(report, state)) return pause('unexpected_empty_response');
+    if (emptied(report, state)) {
+      if (state.unfreezePending) save({unfreezePending: null});
+      return pause('unexpected_empty_response');
+    }
     if (state.frozen) {
+      // A person who lost access and a Biz that answered without its `frozen` flag look alike, and unfreezing restores
+      // writes: only an explicit `frozen: false`, twice in a row (as freezing waits for a second `frozen` after a doubtful
+      // answer), lifts it. An answer without the flag confirms nothing and starts the count again.
+      if (report.frozen !== false) {
+        if (state.unfreezePending) save({unfreezePending: null});
+        return pause('unexpected_empty_response');
+      }
+      if (!state.unfreezePending) {
+        save({unfreezePending: {at: new Date(now()).toISOString()}, paused: null});
+        notify('unfreeze_pending', 'Biz says access is back; the project stays read-only until the next sync confirms it.');
+        return {status: 'frozen', changed: false, unfreezePending: true};
+      }
       // Access is back. Lifting the freeze only restores writes and removes nothing, so a missing setup does not hold it
       // (it used to: the project could never recover). Register the key again and take the setup as a first delivery.
-      save({frozen: false, etag: null, pendingSecrets: [], frozenAt: null, restoreSecrets: true});
+      save({frozen: false, etag: null, pendingSecrets: [], frozenAt: null, restoreSecrets: true, unfreezePending: null});
       notify('unfrozen', report.setup
         ? 'Access restored: the setup is applied again, secrets included when the published version was encrypted for your key (otherwise they arrive with the next version).'
         : 'Access restored: writes are allowed again. Fyso Biz has no setup to apply, so nothing else changed.');
-      if (report.setup) await access.registerRecipient(bearer, ageKey()).catch(() => {});
+      // The key is public: register it with or without a setup, so a setup published later is encrypted for this installation.
+      try { await access.registerRecipient(bearer, ageKey()); } catch { /* the next publish or sync registers it again */ }
     }
     if (suspicious(report, state)) { const {reason, repo} = missingSetup(state); return pause(reason, undefined, {repo}); }
     const result = {status: 'noop'};
@@ -1005,6 +1056,8 @@ function setup({env = process.env, root = process.cwd(), access, store, run = de
   function connectionOf(state) {
     const owner = state.connection;
     if (!owner || typeof owner.subject !== 'string') return null;
+    // Another grant was stored (or it was removed) since the owner was recorded: whose it is now is not known yet.
+    if (typeof store.profileSavedAt === 'function' && store.profileSavedAt() !== owner.at) return null;
     const text = value => typeof value === 'string' && value ? value : null;
     return {subject: owner.subject, email: text(owner.email), name: text(owner.name), at: text(owner.at)};
   }
@@ -1013,7 +1066,7 @@ function setup({env = process.env, root = process.cwd(), access, store, run = de
   function status() {
     const state = readState(env), grant = store.profileStatus();
     return {connected: Boolean(state.connected) && grant.connected, grant: grant.connected, frozen: state.frozen === true, paused: state.paused || null,
-      publishPaused: state.publishPaused || null, version: state.version ?? null, shownVersion: newerVersion(state.selfPublished, state.version), selfPublished: state.selfPublished ?? null, noAccess: state.noAccess === true, appliedAt: state.appliedAt ?? null, teamSyncPending: teamSyncPending(), notices: collapseNotices(state.notices), pendingSecrets: (state.pendingSecrets || []).length, secretsPending: state.secretsPending || [], connection: connectionOf(state)};
+      publishPaused: state.publishPaused || null, version: state.version ?? null, shownVersion: newerVersion(state.selfPublished, state.version), selfPublished: state.selfPublished ?? null, noAccess: state.noAccess === true, appliedAt: state.appliedAt ?? null, teamSyncPending: teamSyncPending(), notices: collapseNotices(state.notices), pendingSecrets: (state.pendingSecrets || []).length, secretsPending: state.secretsPending || [], connection: connectionOf(state), unfreezePending: state.frozen === true && Boolean(state.unfreezePending)};
   }
 
   // Preview shares the lock because dist:plan touches Git. Disconnect shares it so it cannot
