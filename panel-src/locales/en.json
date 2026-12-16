@@ -527,6 +527,7 @@
     "secretsPending": "The setup's secrets are not encrypted for this installation's key yet, so they were not installed: {{names}}. They arrive automatically once the administrator publishes again.",
     "paused": "Sync is paused: {{reason}}. Nothing was changed.",
     "notInBiz": "This project's setup was published to {{repo}} instead of Fyso Biz, so Fyso Biz does not have it. To fix it, set `repo: biz` in project/distribution.yaml and publish again. Nothing was changed.",
+    "unfreezePending": "Fyso Biz says access is back; the project stays read-only until the next sync confirms it.",
     "notInBizRepo": "another repository",
     "connectionOwner": "This project syncs with the connection of {{who}}",
     "connectionSince": "stored",

@@ -180,7 +180,7 @@ function projectAccess({env = process.env, transport = fetch, now = Date.now, ro
         // Present only when Biz sends them; absent means no setup, no etag, none pending, not frozen.
         ...(setupOf(report.setup) ? {setup: setupOf(report.setup)} : {}), ...(text(report.etag) ? {etag: text(report.etag)} : {}),
         ...(report.recipients_pending > 0 && Number.isSafeInteger(report.recipients_pending) ? {recipientsPending: report.recipients_pending} : {}),
-        ...(report.frozen === true ? {frozen: true} : {})};
+        ...(report.frozen === true ? {frozen: true} : report.frozen === false ? {frozen: false} : {})};
       // TEMPORARY: until Biz sends page/action capabilities (department mode only).
       return env.FYSO_BIZ_ACCESS_PROJECT ? withLegacyConnectAgent(base) : expandCapabilities(base, {inventory: inventoryOf(root)});
     },

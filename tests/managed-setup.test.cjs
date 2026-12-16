@@ -13,7 +13,7 @@ const POLICY = {preset: 'cuidado', extensions: 0, mcp_servers: 0, bots: 0, read:
 const SETUP = {version: 'v2', etag: 's2', publishedAt: null, size: 1, sha256: 'x'};
 
 function report(over = {}) {
-  return {capabilities: ['app:panel'], admin: false, departments: [], policy: POLICY, reauthorizeRequired: false, setup: SETUP, etag: 'e1', ...over};
+  return {capabilities: ['app:panel'], admin: false, departments: [], policy: POLICY, reauthorizeRequired: false, setup: SETUP, etag: 'e1', frozen: false, ...over};
 }
 
 // A project directory with some local extensions, MCP servers and bots.
@@ -32,7 +32,7 @@ function project() {
 function harness({reports, plan, recipients = {recipients: [], etag: 'r1'}, teams = {managed: true, teams: []}, tokenFails = false, sopsKeys = null, nativeRequest, dry = DRY(), published = 'published v3 (234 files) to Biz'} = {}) {
   const p = project();
   const calls = [];
-  const state = {registered: [], grant: true, tree: 'tree1', dry, published, current: [].concat(reports || report())[0], byToken: {}};
+  const state = {clock: 1000, registered: [], grant: true, tree: 'tree1', dry, published, current: [].concat(reports || report())[0], byToken: {}};
   const access = {
     // `byToken` answers a grant other than the stored one (a person signing in again) with its own report.
     report: async token => {
@@ -67,7 +67,7 @@ function harness({reports, plan, recipients = {recipients: [], etag: 'r1'}, team
     if (cmd === 'node' && args[0].endsWith('bot-architect.cjs')) return JSON.stringify({bots: [{id: 'b1', name: 'Mine'}], planId: 'p1'});
     return '';
   };
-  const s = setup({env: p.env, root: p.root, access, store, run, yaml: miniYaml, deliverTeams: async () => teams, nativeRequest, now: () => 1000, sleep: () => {}});
+  const s = setup({env: p.env, root: p.root, access, store, run, yaml: miniYaml, deliverTeams: async () => teams, nativeRequest, now: () => state.clock, sleep: () => {}});
   return {...p, s, calls, state, access, store, exits};
 }
 
@@ -264,8 +264,10 @@ test('freeze: access revoked after a setup makes the project read-only and delet
   h.calls.length = 0;
   assert.equal((await h.s.sync()).changed, false);
   assert.deepEqual(h.calls, []);
-  // Biz returns frozen:false: unfrozen and reconciled again.
+  // Biz returns frozen:false: the first answer is only noted, the second one unfreezes and reconciles again.
   h.state.current = report({etag: 'e9'});
+  assert.deepEqual(await h.s.sync(), {status: 'frozen', changed: false, unfreezePending: true});
+  assert.equal(isFrozen(h.env), true);
   assert.equal((await h.s.sync()).status, 'applied');
   assert.equal(isFrozen(h.env), false);
 });
@@ -471,6 +473,7 @@ test('unfreeze: the setup is taken again although the version is current (the de
   h.state.current = report({frozen: true, capabilities: [], etag: 'f'});
   assert.equal((await h.s.sync()).status, 'frozen');
   h.state.current = report({etag: 'e9'});
+  await h.s.sync();
   h.calls.length = 0;
   assert.equal((await h.s.sync()).status, 'applied');
   assert.ok(h.calls.some(c => /dist:(add|update)/.test(c)), 'the secrets come back with the setup');
@@ -851,6 +854,7 @@ test('reauthorize: a frozen project takes a grant that may connect the agent, an
   assert.equal(h.s.status().frozen, true);
   assert.match(readState(h.env).notices.at(-1).text, /checking the access again/);
   h.state.current = report({etag: 'e3'});
+  assert.equal((await h.s.sync()).unfreezePending, true);
   const result = await h.s.sync();
   assert.equal(result.status, 'applied');
   assert.equal(h.s.status().frozen, false);
@@ -1092,6 +1096,8 @@ test('regression: every pause and a frozen project have a reauthorize way out, f
     assert.equal(h.managed.status().frozen, true);
     h.biz.person('renewed-profile', {scenario: 'member'});
     await h.managed.sync();
+    assert.equal(h.managed.status().frozen, true);
+    await h.managed.sync();
     assert.equal(h.managed.status().frozen, false);
     assert.equal(h.managed.status().notices.some(n => n.kind === 'unfrozen'), true);
   });
@@ -1323,7 +1329,7 @@ test('sync: a receiver with an admin session applies a new version without publi
 });
 
 // A project whose setup went to a git repository: Biz never had it, whatever the state recorded as published.
-function publishedElsewhere(h, repo = "'gh:fyso-dev/grupoauditor-dist'  # git transport") {
+function publishedElsewhere(h, repo = "'gh:fyso-dev/grupoauditor-dist'") {
   fs.mkdirSync(path.join(h.root, 'project'), {recursive: true});
   fs.writeFileSync(path.join(h.root, 'project/distribution.yaml'), `repo: ${repo}\n`);
   writeState(h.env, {...readState(h.env), selfPublished: 'v3'});
@@ -1338,28 +1344,103 @@ test('sync: a frozen project whose access is back unfreezes even though Biz has 
     assert.equal(isFrozen(h.env), true);
     h.state.current = report({admin: true, setup: null, etag: 'none'});
     h.calls.length = 0;
+    h.state.registered.length = 0;
     const before = fs.readdirSync(h.root).sort();
+    // The first answer is only noted; the second one lifts the freeze.
+    assert.equal((await h.s.sync()).unfreezePending, true);
+    assert.equal(isFrozen(h.env), true);
     const result = await h.s.sync();
     assert.deepEqual([result.status, result.reason, result.repo], ['paused', reason, repo]);
     // Writes are allowed again; nothing was applied, removed or delivered.
     assert.equal(isFrozen(h.env), false);
     assert.equal(h.s.status().frozen, false);
-    assert.deepEqual(h.calls, []);
+    assert.equal(h.s.status().unfreezePending, false);
+    assert.deepEqual(h.calls.filter(c => !c.includes('dist:key')), []);
     assert.deepEqual(fs.readdirSync(h.root).sort(), before);
     assert.equal(h.s.status().paused.reason, reason);
     assert.equal(h.s.status().notices.some(n => n.kind === 'unfrozen' && /no setup to apply/.test(n.text)), true);
+    // The (public) key is registered even without a setup, so a setup published later is encrypted for this installation.
+    assert.deepEqual(h.state.registered, [KEY]);
     const paused = h.s.status().notices.find(n => n.kind === 'paused');
     if (publisher) {
       assert.match(paused.text, /published to gh:fyso-dev\/grupoauditor-dist instead of Fyso Biz/);
       assert.match(paused.text, /"repo: biz"/);
       assert.equal(h.s.status().paused.repo, 'gh:fyso-dev/grupoauditor-dist');
     } else assert.equal(h.s.status().paused.repo, undefined);
-    // Still no setup: it pauses again, without freezing again.
+    // Still no setup: it pauses again, without freezing again and without repeating the notice.
     h.calls.length = 0;
     assert.equal((await h.s.sync()).reason, reason);
     assert.equal(isFrozen(h.env), false);
     assert.deepEqual(h.calls, []);
+    assert.equal(h.s.status().notices.filter(n => n.kind === 'paused').reduce((sum, n) => sum + (n.count || 1), 0), 1);
+    // The setup appears later: the secrets come back with it.
+    h.state.current = report({etag: 'e5'});
+    h.calls.length = 0;
+    assert.equal((await h.s.sync()).status, 'applied');
+    assert.ok(h.calls.some(c => /dist:(add|update)/.test(c)), 'the delivered secrets are restored with the setup');
+    assert.equal(readState(h.env).restoreSecrets, false);
+    assert.equal(h.s.status().paused, null);
   }
+});
+
+test('unfreeze: one answer is not enough; two consecutive explicit "not frozen" answers are, and anything else starts again', async () => {
+  const frozenReport = report({frozen: true, capabilities: [], etag: 'f'});
+  const frozenProject = async () => {
+    const h = harness({plan: PLAN()});
+    await h.s.apply({digest: (await h.s.preview()).digest});
+    h.state.current = frozenReport;
+    assert.equal((await h.s.sync()).status, 'frozen');
+    assert.equal(isFrozen(h.env), true);
+    return h;
+  };
+  // A single answer keeps it frozen, with a pending marker the panel can show.
+  let h = await frozenProject();
+  h.state.current = report({etag: 'e9'});
+  assert.deepEqual(await h.s.sync(), {status: 'frozen', changed: false, unfreezePending: true});
+  assert.deepEqual([h.s.status().frozen, h.s.status().unfreezePending], [true, true]);
+  assert.equal(h.s.status().notices.at(-1).kind, 'unfreeze_pending');
+  // The second one unfreezes.
+  assert.equal((await h.s.sync()).status, 'applied');
+  assert.deepEqual([h.s.status().frozen, h.s.status().unfreezePending], [false, false]);
+
+  // A frozen answer in between starts the count again.
+  h = await frozenProject();
+  h.state.current = report({etag: 'e9'});
+  await h.s.sync();
+  h.state.current = frozenReport;
+  assert.equal((await h.s.sync()).status, 'frozen');
+  assert.equal(h.s.status().unfreezePending, false);
+  h.state.current = report({etag: 'e9'});
+  assert.equal((await h.s.sync()).unfreezePending, true);
+  assert.equal(isFrozen(h.env), true);
+  assert.equal((await h.s.sync()).status, 'applied');
+
+  // An answer without the `frozen` flag confirms nothing, and resets the count.
+  h = await frozenProject();
+  h.state.current = report({etag: 'e9'});
+  await h.s.sync();
+  const {frozen, ...incomplete} = report({etag: 'e9'});
+  h.state.current = incomplete;
+  assert.deepEqual([(await h.s.sync()).reason, isFrozen(h.env), h.s.status().unfreezePending], ['unexpected_empty_response', true, false]);
+  h.state.current = incomplete;
+  await h.s.sync();
+  assert.equal(isFrozen(h.env), true);
+  h.state.current = report({etag: 'e9'});
+  assert.equal((await h.s.sync()).unfreezePending, true);
+  assert.equal(isFrozen(h.env), true);
+
+  // An empty answer where the person had capabilities also resets it; a failed read does not count as an answer.
+  h = await frozenProject();
+  writeState(h.env, {...readState(h.env), lastCapabilities: 3});
+  h.state.current = report({etag: 'e9'});
+  await h.s.sync();
+  h.state.current = new Error('biz_access_unavailable');
+  assert.equal((await h.s.sync()).reason, 'biz_unreachable');
+  assert.equal(h.s.status().unfreezePending, true);
+  h.state.current = report({capabilities: [], etag: 'x'});
+  assert.equal((await h.s.sync()).reason, 'unexpected_empty_response');
+  assert.equal(h.s.status().unfreezePending, false);
+  assert.equal(isFrozen(h.env), true);
 });
 
 test('sync: a frozen project does not unfreeze on an empty answer from a person who had capabilities', async () => {
@@ -1372,10 +1453,11 @@ test('sync: a frozen project does not unfreeze on an empty answer from a person 
 });
 
 test('sync: a missing setup for a project that is not frozen still pauses without applying; the reason says where the setup went', async () => {
+  const dist = (h, text) => { fs.mkdirSync(path.join(h.root, 'project'), {recursive: true}); fs.writeFileSync(path.join(h.root, 'project/distribution.yaml'), text); };
   const cases = [
     ['git repository, published by this project', h => publishedElsewhere(h), 'setup_not_in_biz'],
-    ['repo: biz', h => { fs.mkdirSync(path.join(h.root, 'project'), {recursive: true}); fs.writeFileSync(path.join(h.root, 'project/distribution.yaml'), 'repo: biz\n'); writeState(h.env, {...readState(h.env), selfPublished: 'v3'}); }, 'unexpected_empty_response'],
-    ['git repository, never published by this project', h => { fs.mkdirSync(path.join(h.root, 'project'), {recursive: true}); fs.writeFileSync(path.join(h.root, 'project/distribution.yaml'), 'repo: gh:a/b\n'); }, 'unexpected_empty_response'],
+    ['repo: biz', h => { dist(h, 'repo: biz\n'); writeState(h.env, {...readState(h.env), selfPublished: 'v3'}); }, 'unexpected_empty_response'],
+    ['git repository, never published by this project', h => dist(h, 'repo: gh:a/b\n'), 'unexpected_empty_response'],
     ['no distribution.yaml', () => {}, 'unexpected_empty_response'],
   ];
   for (const [name, prepare, reason] of cases) {
@@ -1392,36 +1474,110 @@ test('sync: a missing setup for a project that is not frozen still pauses withou
   }
 });
 
-test('sync: credentials in the distribution repository are never shown', async () => {
+test('sync: the distribution repository is shown without credentials, query or fragment', async () => {
+  for (const [written, shown] of [
+    ['https://user:s3cret@github.com/fyso-dev/dist.git', 'https://github.com/fyso-dev/dist.git'],
+    ['https://github.com/fyso-dev/dist.git?token=s3cret#frag', 'https://github.com/fyso-dev/dist.git'],
+    ["'ssh://deploy:pw@git.example.com/x/y.git'  # comment", 'ssh://git.example.com/x/y.git'],
+    ['gh:fyso-dev/grupoauditor-dist', 'gh:fyso-dev/grupoauditor-dist'],
+    ['git@github.com:fyso-dev/dist.git', 'git@github.com:fyso-dev/dist.git'],
+  ]) {
+    const h = harness({plan: PLAN()});
+    await h.s.apply({digest: (await h.s.preview()).digest});
+    publishedElsewhere(h, written);
+    h.state.current = report({admin: true, setup: null, etag: 'none'});
+    const result = await h.s.sync();
+    assert.equal(result.reason, 'setup_not_in_biz', written);
+    assert.equal(result.repo, shown, written);
+    assert.doesNotMatch(JSON.stringify(readState(h.env)), /s3cret|pw@|user:|token=/, written);
+  }
+});
+
+test('sync: the same pause run after run is told once; a different reason is news', async () => {
   const h = harness({plan: PLAN()});
   await h.s.apply({digest: (await h.s.preview()).digest});
-  publishedElsewhere(h, 'https://user:s3cret@github.com/fyso-dev/dist.git');
-  h.state.current = report({admin: true, setup: null, etag: 'none'});
-  const result = await h.s.sync();
-  assert.equal(result.reason, 'setup_not_in_biz');
-  assert.equal(result.repo, 'https://github.com/fyso-dev/dist.git');
-  assert.doesNotMatch(JSON.stringify(readState(h.env)), /s3cret|user:/);
+  h.state.current = new Error('biz_access_unavailable');
+  await h.s.sync();
+  const first = readState(h.env).paused.at;
+  h.state.clock += 60000;
+  await h.s.sync();
+  await h.s.sync();
+  const paused = () => h.s.status().notices.filter(n => n.kind === 'paused');
+  assert.equal(paused().length, 1);
+  assert.equal(paused()[0].count, undefined);
+  assert.equal(readState(h.env).paused.at, first);
+  h.state.current = report({reauthorizeRequired: true});
+  await h.s.sync();
+  assert.deepEqual(paused().map(n => n.text.match(/paused: (\w+)\./)[1]), ['biz_unreachable', 'reauthorize_required']);
+  // Once the sync works again, the same pause is news again.
+  h.state.current = report({etag: 'e2'});
+  assert.equal((await h.s.sync()).status, 'applied');
+  h.state.current = new Error('biz_access_unavailable');
+  await h.s.sync();
+  assert.equal(paused().length, 3);
 });
 
 test('status: shows who owns the project connection and since when, never a token', async () => {
   const h = harness({plan: PLAN()});
-  h.store.profileSavedAt = () => '2026-12-14T10:00:00.000Z';
+  let savedAt = '2026-12-14T10:00:00.000Z';
+  h.store.profileSavedAt = () => savedAt;
   let lookups = 0;
   h.access.identity = async token => { lookups++; assert.equal(token, 'profile-token'); return {subject: 'u-1', organization: 'acme', email: 'ana@example.com', name: 'Ana', accessToken: 'leak'}; };
   assert.equal(h.s.status().connection, null);
   await h.s.apply({digest: (await h.s.preview()).digest});
   await h.s.sync();
-  const {connection} = h.s.status();
-  assert.deepEqual(connection, {subject: 'u-1', email: 'ana@example.com', name: 'Ana', at: '2026-12-14T10:00:00.000Z'});
+  assert.deepEqual(h.s.status().connection, {subject: 'u-1', email: 'ana@example.com', name: 'Ana', at: savedAt});
   assert.doesNotMatch(JSON.stringify(h.s.status()), /profile-token|leak|refresh/);
-  // Looked up once per stored grant; a new grant looks up again, and a failed lookup changes nothing.
+  // Looked up once per stored grant.
   await h.s.sync();
   assert.equal(lookups, 1);
-  h.store.profileSavedAt = () => '2026-12-15T09:00:00.000Z';
-  h.access.identity = async () => { throw Error('invalid_biz_profile'); };
-  await h.s.sync();
-  assert.equal(h.s.status().connection.at, '2026-12-14T10:00:00.000Z');
+  // Another grant was stored: nobody knows whose it is until the next lookup, never the previous owner.
+  savedAt = '2026-12-15T09:00:00.000Z';
+  assert.equal(h.s.status().connection, null);
   h.access.identity = async () => ({subject: 'u-2'});
   await h.s.sync();
-  assert.deepEqual(h.s.status().connection, {subject: 'u-2', email: null, name: null, at: '2026-12-15T09:00:00.000Z'});
+  assert.deepEqual(h.s.status().connection, {subject: 'u-2', email: null, name: null, at: savedAt});
+  // The grant is removed (a failed first connect drops it): the record of its owner goes too.
+  savedAt = null;
+  assert.equal(h.s.status().connection, null);
+  h.s.disconnect();
+  assert.equal(readState(h.env).connection, undefined);
+});
+
+test('status: a connect that Biz refuses drops the grant and forgets its owner', async () => {
+  const h = harness({plan: PLAN()});
+  h.store.profileSavedAt = () => 'then';
+  h.store.profileStatus = () => ({connected: false});
+  writeState(h.env, {connection: {subject: 'u-1', at: 'then'}, connectionFailed: {grant: 'then', at: 'x'}});
+  h.store.saveProfile = () => {};
+  h.state.current = Object.assign(Error('biz_access_unavailable'), {status: 403});
+  await assert.rejects(h.s.preview({grant: {accessToken: 'a', refreshToken: 'r'}}));
+  assert.equal(readState(h.env).connection, null);
+  assert.equal(readState(h.env).connectionFailed, null);
+});
+
+test('status: a failed lookup of the connection owner is not repeated on every sync', async () => {
+  const h = harness({plan: PLAN()});
+  h.store.profileSavedAt = () => 'grant-1';
+  let lookups = 0, fail = true;
+  h.access.identity = async () => { lookups++; if (fail) throw Error('boom'); return {subject: 'u-1'}; };
+  await h.s.apply({digest: (await h.s.preview()).digest});
+  await h.s.sync();
+  assert.equal(lookups, 1);
+  assert.equal(h.s.status().connection, null);
+  // Syncs inside the backoff leave Biz alone; after it, one more attempt.
+  h.state.clock += 10 * 60000;
+  await h.s.sync();
+  await h.s.sync();
+  assert.equal(lookups, 1);
+  h.state.clock += 60 * 60000;
+  await h.s.sync();
+  assert.equal(lookups, 2);
+  // A new stored grant is tried at once, and a success clears the failure.
+  h.store.profileSavedAt = () => 'grant-2';
+  fail = false;
+  await h.s.sync();
+  assert.equal(lookups, 3);
+  assert.equal(h.s.status().connection.subject, 'u-1');
+  assert.equal(readState(h.env).connectionFailed, null);
 });

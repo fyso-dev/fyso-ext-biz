@@ -366,3 +366,10 @@ test('invalidation detaches an in-flight report so it cannot restore the old ver
   assert.equal(await fresh, current);
   assert.equal(await access.report('tok'), current);
 });
+
+test('report: only an explicit frozen flag says frozen or not frozen; a missing one says neither', async () => {
+  for (const [extra, expected] of [[{frozen: true}, true], [{frozen: false}, false], [{}, undefined], [{frozen: 'no'}, undefined]]) {
+    const c = cachedAccess(() => ok(extra));
+    assert.equal((await c.access.report('tok')).frozen, expected);
+  }
+});
