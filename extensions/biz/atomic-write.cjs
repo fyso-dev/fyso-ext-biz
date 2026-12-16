@@ -40,9 +40,10 @@ function syncDirectory(dir) {
 }
 
 /** Durable: the temporary file is fsynced before the rename and the folder after it, so an acknowledged write survives a crash. */
-function writePrivate(file, value) {
+function writePrivate(file, value, {existingDirectory = false} = {}) {
   const dir = path.dirname(file);
-  preparePrivate(dir);
+  if (existingDirectory) cleanTemporaryFiles(dir);
+  else preparePrivate(dir);
   const temporary = `${file}.${process.pid}.${threadId}.${randomUUID()}.tmp`;
   try {
     const fd = fs.openSync(temporary, 'wx', 0o600);
@@ -59,4 +60,4 @@ function writePrivate(file, value) {
   syncDirectory(dir);
 }
 
-module.exports = {writePrivate, preparePrivate};
+module.exports = {writePrivate, preparePrivate, syncDirectory};

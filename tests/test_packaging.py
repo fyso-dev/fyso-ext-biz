@@ -44,7 +44,10 @@ class Packaging(unittest.TestCase):
             checkin = (project / 'project/workflows/ext-biz-checkin.yaml').read_text()
             self.assertIn('schedule: "0 9 * * 1-5"', checkin)
             self.assertIn('extensions/biz/checkin.cjs', checkin)
-            self.assertIn('biz:checkin', tomllib.loads((project / '.config/mise/conf.d/ext-biz.toml').read_text())['tasks'])
+            tasks = tomllib.loads((project / '.config/mise/conf.d/ext-biz.toml').read_text())['tasks']
+            self.assertIn('biz:checkin', tasks)
+            self.assertTrue((project / 'extensions/biz/context-sync.cjs').is_file())
+            self.assertIn('extensions/biz/biz.cjs context-sync', tasks['biz:context-sync']['run'])
             caddy = shutil.which('caddy')
             if caddy:
                 fixture = project / 'Caddyfile'

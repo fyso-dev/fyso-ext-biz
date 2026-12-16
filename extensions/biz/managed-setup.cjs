@@ -20,25 +20,7 @@ const auth = require('./auth.cjs');
 const pendingTeams = require('./managed-teams-pending.cjs');
 const {writePrivate} = require('./atomic-write.cjs');
 const {allows} = require('./department-capabilities.cjs');
-
-// Linux start ticks and boot ID distinguish a reused PID. Where procfs is
-// unavailable, an existing PID is conservatively treated as the owner.
-function processStart(pid) {
-  if (process.platform !== 'linux') return undefined;
-  try {
-    const stat = fs.readFileSync(`/proc/${pid}/stat`, 'utf8');
-    const ticks = stat.slice(stat.lastIndexOf(')') + 2).split(' ')[19];
-    const boot = fs.readFileSync('/proc/sys/kernel/random/boot_id', 'utf8').trim();
-    if (ticks && boot) return `${boot}:${ticks}`;
-  } catch { /* procfs may be unavailable */ }
-}
-
-function ownerIsAlive({pid, start}) {
-  try { process.kill(pid, 0); }
-  catch (error) { return error.code !== 'ESRCH'; }
-  const current = start && processStart(pid);
-  return !current || start === current;
-}
+const {lockPrivate} = require('./private-lock.cjs');
 
 const STATE = 'setup.json';
 const NOTICES = 20;
@@ -1018,47 +1000,7 @@ function setup({env = process.env, root = process.cwd(), access, store, run = de
 
   // Preview shares the lock because dist:plan touches Git. Disconnect shares it so it cannot
   // remove the grant or setup state while a panel operation or the sync workflow is using them.
-  function setupLock() {
-    const lock = path.join(auth.dataDir(env), 'setup.lock');
-    const dir = path.dirname(lock);
-    fs.mkdirSync(dir, {recursive: true, mode: 0o700});
-    const held = fs.statSync(lock, {throwIfNoEntry: false});
-    if (held) {
-      try {
-        const name = fs.readdirSync(lock).find(name => /^owner\..+\.json$/.test(name));
-        const file = name && path.join(lock, name);
-        let owner;
-        if (file) {
-          try { owner = JSON.parse(fs.readFileSync(file, 'utf8')); }
-          catch (error) { if (!(error instanceof SyntaxError)) throw error; }
-        }
-        if (Number.isSafeInteger(owner?.pid) && owner.pid > 0) {
-          if (ownerIsAlive(owner)) throw Error('busy');
-        } else if (now() - held.mtimeMs <= 30 * 60 * 1000) throw Error('busy');
-        if (file) fs.unlinkSync(file);
-        fs.rmdirSync(lock);
-      } catch (error) {
-        if (['ENOENT', 'ENOTEMPTY', 'EEXIST'].includes(error.code)) throw Error('busy');
-        throw error;
-      }
-    }
-    // Publish a nonempty directory in one rename so contenders always see the owner.
-    // The unique filename lets only one contender remove a dead owner's record.
-    const staging = fs.mkdtempSync(path.join(dir, '.setup-lock-'));
-    const name = `owner.${path.basename(staging)}.json`;
-    try {
-      fs.writeFileSync(path.join(staging, name), JSON.stringify({pid: process.pid, at: now(), start: processStart(process.pid)}), {mode: 0o600});
-      fs.renameSync(staging, lock);
-    } catch (error) {
-      fs.rmSync(staging, {recursive: true, force: true});
-      if (['ENOTEMPTY', 'EEXIST'].includes(error.code)) throw Error('busy');
-      throw error;
-    }
-    return () => {
-      fs.renameSync(lock, staging);
-      fs.rmSync(staging, {recursive: true, force: true});
-    };
-  }
+  const setupLock = () => lockPrivate(path.join(auth.dataDir(env), 'setup.lock'), {now, namePrefix: '.setup-lock-'});
   const exclusive = fn => async (...args) => {
     const release = setupLock();
     try { return await fn(...args); } finally { release(); }

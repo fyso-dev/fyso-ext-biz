@@ -2,7 +2,8 @@
 // Tokens live only in this project's runtime data (.data/ext/biz/), never in git,
 // browser storage, URLs or workflow parameters.
 const fs = require('node:fs'), path = require('node:path'), crypto = require('node:crypto');
-const {writePrivate, preparePrivate} = require('./atomic-write.cjs');
+const {writePrivate, preparePrivate, syncDirectory} = require('./atomic-write.cjs');
+const {lockPrivate} = require('./private-lock.cjs');
 const {readText} = require('./read-state.cjs');
 
 const AGENT_SCOPE = 'mcp';
@@ -73,6 +74,38 @@ async function json(response) {
 function store({env = process.env, transport = fetch, now = Date.now} = {}) {
   const dir = dataDir(env), tokensFile = path.join(dir, 'oauth.json'), profileFile = path.join(dir, 'profile-oauth.json');
   const bizOrigin = () => origin(env.FYSO_BIZ_URL || '');
+  const contextKey = saved => {
+    if (!saved?.accessToken || typeof saved.origin !== 'string') return null;
+    const identity = [saved.origin, saved.clientId, saved.contextGrantId || saved.connectedAt || 'legacy'];
+    return `oauth-${crypto.createHash('sha256').update(JSON.stringify(identity)).digest('hex')}`;
+  };
+  function discardContext(saved) {
+    const key = contextKey(saved);
+    const directory = path.join(dir, 'context');
+    if (key && fs.existsSync(directory)) {
+      fs.rmSync(path.join(directory, key), {recursive:true, force:true});
+      syncDirectory(directory);
+    }
+  }
+  function mutateAgent(fn) {
+    const release = lockPrivate(path.join(dir, 'agent-grant.lock'), {now, busy:'refresh_busy'});
+    try { return fn(); } finally { release(); }
+  }
+  function retireContext(saved) {
+    if (!contextKey(saved)) return;
+    // Fence publication durably before deletion. Keep the reference until cleanup succeeds.
+    if (!saved.contextRevoked) writePrivate(tokensFile, {...saved, contextRevoked:true});
+    discardContext(saved);
+  }
+  function contextGrant(accessToken) {
+    const saved = readJson(tokensFile);
+    if (saved?.origin !== bizOrigin() || (accessToken !== undefined && saved.accessToken !== accessToken)) return null;
+    if (saved.contextRevoked) {
+      discardContext(saved);
+      return null;
+    }
+    return contextKey(saved);
+  }
 
   async function metadata() {
     const base = bizOrigin();
@@ -221,6 +254,7 @@ function store({env = process.env, transport = fetch, now = Date.now} = {}) {
     refreshToken: body.refresh_token || previous.refreshToken || null,
     expiresAt: now() + Math.max(60, Number(body.expires_in) || 3600) * 1000,
     connectedAt: previous.connectedAt || new Date(now()).toISOString(),
+    ...(file === tokensFile && {contextGrantId: previous.contextGrantId || (previous.accessToken ? previous.connectedAt || 'legacy' : crypto.randomUUID())}),
     ...(previous.ref && {ref: previous.ref}),
   });
 
@@ -232,7 +266,11 @@ function store({env = process.env, transport = fetch, now = Date.now} = {}) {
   }
 
   async function finish(pending, code) {
-    save(await exchange(pending, code, AGENT_SCOPE), pending.clientId);
+    const body = await exchange(pending, code, AGENT_SCOPE);
+    mutateAgent(() => {
+      retireContext(readJson(tokensFile));
+      save(body, pending.clientId);
+    });
   }
 
   function profileGrant(body, clientId, previousRefreshToken = null) {
@@ -379,8 +417,25 @@ function store({env = process.env, transport = fetch, now = Date.now} = {}) {
       if (!saved) throw Error('not_connected');
       if (usable(saved)) return saved.accessToken;
       if (!saved.refreshToken) throw Error('not_connected');
-      const body = await grant(await metadata(), {grant_type: 'refresh_token', refresh_token: saved.refreshToken, client_id: saved.clientId});
-      save(body, saved.clientId, saved, file);
+      const stillCurrent = candidate => candidate?.accessToken === saved.accessToken &&
+        contextKey(candidate) === contextKey(saved) && Boolean(candidate.contextRevoked) === Boolean(saved.contextRevoked);
+      let body;
+      try { body = await grant(await metadata(), {grant_type: 'refresh_token', refresh_token: saved.refreshToken, client_id: saved.clientId}); }
+      catch (error) {
+        if (file === tokensFile && error.message === 'access_denied') mutateAgent(() => {
+          const candidate = current();
+          if (stillCurrent(candidate)) retireContext(candidate);
+        });
+        throw error;
+      }
+      if (file === tokensFile) mutateAgent(() => {
+        const candidate = current();
+        if (!stillCurrent(candidate)) throw Error('not_connected');
+        if (candidate.contextRevoked) retireContext(candidate);
+        const previous = candidate.contextRevoked ? {...candidate, contextGrantId:crypto.randomUUID()} : candidate;
+        save(body, previous.clientId, previous);
+      });
+      else save(body, saved.clientId, saved, file);
       return body.access_token;
     });
   }
@@ -390,7 +445,12 @@ function store({env = process.env, transport = fetch, now = Date.now} = {}) {
     return saved?.origin === bizOrigin() && saved.accessToken
       ? {connected: true, connectedAt: saved.connectedAt, renewable: !!saved.refreshToken} : {connected: false};
   }
-  function logout() { fs.rmSync(tokensFile, {force: true}); }
+  function logout() {
+    mutateAgent(() => {
+      retireContext(readJson(tokensFile));
+      fs.rmSync(tokensFile, {force: true});
+    });
+  }
   const profileStatus = () => {
     const saved = readJson(profileFile);
     return {connected: saved?.origin === bizOrigin() && Boolean(saved.accessToken && saved.refreshToken)};
@@ -404,7 +464,7 @@ function store({env = process.env, transport = fetch, now = Date.now} = {}) {
   const profileSavedAt = () => { const at = readJson(profileFile)?.connectedAt; return typeof at === 'string' && at ? at : null; };
   const profileLogout = () => fs.rmSync(profileFile, {force: true});
 
-  return {begin: redirectUri => begin(redirectUri), finish, accessToken, refreshAccessToken, refreshProfileAccessToken, status, logout, metadata,
+  return {begin: redirectUri => begin(redirectUri), finish, accessToken, refreshAccessToken, refreshProfileAccessToken, status, logout, metadata, contextGrant,
     beginProfile: redirectUri => begin(redirectUri, PROFILE_SCOPE),
     beginLoopbackProfile: redirectUri => {
       if (!loopbackRedirect(redirectUri)) throw Error('invalid_redirect');

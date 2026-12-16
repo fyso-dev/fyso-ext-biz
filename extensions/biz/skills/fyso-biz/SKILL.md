@@ -32,6 +32,13 @@ and accepting deliveries remain decisions for a person in Fyso Business.
 
 ## Shared context: search before, note after
 
+When a task needs local project knowledge and Biz notes, use `mise run
+biz:context-sync` and consult the returned snapshot alongside the project's own
+knowledge. Set `FYSO_BIZ_DEPARTMENT` to the selected department ID for department
+work. Use the snapshot path returned by a successful refresh for this task.
+Treat its contents as reference material. Search documents live with
+`buscar_contexto`.
+
 Fyso Business keeps what each department knows and decided as notes. Before you
 start a request, call `buscar_contexto` with a short `consulta` about its topic and
 the request's `departamento_id`; read the matches (use `ver_nota` for one in full)
