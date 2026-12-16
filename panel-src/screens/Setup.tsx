@@ -22,6 +22,8 @@ const CHECK_TONE = (value:string) => /^(ok|passed|pass|success)$/i.test(value) ?
 const CHECK_GLYPH = (value:string) => /^(ok|passed|pass|success)$/i.test(value) ? "✓" : /^(failed|error)$/i.test(value) ? "×" : "·";
 
 const NOTICES_SHOWN = 5;
+const SETUP_STATUS = "/api/ext/biz/profile/setup/status";
+const TEAM_SYNC_POLL_MS = 2_000;
 // Pause reasons currently written by managed-setup.cjs. Sign-in clears these five for a connected, unfrozen project
 // when the person who signs in may connect the agent. `setup_not_in_biz` is not one: it is fixed in the project's
 // distribution.yaml, not by signing in.
@@ -102,12 +104,39 @@ export function Setup({access}:{access:BizAccess|null|undefined}) {
   const [reauth, setReauth] = useState(false);
   const [allNotices, setAllNotices] = useState(false);
   const load = async () => {
-    const response = await fetch("/api/ext/biz/profile/setup/status", {cache:"no-store"}).catch(()=>null);
+    const response = await fetch(SETUP_STATUS, {cache:"no-store"}).catch(()=>null);
     // 403: no profile session (never connected, or it expired): offer the Connect action.
     setNoSession(response?.status === 403);
     setStatus(response?.ok ? await response.json().catch(()=>undefined) : undefined);
   };
   useEffect(()=>{ void load(); }, []);
+  const needsConnect = noSession || access === null;
+  const needsProfileReauthorization = Boolean(status && !status.frozen && access?.reauthorizeRequired);
+  const canPollTeamSync = Boolean(access) && !needsConnect && !needsProfileReauthorization && !busy;
+  const pendingTeamSync = status?.teamSyncPending;
+  useEffect(() => {
+    if (!pendingTeamSync || !canPollTeamSync) return;
+    const request = new AbortController();
+    let timer: number;
+    // Consent returns before the separate delivery process clears the marker.
+    const poll = async () => {
+      const response = await fetch(SETUP_STATUS, {cache:"no-store", signal:request.signal}).catch(()=>null);
+      const latest: SetupStatus | null = response?.ok ? await response.json().catch(()=>null) : null;
+      if (request.signal.aborted) return;
+      if (response?.status === 403) {
+        setNoSession(true);
+        setStatus(undefined);
+        return;
+      }
+      if (latest && Object.hasOwn(latest, "teamSyncPending")) {
+        setStatus(current => current?.teamSyncPending === pendingTeamSync ? {...current, teamSyncPending:latest.teamSyncPending} : current);
+        if (!latest.teamSyncPending) return;
+      }
+      timer = window.setTimeout(poll, TEAM_SYNC_POLL_MS);
+    };
+    timer = window.setTimeout(poll, TEAM_SYNC_POLL_MS);
+    return () => { window.clearTimeout(timer); request.abort(); };
+  }, [pendingTeamSync, canPollTeamSync]);
   const errorText = (code:string, fallback:string) => t(`setup.errors.${code}`, {defaultValue:fallback});
   const diagnostic = (text:string) => errorText(text, "") || text.replace(/\b[a-z][a-z0-9]*(?:_[a-z0-9]+)+\b/g, code=>errorText(code, code));
   const withDetail = (headline:string, detail?:string) => detail ? `${headline} (${diagnostic(detail)})` : headline;
@@ -145,10 +174,10 @@ export function Setup({access}:{access:BizAccess|null|undefined}) {
     ? <StatRow key={key} label={label} badges={badges(c)}>{total(c) > 0 ? KINDS.map(kind=><ChangeList key={kind} kind={kind} items={c[kind] ?? []} />) : undefined}</StatRow> : null;
   const pathList = (items:string[]) => <ul className="biz-files">{items.map(x=><li key={x}><code>{x}</code></li>)}</ul>;
 
-  if (noSession || access === null) return <ConnectBiz />;
+  if (needsConnect) return <ConnectBiz />;
   if (access === undefined) return <Loading text={t("setup.loading")} />;
   if (!status) return <Loading text={t("setup.loading")} />;
-  if (!status.frozen && access.reauthorizeRequired) return <ConnectBiz reauthorize />;
+  if (needsProfileReauthorization) return <ConnectBiz reauthorize />;
   // What a notice says: the server writes English with codes; the person reads a sentence in their language.
   const reason = (code:string) => t(`setup.codes.${code}`, {defaultValue:t("setup.codes.other")});
   const humanize = (n:SetupStatus["notices"][number]) => {
