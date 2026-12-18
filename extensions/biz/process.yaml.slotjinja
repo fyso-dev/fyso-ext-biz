@@ -11,6 +11,14 @@ processes:
     availability:
       restart: always
       backoff_seconds: 3
+  ext-biz-dispatch-listener:
+    command: framework/scripts/run-ext.sh biz -- node extensions/biz/dispatch-listener.cjs
+    depends_on:
+      omb:
+        condition: process_healthy
+    availability:
+      restart: always
+      backoff_seconds: 3
 {% if panel_publication %}
   ext-biz-publication:
     command: framework/scripts/run-ext.sh biz -- node extensions/biz/publication.cjs connect
