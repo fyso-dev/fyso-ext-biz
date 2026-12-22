@@ -221,11 +221,14 @@
       "noteHint": "Proposed from the page. Review it before sharing; never include keys or private data.",
       "whyLabel": "Why it was decided",
       "cancel": "Cancel",
+      "shareIntroOwn": "One fact is shared as a note in Fyso Business, in your name and with your own connection. The wiki page stays as it is.",
+      "waiting": "The note for {{department}} is waiting for approval in Fyso Business. Until it is approved, nobody else sees it in the shared context.",
+      "waitingUntil": "It expires {{date}}.",
       "shareWith": "Share with {{department}}",
       "shared": "Note shared with {{department}}.",
-      "uncertain": "We do not know whether the note was saved. It is not resent automatically: check the list before trying again.",
+      "uncertain": "We do not know whether the note was saved. It is not resent automatically: check the list and the proposals in Fyso Business before trying again.",
       "refusals": {
-        "acceso_denegado": "This environment's connection cannot write in that department.",
+        "acceso_denegado": "Fyso Business does not allow this connection to write in that department.",
         "departamento_inexistente": "That department no longer exists.",
         "parece_secreto": "Biz detected something shaped like a key or credential. Remove it and try again.",
         "no_durable": "It looks like a summary or progress on the work. Shared context is only for knowledge that stays true.",
@@ -233,6 +236,8 @@
         "nota_parecida": "A similar current note already exists. If this corrects it, replace it from Fyso Business.",
         "parametro_invalido": "Biz did not accept the text: check the title and the note.",
         "departamento_requerido": "Choose a department.",
+        "datos_personales": "The text has personal data, such as an email, a phone number, an ID or an account number. Remove it and try again.",
+        "ya_rechazada": "A similar proposal was already rejected. The reason is with the proposals in Fyso Business: read it before you propose another version.",
         "other": "Fyso Business did not save the note."
       },
       "errors": {
@@ -242,7 +247,39 @@
         "invalid_input": "Check the note's fields.",
         "page_not_found": "That page is no longer in the wiki.",
         "context_not_supported": "This Fyso Business has no shared context.",
+        "person_unknown": "This panel cannot tell who you are in Fyso Business, so nothing was shared.",
+        "environment_of_another": "It is shared in your name, and this environment is connected to Fyso Business with another account or organization. Sign in with that account, or connect the environment with yours. Nothing was sent.",
+        "reauthorize_required": "This environment's connection to Fyso Business has expired. Connect it again and share once more. Nothing was sent.",
         "operation_failed": "Could not share the note."
+      }
+    },
+    "proposals": {
+      "title": "Your proposals",
+      "intro": "What you and your bots proposed for the shared context.",
+      "empty": "Nothing proposed yet.",
+      "footnote": "Nobody else sees a pending proposal in the shared context yet. What you share from the wiki shows here too.",
+      "open": "See proposals in Fyso Business",
+      "more": "Show more",
+      "untitled": "Untitled note",
+      "bot": "bot {{bot}}",
+      "reason": "Reason: {{reason}}",
+      "expires": "expires {{date}}",
+      "expired": "expired {{date}}",
+      "states": {
+        "pendiente": "Waiting for approval",
+        "aprobada": "Approved",
+        "rechazada": "Rejected",
+        "vencida": "Expired"
+      },
+      "actions": {
+        "reemplazar": "corrects a note",
+        "archivar": "archives a note"
+      },
+      "errors": {
+        "environment_of_another": "This environment is connected to Fyso Business with another account or organization. Sign in with that account to see your proposals, or connect the environment with yours.",
+        "reauthorize_required": "This environment's connection to Fyso Business has expired. Connect it again.",
+        "proposals_not_supported": "Your Fyso Business does not use proposals for the shared context yet.",
+        "failed": "We could not read your proposals."
       }
     },
     "tabWork": "Work",
