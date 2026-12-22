@@ -37,6 +37,8 @@ class Packaging(unittest.TestCase):
             self.assertTrue((project / 'extensions/biz/pages/overview.yaml').is_file())
             self.assertTrue((project / 'extensions/biz/bot.cjs').is_file())
             self.assertTrue((project / 'extensions/biz/process.yaml').is_file())
+            self.assertTrue((project / 'extensions/biz/dispatch-listener.cjs').is_file())
+            self.assertIn('ext-biz-dispatch-listener:', (project / 'extensions/biz/process.yaml').read_text())
             for name in ('authorize.caddy', 'bearer.caddy', 'native-sign-in.caddy', 'panel-access.caddy', 'mcp-authorize', 'pages/workflows.yaml', 'pages/feedback.yaml'):
                 self.assertFalse((project / 'extensions/biz' / name).exists(), name)
             self.assertFalse((project / 'project/workflows/ext-biz-people-sync.yaml').exists())
