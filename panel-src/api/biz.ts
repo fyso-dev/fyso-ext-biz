@@ -65,3 +65,7 @@ export type BizNote = {id:string; type:"decision"|"contexto"|"aprendizaje"|strin
 export type BizNotes = {department:string|null; notes:BizNote[]; documents:{id:string; title:string; file:string; department:string|null; excerpt:string}[]; documentsUnavailable:boolean; more:boolean; error?:string};
 /** The page of the project wiki a note may be shared from, with the proposal the extension derives from it. */
 export type BizWikiProposal = {path:string; title:string; text:string; error?:string};
+/** One proposal for the shared context in `GET /context/proposals`: a note, a correction or a removal that a person approves or rejects in Fyso Business. */
+export type BizNoteProposal = {id:string; action:"crear"|"reemplazar"|"archivar"|string; title:string; department:string|null; state:"pendiente"|"aprobada"|"rechazada"|"vencida"|string;
+  bot?:string; reason?:string; createdAt:string; expiresAt:string};
+export type BizNoteProposals = {proposals:BizNoteProposal[]; page:number; more:boolean; error?:string};

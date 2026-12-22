@@ -27,7 +27,7 @@ function relay() {
 }
 
 test('the allow-list holds reads and the work cycle, never person-side decisions', () => {
-  for (const name of ['solicitudes_disponibles', 'tomar_solicitud', 'soltar_solicitud', 'registrar_avance', 'subir_evidencia', 'cerrar_solicitud', 'crear_nota', 'reemplazar_nota', 'buscar_contexto', 'ver_nota', 'crear_solicitud', 'guardar_plan_objetivo', 'ver_solicitud', 'contexto']) assert.ok(proxy.ALLOWED.has(name), name);
+  for (const name of ['solicitudes_disponibles', 'tomar_solicitud', 'soltar_solicitud', 'registrar_avance', 'subir_evidencia', 'cerrar_solicitud', 'crear_nota', 'reemplazar_nota', 'buscar_contexto', 'ver_nota', 'listar_propuestas_contexto', 'crear_solicitud', 'guardar_plan_objetivo', 'ver_solicitud', 'contexto']) assert.ok(proxy.ALLOWED.has(name), name);
   // Department discovery and check-in completion are not for bots: Biz assigns the first, a person does the second.
   for (const name of ['departamentos_framework', 'completar_checkin', 'crear_checkin']) assert.ok(!proxy.ALLOWED.has(name), name);
   for (const name of ['aprobar_palanca', 'aceptar_entrega', 'autorizar_ejecucion', 'responder_decision', 'pedir_cambios', 'cancelar_solicitud', 'ejecutar_accion', 'eliminar_kpi', 'archivar_nota']) assert.ok(!proxy.ALLOWED.has(name), name);
@@ -115,4 +115,35 @@ test('a bot may correct its own note but never archive one, and the refusal neve
   assert.equal(r.calls.length, 1);
   const list = await proxy.handle({jsonrpc: '2.0', id: 42, method: 'tools/list'}, Object.assign(async () => ({tools: [{name: 'reemplazar_nota'}, {name: 'archivar_nota'}]}), {}));
   assert.deepEqual(list.result.tools.map(t => t.name), ['reemplazar_nota']);
+});
+
+test('a bot reads its own person\'s proposals and never the ones waiting for that person\'s decision, however it asks', async () => {
+  const call = (r, args) => proxy.handle({jsonrpc: '2.0', id: 50, method: 'tools/call', params: {name: 'listar_propuestas_contexto', ...(args !== undefined && {arguments: args})}}, r);
+  const r = relay();
+  for (const args of [{de: 'por_decidir'}, {de: 'por_decidir', departamento_id: 'd1', estado: 'pendiente'}, {de: ' por_decidir '}, {de: 'POR_DECIDIR'}, {de: ['por_decidir']}, {de: {valor: 'por_decidir'}},
+    {de: null}, {de: ''}, {de: 1}, {de: ['mias']}, '{"de":"por_decidir"}', [{de: 'por_decidir'}], ['por_decidir'], null, 7]) {
+    const refused = await call(r, args);
+    assert.equal(refused.error?.code, -32602, JSON.stringify(args));
+    assert.equal(refused.error.data.code, 'own_proposals_only');
+    assert.match(refused.error.message, /^Fyso Biz: own_proposals_only\. .*"mias"/);
+  }
+  assert.equal(r.calls.length, 0);
+  for (const args of [undefined, {}, {de: 'mias'}, {de: 'mias', estado: 'rechazada', pagina: 2}]) assert.ok((await call(r, args)).result, JSON.stringify(args));
+  assert.deepEqual(r.calls.map(c => c.params.arguments), [{}, {}, {de: 'mias'}, {de: 'mias', estado: 'rechazada', pagina: 2}]);
+});
+
+const fs = require('node:fs'), os = require('node:os'), path = require('node:path');
+test('the bot is pinned from the core\'s turn origin; an older framework or a bad answer is no bot', () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'biz-root-'));
+  assert.equal(proxy.pinnedOrigin({env: {}, pid: 1, root}), null);
+  fs.mkdirSync(path.join(root, 'framework/scripts'), {recursive: true});
+  const write = body => { fs.writeFileSync(path.join(root, 'framework/scripts/turn-origin.cjs'), body); delete require.cache[path.join(root, 'framework/scripts/turn-origin.cjs')]; };
+  write('module.exports = {origin: ({pid}) => ({bot: "bot-" + pid, task: "t1", extra: "x"})};');
+  assert.deepEqual(proxy.pinnedOrigin({env: {}, pid: 7, root}), {bot: 'bot-7'});
+  write('module.exports = {origin: () => ({bot: "../../x", task: "t1"})};');
+  assert.equal(proxy.pinnedOrigin({env: {}, pid: 7, root}), null);
+  write('module.exports = {origin: () => { throw Error("boom"); }};');
+  assert.equal(proxy.pinnedOrigin({env: {}, pid: 7, root}), null);
+  write('module.exports = {origin: () => null};');
+  assert.equal(proxy.pinnedOrigin({env: {}, pid: 7, root}), null);
 });

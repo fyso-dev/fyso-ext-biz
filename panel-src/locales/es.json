@@ -221,11 +221,14 @@
       "noteHint": "Propuesta a partir de la página. Revisala antes de compartir; nunca incluyas claves ni datos privados.",
       "whyLabel": "Por qué se decidió",
       "cancel": "Cancelar",
+      "shareIntroOwn": "Se comparte un solo hecho como nota en Fyso Business, a tu nombre y con tu propia conexión. La página de la wiki queda igual.",
+      "waiting": "La nota para {{department}} está esperando aprobación en Fyso Business. Hasta que la aprueben, nadie más la ve en el contexto compartido.",
+      "waitingUntil": "Vence el {{date}}.",
       "shareWith": "Compartir con {{department}}",
       "shared": "Nota compartida con {{department}}.",
-      "uncertain": "No sabemos si la nota se guardó. No la reenviamos sola: revisá la lista antes de intentar de nuevo.",
+      "uncertain": "No sabemos si la nota se guardó. No la reenviamos sola: revisá la lista y las propuestas en Fyso Business antes de intentar de nuevo.",
       "refusals": {
-        "acceso_denegado": "La conexión de este entorno no puede escribir en ese departamento.",
+        "acceso_denegado": "Fyso Business no permite escribir en ese departamento con esta conexión.",
         "departamento_inexistente": "Ese departamento ya no existe.",
         "parece_secreto": "Biz detectó algo con forma de clave o credencial. Sacalo y probá de nuevo.",
         "no_durable": "Parece un resumen o un avance del trabajo. El contexto compartido es solo para conocimiento que siga valiendo.",
@@ -233,6 +236,8 @@
         "nota_parecida": "Ya hay una nota vigente parecida. Si la corrige, reemplazala desde Fyso Business.",
         "parametro_invalido": "Biz no aceptó el texto: revisá el título y la nota.",
         "departamento_requerido": "Elegí un departamento.",
+        "datos_personales": "El texto tiene datos personales, como un email, un teléfono, un documento o una cuenta. Sacalos y probá de nuevo.",
+        "ya_rechazada": "Ya se rechazó una propuesta parecida. El motivo está en las propuestas de Fyso Business: leelo antes de proponer otra versión.",
         "other": "Fyso Business no guardó la nota."
       },
       "errors": {
@@ -242,7 +247,39 @@
         "invalid_input": "Revisá los datos de la nota.",
         "page_not_found": "Esa página ya no está en la wiki.",
         "context_not_supported": "Este Fyso Business no tiene contexto compartido.",
+        "person_unknown": "Este panel no puede saber quién sos en Fyso Business, así que no se compartió nada.",
+        "environment_of_another": "Se comparte a tu nombre, y este entorno está conectado a Fyso Business con otra cuenta u organización. Entrá con esa cuenta o conectá el entorno con la tuya. No se envió nada.",
+        "reauthorize_required": "La conexión de este entorno con Fyso Business venció. Conectalo de nuevo y volvé a compartir. No se envió nada.",
         "operation_failed": "No pudimos compartir la nota."
+      }
+    },
+    "proposals": {
+      "title": "Tus propuestas",
+      "intro": "Lo que vos y tus bots propusieron para el contexto compartido.",
+      "empty": "Todavía no propusieron nada.",
+      "footnote": "Una propuesta pendiente todavía no la ve nadie más en el contexto compartido. Lo que compartís desde la wiki también aparece acá.",
+      "open": "Ver propuestas en Fyso Business",
+      "more": "Ver más",
+      "untitled": "Nota sin título",
+      "bot": "bot {{bot}}",
+      "reason": "Motivo: {{reason}}",
+      "expires": "vence el {{date}}",
+      "expired": "venció el {{date}}",
+      "states": {
+        "pendiente": "Esperando aprobación",
+        "aprobada": "Aprobada",
+        "rechazada": "Rechazada",
+        "vencida": "Vencida"
+      },
+      "actions": {
+        "reemplazar": "corrige una nota",
+        "archivar": "archiva una nota"
+      },
+      "errors": {
+        "environment_of_another": "Este entorno está conectado a Fyso Business con otra cuenta u organización. Entrá con esa cuenta para ver tus propuestas, o conectá el entorno con la tuya.",
+        "reauthorize_required": "La conexión de este entorno con Fyso Business venció. Conectalo de nuevo.",
+        "proposals_not_supported": "Tu Fyso Business todavía no usa propuestas para el contexto compartido.",
+        "failed": "No pudimos consultar tus propuestas."
       }
     },
     "tabWork": "Trabajo",

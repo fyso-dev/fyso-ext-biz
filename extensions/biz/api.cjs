@@ -2,6 +2,7 @@
 // handler on a private socket, behind the project's web login. Reads only, plus logout;
 // downloading a team stays a Dagu workflow because it commits to the repository.
 const biz = require('./biz.cjs'), auth = require('./auth.cjs'), shared = require('./context-share.cjs');
+const {asOwner} = require('./own-connection.cjs'), {bizManaged, bizIdentity} = require('./web-identity.cjs');
 
 const SESSION_TTL = 10 * 60 * 1000;
 // Errors after which a fresh MCP session (and a refreshed token) may succeed.
@@ -158,8 +159,25 @@ function api({env = process.env, transport = fetch, now = Date.now, viewer = asy
   };
   // A viewer that cannot be resolved sees nothing rather than everything.
   const scopeOf = async request => { try { return await viewer(request); } catch { return {departments:new Map()}; } };
-  // One wiki fact becomes a Biz note, written with this project's own Biz session as the viewer's action.
+  // One wiki fact becomes a Biz note, or a proposal that waits for a person where Biz asks for approval, written with the
+  // environment's connection once Biz says it is the signed-in person's. A Biz too old to say, and a project without managed
+  // access, share as before.
   // Never retried: after an ambiguous answer the note may exist.
+  /** What the panel explains: a refused connection is one to connect again. */
+  const said = error => error.message === 'access_denied' && [undefined, '', null, 'reauthorize_required'].includes(error.bizCode) ? 'reauthorize_required' : error.message;
+  const shareClient = async req => {
+    const use = async mcp => {
+      if (!(await mcp.tools()).some(tool => tool.name === 'crear_nota')) throw Error('context_not_supported');
+      return mcp;
+    };
+    if (!bizManaged(env)) return use(await open());
+    const subject = bizIdentity(env, req.headers ?? {})?.subject;
+    if (!subject) throw Error('person_unknown');
+    try { return await asOwner({env, transport}, subject, use); } catch (error) {
+      if (error.message !== 'identity_check_unavailable') throw error;
+      return use(await open());
+    }
+  };
   const shareNote = async (req, send) => {
     let writing = false;
     try {
@@ -168,16 +186,29 @@ function api({env = process.env, transport = fetch, now = Date.now, viewer = asy
       if (!writable(await scopeOf(req), data.department)) return send(200, {error:'department_not_allowed'});
       if (!shared.readPage(data.path, env)) return send(200, {error:'page_not_found'});
       scan([data.title, data.text, data.why], env.FYSO_ROOT || process.cwd());
-      const mcp = await open();
-      if (!(await mcp.tools()).some(tool => tool.name === 'crear_nota')) throw Error('context_not_supported');
+      const mcp = await shareClient(req);
       writing = true;
       const result = await mcp.call('crear_nota', {tipo:data.type, titulo:data.title, cuerpo:data.text, ...(data.why && {porque:data.why}), alcance:'departamento', departamento_id:data.department});
-      if (!result || typeof result.id !== 'string') throw Error('uncertain');
-      send(200, {id:result.id, type:result.tipo || data.type});
+      const shareResult = shared.shareResult(result, data.type);
+      if (!shareResult) throw Error('uncertain');
+      send(200, shareResult);
     } catch (error) {
       if (writing && error.message === 'tool_denied' && shared.SHARE_REFUSALS.includes(error.bizCode)) send(200, {error:'refused', code:error.bizCode});
       else if (writing) send(200, {error:'uncertain'});
-      else send(200, {error:['invalid_input','secret_detected','secret_scan_failed','context_not_supported'].includes(error.message) ? error.message : 'operation_failed'});
+      else send(200, {error:['invalid_input','secret_detected','secret_scan_failed','context_not_supported','person_unknown','environment_of_another','reauthorize_required'].includes(said(error)) ? said(error) : 'operation_failed'});
+    }
+  };
+  // The signed-in person's own proposals for the shared context, theirs and their bots', with no note text.
+  const ownProposals = async (req, page, send) => {
+    try {
+      const subject = bizIdentity(env, req.headers ?? {})?.subject;
+      if (!subject) throw Error('person_unknown');
+      if (!Number.isSafeInteger(page) || page < 1) throw Error('invalid_input');
+      send(200, await asOwner({env, transport}, subject, mcp => shared.listProposals(mcp, page)));
+    } catch (error) {
+      // A Biz without `identidad` is also one without proposals.
+      const code = error.message === 'identity_check_unavailable' ? 'proposals_not_supported' : said(error);
+      send(200, {error:['person_unknown','invalid_input','environment_of_another','proposals_not_supported','reauthorize_required'].includes(code) ? code : 'operation_failed'});
     }
   };
   return async (req, res) => {
@@ -227,6 +258,7 @@ function api({env = process.env, transport = fetch, now = Date.now, viewer = asy
       return;
     }
     if (req.method === 'POST' && url.pathname === '/context/share') return shareNote(req, send);
+    if (req.method === 'GET' && url.pathname === '/context/proposals') return ownProposals(req, Number(url.searchParams.get('page') ?? 1), send);
     if (!route) { send(404, {error:'not_found'}); return; }
     try {
       const scope = await scopeOf(req);

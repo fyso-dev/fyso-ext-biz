@@ -39,19 +39,33 @@ The OAuth grant is one **agent** in Biz: `oauth:<clientId>:<user>`, named after 
 
 Bots and coding agents load the `fyso-biz` MCP server from `.mcp.json`. It is a local stdio proxy (`extensions/biz/mcp-proxy.cjs`, started through `run-ext.sh`) that forwards to Biz with the project's current credential, refreshing the OAuth token as needed, so no credential is written to `.mcp.json` or given to a bot. Biz has no per-tool scopes, so the proxy enforces an allow-list (`ALLOWED` in `mcp-proxy.cjs`):
 
-- reads: `contexto`, `buscar_contexto`, `como_trabajar_en_fyso`, `explicar_kpi`, `obtener_alineacion`, `vision_objetivo`, `listar_objetivos`, `listar_solicitudes`, `listar_checkins`, `listar_historial_kpi`, `listar_equipos`, `ver_solicitud`, `ver_entrega`, `ver_nota`;
-- the request work cycle: `solicitudes_disponibles`, `tomar_solicitud`, `soltar_solicitud`, `registrar_avance`, `subir_evidencia`, `cerrar_solicitud`, `crear_nota`.
+- reads: `contexto`, `buscar_contexto`, `como_trabajar_en_fyso`, `explicar_kpi`, `obtener_alineacion`, `vision_objetivo`, `listar_objetivos`, `listar_solicitudes`, `listar_checkins`, `listar_historial_kpi`, `listar_equipos`, `ver_solicitud`, `ver_entrega`, `ver_nota`, `ver_resumen_contexto`, `listar_propuestas_contexto` (the person's own proposals only);
+- the request work cycle: `solicitudes_disponibles`, `tomar_solicitud`, `soltar_solicitud`, `registrar_avance`, `subir_evidencia`, `cerrar_solicitud`, `crear_nota`, `reemplazar_nota`.
 - proposals: `crear_solicitud`, `guardar_plan_objetivo`. Cloud execution through `crear_solicitud` is blocked because Biz authorizes and queues it immediately.
 
 Every other tool is hidden from `tools/list` and refused on `tools/call` with a JSON-RPC error. Person-side decisions (approving palancas, authorizing execution, accepting deliveries) stay in Biz. Biz does not push work: a bot finds it with `solicitudes_disponibles`. The personal-token path goes through the same proxy and allow-list.
 
-## Synchronize shared notes
+A note a bot writes carries the bot's name (`_meta["fyso.biz/bot"]`) next to the person's, on a framework and operating system that can tell which bot a conversation belongs to. Elsewhere the note is written without it.
 
-Run `mise run biz:context-sync` in the installed project. Set `FYSO_BIZ_DEPARTMENT` to a department ID to refresh only its notes and the organization notes. With no department specified, the task refreshes all notes accessible to the project's current Biz credential. It reports the private snapshot path, refresh time and note count.
+## Proposals for the shared context
 
-Read the returned snapshot alongside the project's own knowledge. Every successful refresh replaces the copy for the connection and scope and drops archived or replaced notes. The copy stays under `$FYSO_DATA/ext/biz/context/`, outside Git, the project wiki and published setup bundles. OAuth renewal keeps the same copy. Disconnect, a new authorization or a rejected renewal removes the old connection's copies. An explicit access refusal removes the requested scope's copy. A transient read failure keeps the last complete copy.
+In a Biz that asks for approval, what a bot writes with `crear_nota` or `reemplazar_nota` is a proposal: nobody else reads it until a person approves it in Fyso Business.
 
-Use the path returned by a successful refresh for the current task. A concurrent refresh of the same scope returns `context_sync_busy`. Pagination reads the live service, so concurrent note changes can affect a scan. The command refuses detected duplicate or incomplete pages. Document searches still run live with `buscar_contexto`.
+- **Bots cannot decide or look ahead.** No tool approves a proposal, and `archivar_nota` stays out of the allow-list. A bot reads its own person's proposals with `listar_propuestas_contexto`; the proxy refuses any `de` other than `mias` with `own_proposals_only`, before Biz is asked, because Biz cannot tell a leader's bot from the leader.
+- **The panel shows each person their own.** With Biz-managed access, Fyso Biz → *Context* lists the signed-in person's proposals (state, department, bot, rejection reason, expiry) and links to Fyso Business to decide. They are read with this environment's connection, only after Biz's `identidad` tool says it is the signed-in person's; otherwise the panel answers `environment_of_another`.
+- **Sharing from the wiki** has the same check, so nothing is written in another person's name. A Biz without `identidad`, and a project without Biz-managed access, share with the environment's connection as before. The panel says the note is waiting when Biz answers with a proposal, and that it is shared when Biz answers with a note. An unclear answer is never sent again.
+
+## Shared context when a conversation starts
+
+A bot starts each conversation already knowing its person's organization and departments: people, objectives, documents and shared notes, as Biz's `ver_resumen_contexto` summarizes them for that person. No request, skill or scheduled job is involved.
+
+- **How.** The `fyso-biz` proxy answers the engine's `initialize` with that summary in the MCP `instructions`, read live with the environment's connection. It is that person's context, so whoever talks to a bot of this environment reads with that account. Biz decides what the summary says and what fits.
+- **Size.** Claude Code cuts instructions at 4,096 characters unless `CLAUDE_CODE_MAX_MCP_DESCRIPTION_LENGTH` raises it. A framework that sets it to 10,000 and passes it to extensions gets up to 9,500 characters of summary; an older one gets 3,900.
+- **When Biz does not answer** (network, HTTP 5xx or 429, or more than 4 seconds) the bot gets the last copy, with a line that gives its date. The copy sits next to the environment's connection, under `.data/ext/biz/context/`, readable only by the user that runs the project. It serves for at most one day: during an outage the copy may still name a department the person has just left.
+- **When Biz refuses,** no copy serves. An expired or refused connection, *Disconnect* and a new connection each delete the copy, and `mise run doctor` deletes the ones left over. With a Biz without the tool the bot gets the fixed text of earlier versions.
+- **A conversation keeps the summary it started with,** even after the engine restarts: changes in Biz arrive with the next conversation.
+
+The `biz:context-sync` task of earlier versions is gone: bots read live. `mise run doctor` deletes the files it left under `.data/ext/biz/context/`.
 
 ## Download an agent team
 
