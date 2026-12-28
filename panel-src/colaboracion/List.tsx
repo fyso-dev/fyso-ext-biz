@@ -11,7 +11,7 @@ export function List({page, read, onThread, onDraft, onNew}:Readonly<{page:Page;
     <div className="co-body">
       {page.borradores.map(draft => <button key={draft.id} type="button" className="co-item" onClick={() => onDraft(draft)}>
         <span className="co-row"><b className="co-grow">{draft.titulo}</b><span className="co-tag w">{t('colab.draft.ready')}</span></span>
-        <span className="co-note">{t(draft.tipo === 'posta' ? 'colab.draft.handover' : 'colab.draft.question', {name:draft.para})}</span>
+        <span className="co-note">{t(`colab.draft.${draft.tipo}`, {name:draft.para})}</span>
       </button>)}
       {sorted(page).map(hilo => <button key={hilo.id} type="button" className="co-item" data-pending={pending(page, hilo) ? '' : undefined} onClick={() => onThread(hilo.id)}>
         <span className="co-row"><b className="co-grow">{hilo.titulo}{fresh(hilo) && <> <span className="co-tag w">{t('colab.new')}</span></>}</b><Tag status={statusOf(page, hilo)} page={page} /></span>

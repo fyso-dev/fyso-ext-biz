@@ -36,10 +36,11 @@
     },
     "draft": {
       "ready": "Listo para revisar",
-      "question": "Tu bot preparó una consulta para {{name}}. Todavía no se envió.",
-      "handover": "Tu bot preparó la posta para {{name}}. Todavía no se envió.",
+      "consulta": "Tu bot preparó una consulta para {{name}}. Todavía no se envió.",
+      "posta": "Tu bot preparó la posta para {{name}}. Todavía no se envió.",
+      "sala": "Tu bot preparó una sala con {{name}}. Todavía no se abrió.",
       "review": "Tu bot lo preparó. Revisalo antes de enviar.",
-      "unknown": "No sabemos a quién se refiere «{{name}}»: elegí la persona.",
+      "unknown": "No sabemos a quién se refiere «{{name}}»: elegí a la persona.",
       "discard": "Descartar borrador"
     },
     "form": {

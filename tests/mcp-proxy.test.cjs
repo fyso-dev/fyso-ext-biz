@@ -177,7 +177,7 @@ test('preparing something for a teammate is offered only while the gateway knows
   assert.match(saved.content[0].text, /Draft saved, not sent/);
   const [draft] = store(env).drafts();
   assert.deepEqual([draft.para, draft.origen], ['Ana', {bot: 'b1', task: 't1'}]);
-  for (const bad of [undefined, {}, {...args, tipo: 'sala'}, {...args, texto: ' '}, {...args, titulo: 'x'.repeat(121)}, {...args, para: 7}]) {
+  for (const bad of [undefined, {}, {...args, tipo: 'otro'}, {...args, resumen: undefined}, {...args, texto: ' '}, {...args, titulo: 'x'.repeat(121)}, {...args, para: 7}]) {
     const refused = (await ask('tools/call', {name, arguments: bad})).result;
     assert.equal(refused.isError, true); assert.match(refused.content[0].text, /^invalid_input: /);
   }

@@ -258,6 +258,13 @@ test('a draft with no conversation to return to is sent all the same and answere
   const biz = await collaborationBiz(t), e = await environment(t, biz);
   assert.match(offer(e.env, {bot: 'b1'}).prepare(draftArgs), /will show in Colaboración/);
   assert.match(offer(e.env, null).prepare({...draftArgs, tipo: 'posta'}), /decides whether to take it/);
+  const room = {tipo: 'sala', para: 'Bruno, Carla', titulo: 'Lanzamiento', texto: '¿Cuándo salimos?'};
+  assert.match(offer(e.env, {bot: 'b1', task: 'k1'}).prepare({...room, resumen: 'sobra'}), /not in this conversation/);
+  assert.throws(() => offer(e.env).prepare({...room, texto: undefined}), {message: 'invalid_input'});
+  const opened = (await e.get()).borradores.find(d => d.tipo === 'sala'), sala = randomUUID();
+  assert.deepEqual([opened.para, opened.texto, opened.resumen], ['Bruno, Carla', '¿Cuándo salimos?', '']);
+  assert.deepEqual(await e.post({accion: 'hilo', id: sala, tipo: 'sala', para: ['bruno', 'carla'], titulo: 'Lanzamiento', texto: '¿Cuándo salimos?', borrador: opened.id}), {id: sala});
+  assert.deepEqual([biz.threads.get(sala).sala, biz.threads.get(sala).personas], [true, ['ana', 'bruno', 'carla']]);
   const [draft] = (await e.get()).borradores;
   assert.equal(draft.vuelve, false);
   await e.post({accion: 'hilo', id: randomUUID(), tipo: 'consulta', para: ['bruno'], titulo: 'P', texto: 'q', borrador: draft.id});

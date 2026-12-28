@@ -21,7 +21,7 @@ With Biz-managed access, only the person the environment is connected as sees th
 
 ## What a bot can do
 
-A bot has one tool, `preparar_para_companero`, which saves a draft. Nothing leaves the environment until the person reviews and sends it in the page. The tool and the hint that names it are offered from what the gateway last learned, kept in a file, so starting a conversation never waits for Biz.
+A bot has one tool, `preparar_para_companero`, which saves a draft of a consultation, a room or a hand-over. A name in it that is not exactly one known person is left for the person to choose. Nothing leaves the environment until the person reviews and sends it in the page. The tool and the hint that names it are offered from what the gateway last learned, kept in a file, so starting a conversation never waits for Biz.
 
 When a consultation is answered, the answer goes to the conversation that prepared it. Once a thread becomes a room, its messages are read in the page only.
 

@@ -4,7 +4,7 @@ import type { Typed } from './fields';
 import type { Kind, Page, Person, Thread } from './model';
 import { Back, Button } from './parts';
 
-export type Form = { tipo:Kind; borrador?:string; pedido?:string; hilo?:string };
+export type Form = { tipo:Kind; borrador?:string; /** Names in the draft that are nobody known, and how many people it was for. */ unknown?:string; count?:number; hilo?:string };
 const MAX_ROOM = 20;
 
 /** Consult someone, open a room or hand work over; the last one also from a thread. */
@@ -45,7 +45,7 @@ export function Compose({page, form, thread, typed, busy, run, onBack, onSent, o
   return <>
     <header className="co-head"><Back onClick={onBack} /><h1 tabIndex={-1}>{t(`colab.kind.${tipo}`)}</h1>
       {form.borrador && <p className="co-note">{t('colab.draft.review')}</p>}
-      {form.borrador && !chosen.length && form.pedido && <p className="co-note">{t('colab.draft.unknown', {name:form.pedido})}</p>}</header>
+      {form.unknown && chosen.length < (form.count ?? 1) && <p className="co-note">{t('colab.draft.unknown', {name:form.unknown})}</p>}</header>
     <form className="co-body" onSubmit={event => { event.preventDefault(); if (!busy) void send(); }}>
       {tipo === 'consulta' && <>
         {person('colab.form.to')}{line('colab.form.title')}{text('texto', 'colab.form.question', 3)}{text('resumen', 'colab.form.summary', 8)}

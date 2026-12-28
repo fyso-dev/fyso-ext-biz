@@ -3,7 +3,7 @@ import { useCollaboration, type Run } from './api';
 import { Compose, type Form } from './Compose';
 import { useFields } from './fields';
 import { List } from './List';
-import { named, type Draft, type Kind, type Page } from './model';
+import { addressed, type Draft, type Kind, type Page } from './model';
 import { ThreadView } from './ThreadView';
 
 const ERRORS = ['invalid_input', 'not_found', 'sin_bot', 'no_sos_responsable', 'posta_pendiente', 'hilo_cerrado', 'hilo_lleno', 'persona_desconocida', 'pedido_no_disponible',
@@ -64,8 +64,8 @@ function Workspace({page, error, busy, run, notice, setNotice, onOpen}:Readonly<
 
   const compose = (next:Form, values:Record<string, string> = {}) => change({'view:form':JSON.stringify(next), ...values}, 'f:');
   const start = (tipo:Kind) => compose({tipo});
-  const review = (draft:Draft) => compose({tipo:draft.tipo, borrador:draft.id, pedido:draft.para},
-    {'f:titulo':draft.titulo, 'f:texto':draft.texto, 'f:resumen':draft.resumen, 'f:para':named(page, draft.para)});
+  const review = (draft:Draft) => { const {count, ids, unknown} = addressed(page, draft); compose({tipo:draft.tipo, borrador:draft.id, unknown:unknown.join(', '), count},
+    {'f:titulo':draft.titulo, 'f:texto':draft.texto, 'f:resumen':draft.resumen, 'f:para':ids.join(' ')}); };
   const show = (id?:string) => change({'view:form':undefined, 'view:thread':id}, 'f:');
 
   const stale = error || page.aviso;

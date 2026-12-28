@@ -71,6 +71,19 @@ test('a draft for somebody unknown asks for the person, and can be discarded', a
   expect(posts()).toEqual([{ accion: 'descartar', borrador: 'd1' }]);
 });
 
+test('a room a bot prepared comes with its people, and asks for the one it does not know', async () => {
+  serve(page([], { borradores: [{ id: 'd1', tipo: 'sala', para: 'Bruno, Zoe y Carla', titulo: 'Lanzamiento', texto: '¿Cuándo salimos?', resumen: '', vuelve: true, en: '' }] }));
+  render(<Collaboration />);
+  expect((await screen.findByText('Lanzamiento')).closest('button').textContent).toContain('una sala con Bruno, Zoe y Carla');
+  fireEvent.click(screen.getByText('Lanzamiento'));
+  expect(screen.getByLabelText('Bruno Díaz').checked).toBe(true); expect(screen.getByLabelText(/^Carla/).checked).toBe(true);
+  expect(screen.getByText(/«Zoe»/)).toBeTruthy();
+  vi.spyOn(crypto, 'randomUUID').mockReturnValueOnce('sent');
+  fireEvent.submit(document.querySelector('form'));
+  await waitFor(() => expect(posts()).toHaveLength(1));
+  expect(posts()[0]).toEqual({ accion: 'hilo', tipo: 'sala', para: ['bruno', 'carla'], titulo: 'Lanzamiento', texto: '¿Cuándo salimos?', id: 'sent', borrador: 'd1' });
+});
+
 test('a retry of the same text keeps its id, and other text is another message', async () => {
   serve(page([thread('t1', [event('mensaje', 'bruno')])]));
   render(<Collaboration />);

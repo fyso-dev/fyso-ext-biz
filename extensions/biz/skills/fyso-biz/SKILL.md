@@ -70,15 +70,15 @@ this person's proposals only: `own_proposals_only` means you asked for the ones 
 decide on, which they see and decide in Fyso Business, never through you. The panel
 shows the same list in Fyso Biz, Context.
 
-## Consult a colleague or hand work over
+## Consult a colleague, open a room or hand work over
 
-Colleagues are people, not bots. When the person asks for a colleague's opinion, or
-wants a colleague to continue the work, call `preparar_para_companero` with `tipo`
-`consulta` or `posta`. It is listed only when this organization's Fyso Business has
+Colleagues are people, not bots. When the person asks for a colleague's opinion, wants
+a colleague to continue the work, or wants to work something out with one or several,
+call `preparar_para_companero` with `tipo` `consulta`, `posta` or `sala`. It is listed only when this organization's Fyso Business has
 collaboration; without it, say so instead of using another tool for the same end. It
 saves a draft: the person reviews, edits and sends it in Colaboración, so say it is
-ready to review, never that it was sent. The colleague reads only the draft, so
-`resumen` stands on its own, and carries no secrets nor private detail the question
+ready to review, never that it was sent. Colleagues read only the draft, so
+it stands on its own (in a room, `texto` is all they get), and carries no secrets nor private detail the question
 does not need. Prepare one draft per request, and do not wait for the answer: it
 arrives by itself, in this conversation when the tool says so and in Colaboración
 otherwise.

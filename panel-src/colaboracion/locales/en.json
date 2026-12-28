@@ -36,8 +36,9 @@
     },
     "draft": {
       "ready": "Ready to review",
-      "question": "Your bot prepared a question for {{name}}. Not sent yet.",
-      "handover": "Your bot prepared a hand-over to {{name}}. Not sent yet.",
+      "consulta": "Your bot prepared a question for {{name}}. Not sent yet.",
+      "posta": "Your bot prepared a hand-over to {{name}}. Not sent yet.",
+      "sala": "Your bot prepared a room with {{name}}. Not opened yet.",
       "review": "Your bot prepared this. Review it before sending.",
       "unknown": "We do not know who “{{name}}” is: choose the person.",
       "discard": "Discard draft"
