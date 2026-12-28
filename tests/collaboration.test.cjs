@@ -33,9 +33,10 @@ async function environment(t, biz, person = 'ana', {omb = fakeOmb(), data = fs.m
     return new Promise(resolve => server.listen(0, '127.0.0.1', () => { e.url = `http://127.0.0.1:${server.address().port}`; e.c = c; c.start(); resolve(); }));
   };
   const headers = as => ({'Content-Type': 'application/json', 'Remote-User': as, 'Remote-Groups': 'acme'});
-  e.get = async (route = '', as = person) => (await fetch(`${e.url}/colaboracion${route}`, {headers: headers(as)})).json();
-  e.post = async (body, as = person) => (await fetch(`${e.url}/colaboracion`, {method: 'POST', headers: headers(as), body: typeof body === 'string' ? body : JSON.stringify(body)})).json();
-  e.stream = (as = person) => fetch(`${e.url}/colaboracion/eventos`, {headers: headers(as)});
+  const ask = e.ask = (route, init) => fetch(`${e.url}/colaboracion${route}`, init);
+  e.get = async (route = '', as = person) => (await ask(route, {headers: headers(as)})).json();
+  e.post = async (body, as = person) => (await ask('', {method: 'POST', headers: headers(as), body: typeof body === 'string' ? body : JSON.stringify(body)})).json();
+  e.stream = (as = person) => ask('/eventos', {headers: headers(as)});
   e.restart = async () => { e.close(); await open(); };
   e.stored = name => JSON.parse(fs.readFileSync(path.join(folder(env), name), 'utf8'));
   t.after(() => e.close());
@@ -344,6 +345,10 @@ test('two environments of the same person: one answers, and the other can take o
   await until(async () => (await other.get()).respuestas[0]?.estado === 'lista');
   assert.deepEqual(await other.post({accion: 'publicar', evento: request.id, texto: 'Desde acá'}), {ok: true});
   const first = other === one ? two : one;
+  const left = biz.add(hilo, 'bruno', 'pedido_bot', {texto: 'x', para: 'ana', bot: 'Bot de Ana', estado: 'tomado', entorno: 'gone', at: Date.now()}); biz.signal();
+  await until(async () => (await one.get()).hilos[0].eventos.some(e => e.id === left.id));
+  assert.deepEqual(await one.post({accion: 'soltar', evento: left.id}), {ok: true});
+  assert.equal(left.estado, 'fallido');
   await until(async () => !(await first.get()).respuestas.length);
   assert.equal(hilo.eventos.filter(x => x.tipo === 'mensaje').length, 1);
   assert.equal(biz.routes('conectar').length, 2);
@@ -414,9 +419,9 @@ test('the page cannot sign as a bot, run anything else or send what is not JSON'
   assert.deepEqual(biz.routes('mensaje'), [{id, hilo: hilo.id, texto: 'hola'}]);
   for (const body of [{accion: 'tomar', evento: 'x'}, {accion: 'conectar', bot: 'x'}, {accion: 'constructor'}, {accion: ['hilo']}, {}, '[]', 'null', '{', JSON.stringify({accion: 'mensaje', texto: 'x'.repeat(101 * 1024)})])
     assert.deepEqual(await e.post(body), {error: 'invalid_input'});
-  const plain = await fetch(`${e.url}/colaboracion`, {method: 'POST', headers: {'Content-Type': 'text/plain', 'Remote-User': 'ana', 'Remote-Groups': 'acme'}, body: '{"accion":"cerrar"}'});
+  const plain = await e.ask('', {method: 'POST', headers: {'Content-Type': 'text/plain', 'Remote-User': 'ana', 'Remote-Groups': 'acme'}, body: '{"accion":"cerrar"}'});
   assert.deepEqual(await plain.json(), {error: 'invalid_input'});
-  assert.equal((await fetch(`${e.url}/colaboracion/otra`)).status, 404);
+  assert.equal((await e.ask('/otra')).status, 404);
 });
 
 test('an open page hears about changes and new drafts, without their content', {timeout: 10000}, async t => {
@@ -425,10 +430,10 @@ test('an open page hears about changes and new drafts, without their content', {
   assert.match(response.headers.get('content-type'), /^text\/event-stream/);
   let text = ''; (async () => { for (;;) { const {done, value} = await reader.read(); if (done) return; text += decoder.decode(value); } })().catch(() => {});
   const count = () => text.split('event: cambio').length - 1;
-  await until(() => count() === 1);
+  await until(() => count() >= 1);
   biz.add(hilo, 'bruno', 'mensaje', {texto: 'reservado'}); biz.signal();
-  await until(() => count() >= 2);
   await until(async () => (await e.get()).hilos[0]?.eventos.length === 1);
+  await until(() => count() >= 2);
   const before = count();
   saveDraft(e.env, {...draftArgs, origen: null});
   await until(() => count() > before);

@@ -72,6 +72,8 @@ function panel({env, threads, store, bots, worker, write, frozen = () => false})
       await worker.review(evento, texto.trim()); return {ok: true};
     },
     async 'no-publicar'(snapshot, {evento}) { await worker.review(evento, null); return {ok: true}; },
+    /** A request another environment of this person took: nobody will answer it. */
+    async soltar(snapshot, {evento}) { return write('fallar', {evento}); },
     async retomar(snapshot, {evento}) { await worker.retake(evento); return {ok: true}; },
     async hilo(snapshot, data) {
       const draft = data.borrador && store.drafts().find(d => d.id === data.borrador);
@@ -112,7 +114,7 @@ function panel({env, threads, store, bots, worker, write, frozen = () => false})
     if (frozen()) throw Error('project_frozen');
     const result = await (Object.hasOwn(actions, accion) ? actions[accion](snapshot, data) : send(accion, data));
     // What was written is there when the page reads next.
-    if (Object.hasOwn(WRITES, accion) || ['publicar', 'no-publicar', 'retomar'].includes(accion)) await threads.refresh();
+    if (Object.hasOwn(WRITES, accion) || ['publicar', 'no-publicar', 'retomar', 'soltar'].includes(accion)) await threads.refresh();
     nudge();
     return result;
   }

@@ -65,6 +65,8 @@ async function collaborationBiz(t, {people = {ana: 'Ana', bruno: 'Bruno', carla:
       e.estado = 'fallido'; biz.add(hilo, yo, 'sistema', {texto: 'pedido_fallido'});
       return {ok: true};
     },
+    decision(yo, d) { const [hilo, e] = eventOf(d.evento); e.decision = d.si; hilo.version++; return {ok: true}; },
+    sumar(yo, d) { const h = biz.threads.get(d.hilo); h.personas.push(d.persona); h.sala = true; biz.add(h, yo, 'sistema', {texto: 'sumada', para: d.persona}); return {ok: true}; },
     cerrar(yo, d) { const h = biz.threads.get(d.hilo); if (h.responsable !== yo) throw 'no_sos_responsable'; h.cerrado = true; h.version++; return {ok: true}; },
     borrar(yo, d) { biz.threads.delete(d.hilo); return {ok: true}; },
   };
