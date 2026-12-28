@@ -18,7 +18,7 @@ Fyso Business keeps the threads (`/collab/*`). This environment keeps only what 
 | A framework with page counters (`counter`) | The menu shows no number |
 | A desktop app that asks for the notices | No system notifications |
 | A Biz that says what each person read (`leido`, `aviso`) | Nothing shows as new and nothing notifies. What waits for the person still counts |
-| A framework that tells which conversation a tool runs in (`framework/scripts/turn-origin.cjs`, on Linux) | A draft does not know its conversation: the form suggests one, and a bot has to name the thread it reads or answers |
+| A framework that tells which conversation a tool runs in (`framework/scripts/turn-origin.cjs`; for Claude bots on macOS and Windows, a version after v0.1.24) | A draft does not know its conversation: the form suggests one, and a bot has to name the thread it reads or answers |
 
 With Biz-managed access, only the person the environment is connected as sees the page. Anybody else gets `environment_of_another`. Without managed access the panel does not know who is looking: whoever may open that panel acts as the connected person, as with everything else in the extension. In a frozen project the page reads and changes nothing, and the bot answers nobody; a job already running stops before its next step.
 
