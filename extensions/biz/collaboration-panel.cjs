@@ -16,6 +16,7 @@ const WRITES = {
   posta: ['id', 'hilo', 'para', 'texto', 'resumen'], resolver: ['evento', 'ok'], decision: ['evento', 'si'], sumar: ['hilo', 'persona'],
   cerrar: ['hilo'], reabrir: ['hilo'], borrar: ['hilo'], leer: ['hilo', 'hasta'], silenciar: ['hilo', 'si'],
 };
+const NOTHING = {disponible: false, yo: null, pendientes: 0, avisos: []};
 const SAID = new Set([...REFUSALS, 'environment_of_another', 'not_connected', 'unsupported', 'unavailable', 'reauthorize_required', 'forbidden', 'bot_unavailable', 'elegir_bot', 'project_frozen']);
 const said = error => SAID.has(error.message) ? error.message : 'operation_failed';
 
@@ -78,7 +79,7 @@ function panel({env, threads, store, bots, worker, write, frozen = () => false})
   /** What calls for the person, from the last threads read: whoever asks again and again never makes Biz be read. */
   function calls() {
     const {snapshot} = threads;
-    if (!snapshot || threads.stale()) return {disponible: false, yo: null, pendientes: 0, avisos: []};
+    if (!snapshot || threads.stale()) return NOTHING;
     return {disponible: true, yo: snapshot.yo.id, ...notices(snapshot, {
       borradores: store.drafts().map(({id, titulo, origen}) => ({id, titulo, bot: bots.known.find(b => b.id === origen?.bot)?.name})),
       respuestas: store.answers.entries().map(([evento, {hilo, estado, bot, en}]) => ({evento, hilo, estado, en, bot: bot.name})),
@@ -202,7 +203,8 @@ function panel({env, threads, store, bots, worker, write, frozen = () => false})
     if (route === 'GET /colaboracion/avisos') {
       // The gateway says for whom it asks; only a caller on this machine's private socket or loopback does not.
       if (req.headers['x-forwarded-for'] !== undefined) res.writeHead(404, {'Cache-Control': 'no-store'}).end();
-      else reply(calls());
+      // Without a valid sign-in nothing here is up to date any more, and another environment may say otherwise.
+      else reply(threads.failure === 'reauthorize_required' ? NOTHING : calls());
       return true;
     }
     if (!['GET /colaboracion', 'POST /colaboracion', 'GET /colaboracion/eventos'].includes(route)) return false;

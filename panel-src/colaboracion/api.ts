@@ -4,6 +4,8 @@ import type { Page } from './model';
 const API = '/api/ext/biz/colaboracion';
 /** The stream says when to read; this is for a stream that does not. */
 const POLL = 60_000, RECONNECT = 15_000;
+/** What fails now may work in a moment. */
+const PASSING = new Set(['operation_failed', 'unavailable', 'demasiado_rapido']);
 /** Nothing of the threads may stay on screen after these. */
 const CLOSED = new Set(['environment_of_another', 'not_connected', 'unsupported']);
 
@@ -73,11 +75,12 @@ export function useCollaboration(failed:(code:string) => void, open?:string) {
       return undefined;
     } finally { working.current = false; setBusy(''); }
   }
-  /** The person has `hilo` before them up to `hasta`. Nobody asked for this write: it waits for nothing, and says nothing if it fails. */
+  /** The person has `hilo` before them up to `hasta`. Nobody asked for this write: it waits for nothing, and says nothing if it fails. False when it may work later. */
   async function read(hilo:string, hasta:number) {
-    try { await request({accion:'leer', hilo, hasta}); } catch { return; }
+    try { await request({accion:'leer', hilo, hasta}); } catch (reason) { return !PASSING.has((reason as Error).message); }
     await load();
     refreshBadges();
+    return true;
   }
   return {page, error, busy, run, read};
 }

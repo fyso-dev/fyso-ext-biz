@@ -170,6 +170,17 @@ test('nobody else counts what calls for this person, and nothing calls without a
   biz.mode = 503; biz.cut();
   await until(async () => (await e.get()).aviso);
   assert.equal((await avisos(e)).avisos.length, 1);
+  // The sign-in ended: the page keeps the threads and says so, and nothing calls. No longer a member: nothing is kept.
+  biz.mode = 401; biz.code = 'reauthorize_required';
+  await e.get();
+  await until(async () => (await e.get()).aviso === 'reauthorize_required');
+  assert.deepEqual(await avisos(e), none);
+  assert.equal(await pendientes(e), 1);
+  biz.mode = 403; biz.code = 'forbidden';
+  await until(async () => (await e.get()).error === 'forbidden');
+  assert.deepEqual(await avisos(e), none);
+  biz.mode = 'up';
+  await until(async () => (await e.get()).hilos && (await avisos(e)).avisos.length === 1);
   // Another person's sign-in: nothing of the previous one, even before Biz can be read.
   e.grant = {oauth: true, token: 'carla'};
   assert.deepEqual(await avisos(e), none);

@@ -50,7 +50,7 @@ Biz decides what is news for each person and sends it with every event as `aviso
 - **The notices** are the unread news. The common ones of a thread go together; each direct one goes alone. What an agent left to review has one of its own until it is sent or discarded.
 - **Muting a room** stops the notices, and Biz's emails, for its common news. What is addressed to the person still calls. The counter and the list keep showing how much is new.
 
-The page marks the open thread as read only while it shows and the panel's window has the focus, looking again every second while something is unread. A frozen project is read as usual and marks nothing.
+The page marks the open thread as read only while it shows and the panel's window has the focus, looking again every second while something is unread. A mark that fails for a moment is written again after five seconds. A frozen project is read as usual and marks nothing.
 
 `#/extensions/biz/colaboracion?hilo=<id>` in the panel's address opens that thread. The page takes the id off the address once used, so the same link works again. A form being written is left, as with **Volver**. The link does nothing for the column beside a conversation.
 
@@ -69,7 +69,7 @@ The page marks the open thread as read only while it shows and the panel's windo
 | `consulta`, `posta`, `pedido`, `sumada`, `resultado` | The event | The event |
 | `revisar` | `borrador:<id>`, `respuesta:<event>` or `preparada:<thread>` | Changes when the agent leaves another one |
 
-`marca` changes only when there is something newer under that `clave`. `persona` is null when nobody is known: an agent that did not say which one it is, or a person who left. `hilo` is null for a draft. Without a connection, or before the first read, `disponible` is false and the rest is empty.
+`marca` changes only when there is something newer under that `clave`. `persona` is null when nobody is known: an agent that did not say which one it is, or a person who left. `hilo` is null for a draft. Without a connection or a valid sign-in, or before the first read, `disponible` is false and the rest is empty.
 
 ## What others write
 

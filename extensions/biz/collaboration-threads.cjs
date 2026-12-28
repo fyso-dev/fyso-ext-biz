@@ -36,7 +36,8 @@ function threads({read, write, connected = () => null, updated = () => {}, faile
   function fail(code) {
     const news = failure !== code;
     failure = code;
-    if (code === 'not_connected' || code === 'unsupported') forget();
+    // No longer a member: what others wrote is not this environment's to keep.
+    if (['not_connected', 'unsupported', 'forbidden'].includes(code)) forget();
     failed(code, news);
   }
   function start() {

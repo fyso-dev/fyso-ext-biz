@@ -71,6 +71,22 @@ test('a thread is marked as read once while the person looks at it, and the menu
   window.removeEventListener('fyso-extension-badges-refresh', count);
 });
 
+test('a mark that fails for a moment is written again, and a refused one is not', async () => {
+  vi.useFakeTimers({ shouldAdvanceTime: true });
+  try {
+    serve(page([thread('t1', [event('mensaje', 'bruno')], { leido: 0, nuevos: 1 })]));
+    route('POST', URL, { error: 'unavailable' });
+    render(<Collaboration />);
+    await open('t1');
+    await waitFor(() => expect(posts()).toHaveLength(1));
+    route('POST', URL, { error: 'not_found' });
+    await act(() => vi.advanceTimersByTimeAsync(6000));
+    expect(posts()).toHaveLength(2);
+    await act(() => vi.advanceTimersByTimeAsync(20000));
+    expect(posts()).toHaveLength(2);
+  } finally { vi.useRealTimers(); }
+});
+
 test('nothing is marked as read while the window has no focus or does not show, and it is when the person comes back', async () => {
   serve(page([thread('t1', [event('mensaje', 'bruno')], { leido: 0, nuevos: 1 })]));
   focused = false;
