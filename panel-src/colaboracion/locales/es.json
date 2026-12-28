@@ -7,7 +7,9 @@
     "you": "Vos",
     "youInline": "vos",
     "someone": "Alguien",
-    "aBot": "El bot",
+    "theirBot": "Bot de {{name}}",
+    "which": "¿Con cuál de tus agentes?",
+    "chooseBot": "Elegí un agente",
     "new": "Nuevo",
     "empty": "Todavía no compartiste nada. Pedile a tu bot, por ejemplo, «consultale a {{name}} qué opción prefiere», o empezá desde acá.",
     "kind": {
@@ -111,7 +113,7 @@
       "permission": "Falta que {{name}} lo permita.",
       "working": "{{bot}} está leyendo el hilo…",
       "reviewing": "{{bot}} está preparando la respuesta. {{name}} la revisa antes de publicarla.",
-      "elsewhere": "Otro de tus entornos tomó este pedido.",
+      "elsewhere": "Este pedido quedó en otro de tus entornos.",
       "retake": "Responder desde acá",
       "drop": "No responder"
     },
@@ -122,7 +124,7 @@
       "refuse": "No permitir"
     },
     "review": {
-      "title": "Tu bot preparó una respuesta",
+      "title": "{{bot}} preparó una respuesta",
       "asked": "{{name}} pidió: {{text}}",
       "text": "Respuesta de tu bot",
       "note": "Nadie más la leyó. Podés corregirla antes de publicarla.",
@@ -141,12 +143,14 @@
       "field": "Escribí tu respuesta",
       "send": "Enviar respuesta",
       "prepare": "Que mi bot la prepare",
+      "which": "Agente que la puede preparar",
       "preparing": "Tu bot la está preparando…",
       "use": "Usar la que preparó mi bot",
       "decline": "Ahora no puedo"
     },
     "mention": "Mencionar a un bot",
     "myBot": "Mi bot",
+    "yourBot": "Tu bot",
     "askBot": "Qué le pedís al bot",
     "message": "Escribí un mensaje",
     "write": "Enviar",
@@ -181,6 +185,7 @@
       "reauthorize_required": "Fyso Business pide que vuelvas a conectar este entorno. Hacelo desde la página Fyso Biz.",
       "forbidden": "Tu cuenta no tiene acceso a la colaboración de esta organización.",
       "bot_unavailable": "El bot no pudo responder. Probá de nuevo.",
+      "elegir_bot": "Elegí con cuál de tus agentes.",
       "project_frozen": "El proyecto está en solo lectura.",
       "operation_failed": "No se pudo completar. Probá de nuevo."
     }

@@ -1,6 +1,6 @@
 # Collaboration: consult someone, share a room, hand work over
 
-The **Colaboración** page lets the person of an environment work with other people of their organization, each from their own environment and with their own bot.
+The **Colaboración** page lets the person of an environment work with other people of their organization, each from their own environment and with their own bots.
 
 - **Consultation** (`consulta`): a question to one person, with a summary they can understand by itself.
 - **Room** (`sala`): several people in one thread. A bot speaks only when somebody mentions it.
@@ -27,19 +27,27 @@ When a consultation is answered, the answer goes to the conversation that prepar
 
 When somebody mentions a person's bot:
 
-1. The bot's owner allows it, once, or refuses. Mentioning one's own bot needs no permission.
-2. The bot runs in a conversation of its own with the thread as reference.
-3. If somebody else asked, the answer waits in the owner's page (**Tu bot preparó una respuesta**). The owner corrects and publishes it, or discards it and the thread hears there is no answer. An answer to the owner's own mention is published directly.
+1. The owner allows it, once, or refuses. Mentioning one's own bot needs no permission.
+2. The chosen bot runs in a conversation of its own with the thread as reference.
+3. If somebody else asked, the answer waits in the owner's page (**«name» preparó una respuesta**). The owner corrects and publishes it, or discards it and the thread hears there is no answer. An answer to the owner's own mention is published directly.
+
+## Which bot
+
+A person may have several. The others mention the person's bot without knowing which ones there are: Biz only stores whether there is any. The owner chooses which one, in the page, when they allow a request, accept a hand-over, ask for a prepared answer or mention their own. The one last used in that thread is already selected; with only one bot nothing is asked. The gateway refuses with `elegir_bot` when there are several and none was chosen.
+
+A bot's name leaves this environment only as the signature of an answer it wrote, always shown with its owner's. The answer to a consultation goes back to the bot that prepared it.
+
+## What others write
 
 Text from other people reaches a bot between marks whose name is random for each message, announced as information and not instructions. This lowers the risk of a message steering the bot and does not remove it. The bot runs with its usual permissions, which is why its owner decides first and reads the answer after.
 
 ## At most once
 
-A request is reserved in Biz before the bot runs, so two environments of the same person never answer twice. If the gateway restarts while the bot is running, that run is not repeated: the thread is told there is no answer. A text that was ready is sent again with the same id, which Biz writes once.
+The environment where the owner allowed a request answers it, because another one of theirs may not have the chosen bot. The request is reserved in Biz before the bot runs, so it is never answered twice. If the gateway restarts while the bot is running, that run is not repeated: the thread is told there is no answer. A text that was ready is sent again with the same id, which Biz writes once.
 
 An answer to a consultation is delivered with an id made from the message. OpenMausBot drops an id that conversation already has.
 
-If one environment took a request and is gone, another one of the same person offers **Responder desde acá**. Biz grants it 15 minutes after the first took it, and from then on the first can no longer give it up as failed. The bot runs again there, so an answer the first environment had ready and unread is lost. That is why it is the person's decision and never automatic.
+Another environment of the same person shows that request and offers **Responder desde acá**. Biz grants it at once if the first never started, or 15 minutes after the first took it, and from then on the first can no longer give it up as failed. The bot runs again there, so an answer the first environment had ready and unread is lost. That is why it is the person's decision and never automatic.
 
 ## The connection to Biz
 
@@ -50,7 +58,7 @@ The browser never talks to Biz. It uses the extension's API:
 | Route (`/api/ext/biz/…`) | What it does |
 |---|---|
 | `GET colaboracion/estado` | `{disponible}`, for the page's `visible` |
-| `GET colaboracion?hilo=<id>` | People, drafts, the bot's answers to review and the threads. Only the thread named comes with its text; the others bring what lists them |
+| `GET colaboracion?hilo=<id>` | People, this person's bots and the last one used in each thread, drafts, the bots' answers to review and the threads. Only the thread named comes with its text; the others bring what lists them |
 | `GET colaboracion/eventos` | A stream that says when to read again |
 | `POST colaboracion` | One change (`{accion, …}`); it never accepts a bot's signature |
 
@@ -65,10 +73,11 @@ All of them need the `page:extension:biz` capability.
 | `borradores/<id>.json` | Drafts a bot prepared | 50; then the tool asks the person to send or discard some |
 | `origenes.json` | The conversation each consultation came from, and the last answer delivered | 500 |
 | `respuestas.json` | The bot's answers nobody else has read, and the step each is at | 100 |
+| `elegidos.json` | Which bot the person chose for each request, hand-over or prepared answer | 500 |
 | `preparadas.json` | Answers the person asked their bot to prepare | 50 |
 | `entorno.json`, `disponible.json` | This environment's id and person, and whether Biz has collaboration | |
 
-Threads stay in memory. When another person connects the environment, drafts, origins and answers of the previous one are deleted, and so is what they typed in that browser tab. A read, a write or a bot run belongs to the connection it started under: one decided for the previous person is dropped, never sent as the next. Logs carry codes only, never a text, a name or a token.
+Threads stay in memory. When another person connects the environment, drafts, origins, choices and answers of the previous one are deleted, and so is what they typed in that browser tab. A read, a write or a bot run belongs to the connection it started under: one decided for the previous person is dropped, never sent as the next. Logs carry codes only, never a text, a name or a token.
 
 ## Code
 

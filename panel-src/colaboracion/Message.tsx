@@ -12,19 +12,18 @@ function System({event, page}:Readonly<{event:Event; page:Page}>) {
 }
 
 /** Where a request to a bot stands, for everyone but the owner who has it in the footer. */
-function Request({event, page, busy, onRetake, onDrop}:Readonly<{event:Event; page:Page; busy:string; onRetake:() => void; onDrop:() => void}>) {
+function Request({event, page, busy, choice, onRetake, onDrop}:Readonly<{event:Event; page:Page; busy:string; choice:React.ReactNode; onRetake:() => void; onDrop:() => void}>) {
   const {t} = useTranslation(), {name} = useNames(page);
-  const mine = event.para === page.yo.id, bot = event.bot ?? t('colab.aBot'), here = page.respuestas.find(a => a.evento === event.id);
+  const mine = event.para === page.yo.id, here = page.respuestas.find(a => a.evento === event.id), bot = here?.bot ?? t('colab.theirBot', {name:name(event.para)});
   if (event.estado === 'espera') return mine ? null : <span className="co-note">{t('colab.request.permission', {name:name(event.para)})}</span>;
   if (here) return here.estado === 'lista' ? null : <span className="co-note">{t('colab.request.working', {bot})}</span>;
-  if (event.estado === 'ok') return <span className="co-note">{t('colab.request.working', {bot})}</span>;
-  if (event.estado !== 'tomado') return null;
+  if (event.estado !== 'ok' && event.estado !== 'tomado') return null;
   if (!mine) return <span className="co-note">{t(event.de === event.para ? 'colab.request.working' : 'colab.request.reviewing', {bot, name:name(event.para)})}</span>;
-  return <><span className="co-note">{t('colab.request.elsewhere')}</span>
+  return <><span className="co-note">{t('colab.request.elsewhere')}</span>{choice}
     <div className="co-row"><Button busy={busy} onClick={onRetake}>{t('colab.request.retake')}</Button><Button busy={busy} tone="ghost" onClick={onDrop}>{t('colab.request.drop')}</Button></div></>;
 }
 
-export function Message({event, thread, page, busy, onDecision, onRetake, onDrop}:Readonly<{event:Event; thread:Thread; page:Page; busy:string; onDecision:(si:boolean) => void; onRetake:() => void; onDrop:() => void}>) {
+export function Message({event, thread, page, busy, choice, onDecision, onRetake, onDrop}:Readonly<{event:Event; thread:Thread; page:Page; busy:string; choice:React.ReactNode; onDecision:(si:boolean) => void; onRetake:() => void; onDrop:() => void}>) {
   const {t} = useTranslation(), {name} = useNames(page);
   if (event.tipo === 'sistema') return <System event={event} page={page} />;
   const mine = event.de === page.yo.id, signed = event.tipo === 'mensaje' && event.bot;
@@ -32,9 +31,9 @@ export function Message({event, thread, page, busy, onDecision, onRetake, onDrop
   const author = signed ? (mine || event.bot!.includes(name(event.de)) ? event.bot! : t('colab.botOf', {bot:event.bot, name:name(event.de)})) : event.tipo === 'posta' ? t('colab.passes', {name:name(event.de)}) : name(event.de);
   return <article className={`co-message ${signed ? 'bot' : mine ? 'me' : ''} ${event.decision ? 'decided' : ''}`} aria-label={author}>
     <span className="co-note">{author}</span>
-    <div>{event.tipo === 'pedido_bot' && <b>@{event.bot} </b>}{event.texto}
+    <div>{event.tipo === 'pedido_bot' && <b>@{event.para === page.yo.id ? t(mine ? 'colab.myBot' : 'colab.yourBot') : t('colab.theirBot', {name:name(event.para)})} </b>}{event.texto}
       {event.resumen && <details><summary>{t(event.tipo === 'posta' ? 'colab.left' : 'colab.summary')}</summary>{event.resumen}</details>}</div>
-    {event.tipo === 'pedido_bot' && !thread.cerrado && <Request event={event} page={page} busy={busy} onRetake={onRetake} onDrop={onDrop} />}
+    {event.tipo === 'pedido_bot' && !thread.cerrado && <Request event={event} page={page} busy={busy} choice={choice} onRetake={onRetake} onDrop={onDrop} />}
     {thread.sala && !thread.cerrado && event.tipo === 'mensaje' && <button type="button" className="co-link" aria-disabled={busy ? true : undefined} onClick={() => { if (!busy) onDecision(!event.decision); }}>
       {t(event.decision ? 'colab.unmark' : 'colab.mark')}</button>}
   </article>;

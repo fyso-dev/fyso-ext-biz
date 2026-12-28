@@ -7,11 +7,11 @@ import es from '../colaboracion/locales/es.json';
 import en from '../colaboracion/locales/en.json';
 
 const URL = '/api/ext/biz/colaboracion', text = es.colab;
-const people = [{ id: 'ana', nombre: 'Ana', conectada: true, bot: 'Bot de Ana' }, { id: 'bruno', nombre: 'Bruno Díaz', conectada: true, bot: 'Bot de Bruno' }, { id: 'carla', nombre: 'Carla', conectada: false, bot: null }];
+const people = [{ id: 'ana', nombre: 'Ana', conectada: true, bot: true }, { id: 'bruno', nombre: 'Bruno Díaz', conectada: true, bot: true }, { id: 'carla', nombre: 'Carla', conectada: false, bot: false }];
 let seq = 0, sources;
 const event = (tipo, de, more = {}) => ({ seq: ++seq, id: `e${seq}`, de, tipo, texto: `${tipo} ${seq}`, resumen: null, bot: null, para: null, estado: null, responde_a: null, decision: false, en: '2026-01-01T00:00:00Z', ...more });
 const thread = (id, eventos, more = {}) => ({ id, titulo: `Hilo ${id}`, sala: true, responsable: 'ana', cerrado: false, personas: ['ana', 'bruno'], version: eventos.length, ultimo: eventos.length, actualizado: '2026-01-01T00:00:00Z', eventos, ...more });
-const page = (hilos = [], more = {}) => ({ yo: { id: 'ana', nombre: 'Ana' }, personas: people, hilos, borradores: [], respuestas: [], preparadas: [], ...more });
+const page = (hilos = [], more = {}) => ({ yo: { id: 'ana', nombre: 'Ana' }, personas: people, bots: [{ id: 'b1', nombre: 'Bot de Ana' }], usados: {}, hilos, borradores: [], respuestas: [], preparadas: [], ...more });
 /** As the gateway does: every thread is listed without its text, and the one asked for comes whole. */
 const serve = value => {
   const listed = value.hilos?.map(hilo => ({ ...hilo, eventos: hilo.eventos.map(e => ({ ...e, texto: '', resumen: null })) }));
@@ -146,8 +146,8 @@ test('mentioning a bot sends it a request, and a decision is marked', async () =
   serve(page([thread('t1', [said])]));
   render(<Collaboration />);
   await open('t1');
-  press('@Bot de Bruno');
-  expect(screen.getByRole('button', { name: '@Bot de Bruno' }).getAttribute('aria-pressed')).toBe('true');
+  press('@Bot de Bruno Díaz');
+  expect(screen.getByRole('button', { name: '@Bot de Bruno Díaz' }).getAttribute('aria-pressed')).toBe('true');
   type(text.askBot, '¿Riesgos?'); press(text.write);
   await waitFor(() => expect(posts()[0]).toMatchObject({ accion: 'pedido-bot', hilo: 't1', para: 'bruno', texto: '¿Riesgos?' }));
   await screen.findByLabelText(text.message);
@@ -156,8 +156,8 @@ test('mentioning a bot sends it a request, and a decision is marked', async () =
 });
 
 test('the owner reads, corrects and publishes what their bot prepared; others only know it is under review', async () => {
-  const request = event('pedido_bot', 'bruno', { para: 'ana', bot: 'Bot de Ana', estado: 'tomado', texto: '¿Cuál?' });
-  const mine = page([thread('t1', [request])], { respuestas: [{ evento: request.id, hilo: 't1', estado: 'lista', texto: 'La B' }] });
+  const request = event('pedido_bot', 'bruno', { para: 'ana', estado: 'tomado', texto: '¿Cuál?' });
+  const mine = page([thread('t1', [request])], { respuestas: [{ evento: request.id, hilo: 't1', bot: 'Bot de Ana', estado: 'lista', texto: 'La B' }] });
   serve(mine);
   const view = render(<Collaboration />);
   expect((await screen.findByText('Hilo t1')).closest('button').textContent).toContain(text.status.review);
@@ -179,8 +179,8 @@ test('the owner reads, corrects and publishes what their bot prepared; others on
 });
 
 test('an answer can be discarded, and a request another environment took can be answered from here or dropped', async () => {
-  const one = event('pedido_bot', 'bruno', { para: 'ana', bot: 'Bot de Ana', estado: 'tomado' }), two = event('pedido_bot', 'bruno', { para: 'ana', bot: 'Bot de Ana', estado: 'tomado' });
-  serve(page([thread('t1', [one, two])], { respuestas: [{ evento: one.id, hilo: 't1', estado: 'lista', texto: 'La B' }] }));
+  const one = event('pedido_bot', 'bruno', { para: 'ana', estado: 'tomado' }), two = event('pedido_bot', 'bruno', { para: 'ana', estado: 'tomado' });
+  serve(page([thread('t1', [one, two])], { respuestas: [{ evento: one.id, hilo: 't1', bot: 'Bot de Ana', estado: 'lista', texto: 'La B' }] }));
   render(<Collaboration />);
   await open('t1');
   const free = () => waitFor(() => expect(screen.getByRole('button', { name: text.review.discard }).getAttribute('aria-disabled')).toBe(null));
@@ -192,7 +192,7 @@ test('an answer can be discarded, and a request another environment took can be 
 });
 
 test('permission for the bot and a hand-over are decided apart', async () => {
-  const ask = event('pedido_bot', 'bruno', { para: 'ana', bot: 'Bot de Ana', estado: 'espera' }), pass = event('posta', 'bruno', { para: 'ana', estado: 'espera', resumen: 'Falta esto' });
+  const ask = event('pedido_bot', 'bruno', { para: 'ana', estado: 'espera' }), pass = event('posta', 'bruno', { para: 'ana', estado: 'espera', resumen: 'Falta esto' });
   serve(page([thread('t1', [ask, pass], { responsable: 'bruno' })]));
   render(<Collaboration />);
   await open('t1');
@@ -204,6 +204,45 @@ test('permission for the bot and a hand-over are decided apart', async () => {
   press(text.handover.accept);
   expect(await screen.findByText(text.acceptedNoBot)).toBeTruthy();
   expect(posts()).toEqual([{ accion: 'resolver', evento: ask.id, ok: true }, { accion: 'resolver', evento: pass.id, ok: true }]);
+});
+
+test('who has several bots chooses one, starting from the last used in the thread; who has one is not asked', async () => {
+  const ask = event('pedido_bot', 'bruno', { para: 'ana', estado: 'espera' }), pass = event('posta', 'bruno', { para: 'ana', estado: 'espera' }), left = event('pedido_bot', 'bruno', { para: 'ana', estado: 'ok' });
+  const bots = [{ id: 'v', nombre: 'Ventas' }, { id: 'd', nombre: 'Desarrollo' }], hilo = thread('t1', [left, ask, pass]);
+  serve(page([hilo], { bots, usados: { t1: 'd' } }));
+  render(<Collaboration />);
+  await open('t1');
+  expect(document.querySelectorAll('.co-message b')[0].textContent).toBe(`@${text.yourBot} `);
+  const [first, permission, handover] = screen.getAllByLabelText(text.which);
+  expect([first.value, permission.value, handover.value]).toEqual(['d', 'd', 'd']);
+  fireEvent.change(permission, { target: { value: 'v' } });
+  expect(handover.value).toBe('d');
+  const free = () => waitFor(() => expect(screen.getByRole('button', { name: text.handover.accept }).getAttribute('aria-disabled')).toBe(null));
+  press(text.permission.allow); await free();
+  press(text.handover.accept); await free();
+  press(text.request.retake); await free();
+  expect(posts()).toEqual([{ accion: 'resolver', evento: ask.id, ok: true, bot: 'v' }, { accion: 'resolver', evento: pass.id, ok: true, bot: 'd' }, { accion: 'retomar', evento: left.id, bot: 'd' }]);
+  cleanup(); sessionStorage.clear();
+  // Nothing used yet, or a bot that is gone: nothing is chosen for the person.
+  serve(page([thread('t2', [event('mensaje', 'bruno')])], { bots, usados: { t2: 'gone' } }));
+  render(<Collaboration />);
+  await open('t2');
+  expect(screen.queryByLabelText(text.which)).toBe(null);
+  press('@' + text.myBot);
+  expect(screen.getByLabelText(text.which).value).toBe('');
+  type(text.which, 'v'); type(text.askBot, 'Resumí'); press(text.write);
+  await waitFor(() => expect(posts().at(-1)).toMatchObject({ accion: 'pedido-bot', para: 'ana', bot: 'v' }));
+  cleanup(); sessionStorage.clear();
+  serve(page([thread('t1', [event('pregunta', 'bruno', { para: 'ana', estado: 'espera' })], { sala: false })], { bots }));
+  render(<Collaboration />);
+  await open('t1');
+  type(text.answer.which, 'd'); press(text.answer.prepare);
+  await waitFor(() => expect(posts().at(-1)).toEqual({ accion: 'preparar', hilo: 't1', bot: 'd' }));
+  cleanup(); sessionStorage.clear();
+  serve(page([hilo]));
+  render(<Collaboration />);
+  await open('t1');
+  expect(screen.queryByLabelText(text.which)).toBe(null);
 });
 
 test('the prepared answer fills an empty field and never replaces what the person wrote', async () => {
@@ -308,7 +347,7 @@ test('a refused stream is opened again, and a frozen project says why', async ()
 
 test('every code Biz sends has its words in both languages', () => {
   const codes = ['posta_aceptada', 'posta_devuelta', 'pregunta_rechazada', 'pedido_rechazado', 'pedido_fallido', 'sumada', 'cerrado', 'reabierto', 'otro'];
-  const refusals = ['invalid_input', 'not_found', 'sin_bot', 'no_sos_responsable', 'posta_pendiente', 'hilo_cerrado', 'hilo_lleno', 'persona_desconocida', 'pedido_no_disponible', 'demasiado_rapido', 'unavailable', 'forbidden', 'reauthorize_required'];
+  const refusals = ['invalid_input', 'not_found', 'sin_bot', 'no_sos_responsable', 'posta_pendiente', 'hilo_cerrado', 'hilo_lleno', 'persona_desconocida', 'pedido_no_disponible', 'demasiado_rapido', 'unavailable', 'forbidden', 'reauthorize_required', 'elegir_bot'];
   for (const { colab } of [es, en]) {
     for (const code of codes) expect(Object.keys(colab.system[code])).toEqual(code === 'sumada' ? ['you', 'me', 'other'] : ['you', 'other']);
     for (const code of refusals) expect(colab.errors[code]).toBeTruthy();
@@ -332,7 +371,7 @@ test('a bot signs with its name, and with its person only when the name does not
 });
 
 test('one name is one person, and a thread says where it stands', () => {
-  const all = page([], { personas: [...people, { id: 'b2', nombre: 'Bruno Paz', conectada: true, bot: null }] });
+  const all = page([], { personas: [...people, { id: 'b2', nombre: 'Bruno Paz', conectada: true, bot: false }] });
   expect([named(all, 'bruno'), named(all, 'BRUNO DIAZ'), named(all, 'Paz'), named(all, 'Ana'), named(all, '')]).toEqual(['', 'bruno', 'b2', '', '']);
   const status = (tipo, estado, para = 'bruno') => statusOf(page(), thread('t', [event(tipo, 'ana', { estado, para })], { sala: false })).key;
   expect([status('pregunta', 'espera'), status('pregunta', 'espera', 'ana'), status('pregunta', 'ok'), status('pregunta', 'no'), status('posta', 'ok')]).toEqual(['waiting', 'mine_pregunta', 'answered', 'declined', 'going']);

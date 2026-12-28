@@ -39,13 +39,14 @@ async function collaborationBiz(t, {people = {ana: 'Ana', bruno: 'Bruno', carla:
       if (hilo.cerrado) throw 'hilo_cerrado';
       if (d.responde_a) {
         const [, asked] = eventOf(d.responde_a);
+        if (!d.bot) throw 'invalid_input';
         if (asked.para !== yo || !['ok', 'tomado'].includes(asked.estado)) throw 'pedido_no_disponible';
         asked.estado = 'hecho';
       } else { const question = hilo.eventos.find(e => e.tipo === 'pregunta' && e.para === yo && e.estado === 'espera'); if (question) question.estado = 'ok'; }
-      biz.add(hilo, yo, 'mensaje', {id: d.id, texto: d.texto, responde_a: d.responde_a ?? null, bot: d.responde_a ? biz.registered.get(yo) : null});
+      biz.add(hilo, yo, 'mensaje', {id: d.id, texto: d.texto, responde_a: d.responde_a ?? null, bot: d.responde_a ? d.bot : null});
       return {ok: true};
     },
-    'pedido-bot'(yo, d) { biz.add(biz.threads.get(d.hilo), yo, 'pedido_bot', {id: d.id, texto: d.texto, para: d.para, bot: biz.registered.get(d.para) ?? 'Bot', estado: d.para === yo ? 'ok' : 'espera'}); return {ok: true}; },
+    'pedido-bot'(yo, d) { biz.add(biz.threads.get(d.hilo), yo, 'pedido_bot', {id: d.id, texto: d.texto, para: d.para, estado: d.para === yo ? 'ok' : 'espera'}); return {ok: true}; },
     resolver(yo, d) {
       const [hilo, e] = eventOf(d.evento);
       if (e.para !== yo || e.estado !== 'espera') throw 'pedido_no_disponible';
@@ -84,7 +85,7 @@ async function collaborationBiz(t, {people = {ana: 'Ana', bruno: 'Bruno', carla:
       res.writeHead(200, {'Content-Type': 'text/event-stream; charset=utf-8'}); res.write('event: cambio\ndata: {}\n\n');
       biz.streams.add(res); res.on('close', () => biz.streams.delete(res)); return;
     }
-    if (route === 'estado') return reply(200, {yo: {id: yo, nombre: people[yo]}, personas: Object.entries(people).map(([id, nombre]) => ({id, nombre, conectada: biz.registered.has(id), bot: biz.registered.get(id) ?? null})), hilos: mine(yo).map(head)});
+    if (route === 'estado') return reply(200, {yo: {id: yo, nombre: people[yo]}, personas: Object.entries(people).map(([id, nombre]) => ({id, nombre, conectada: biz.registered.has(id), bot: biz.registered.get(id) ?? false})), hilos: mine(yo).map(head)});
     if (biz.held?.route === route) await biz.held.until;
     try { const result = actions[route](yo, body); if (route !== 'hilos') biz.signal(); reply(200, result); } catch (code) {
       if (typeof code !== 'string') throw code;
@@ -100,7 +101,7 @@ async function collaborationBiz(t, {people = {ana: 'Ana', bruno: 'Bruno', carla:
 }
 
 /** The project's OpenMausBot. `answer` is what a job answers: a text, or a function that may wait or throw. */
-function fakeOmb({bots = [{id: 'b0', name: 'Otro'}, {id: 'b1', name: 'Bot de Ana'}], answer = 'La opción B.'} = {}) {
+function fakeOmb({bots = [{id: 'b1', name: 'Bot de Ana'}], answer = 'La opción B.'} = {}) {
   const omb = {bots, answer, runs: [], down: false, received: new Set()};
   omb.exec = async (args, {input}) => {
     if (omb.down) throw Error('bot_unavailable');

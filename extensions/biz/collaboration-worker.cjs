@@ -1,6 +1,7 @@
 // What this environment does by itself when a thread changes: take an answer to the conversation that asked, and have this
 // person's bot answer what it was asked. Both survive a restart without happening twice.
 //
+// Only the environment where the person chose a bot for a request answers it: another one of theirs may not have that bot.
 // An answer to a request goes through the states below, each on disk before the step it names runs:
 //   tomando    ask Biz for the request; another environment of this person may have it
 //   trabajando the bot runs; found after a restart, the run is lost and is never repeated
@@ -46,11 +47,11 @@ function worker({store, bots, write, changed = () => {}, frozen = () => false, l
     if (!stopped && Number.isFinite(next)) { timer = setTimeout(start, Math.max(10, next - Date.now())); timer.unref(); }
   }
 
-  /** Tell Biz this person can be reached and with which bot. Once per bot: two environments must not take turns. */
+  /** Tell Biz this person can be reached and whether they have a bot. An environment without one never denies another's. */
   async function register(yo) {
-    const bot = await bots.mine(), key = `${yo.id}:${bot?.name ?? ''}`;
+    const bot = (await bots.list()).length > 0, key = `${yo.id}:${bot}`;
     if (registered === key || (!bot && latest.personas.find(p => p.id === yo.id)?.conectada)) return;
-    try { await write('conectar', {bot: bot?.name ?? null}); } catch (error) { if (!final(error)) throw error; }
+    try { await write('conectar', {bot}); } catch (error) { if (!final(error)) throw error; }
     registered = key;
   }
 
@@ -65,7 +66,7 @@ function worker({store, bots, write, changed = () => {}, frozen = () => false, l
       if (!origin || !allowed(snapshot)) return;
       try { await bots.tell(origin, {prompt: prompts.answered(snapshot, hilo, e), sendId: `colab_${e.id}`}); } catch (error) {
         // While OpenMausBot is down nothing counts. If it is up, the conversation may be gone: the answer stays in the panel.
-        await bots.mine({fresh: true});
+        await bots.list({fresh: true});
         if (!store.origins.get(hilo.id)) return;
         const tries = (origin.tries ?? 0) + 1;
         if (tries < TRIES) { store.origins.set(hilo.id, {...origin, tries}); throw error; }
@@ -75,25 +76,24 @@ function worker({store, bots, write, changed = () => {}, frozen = () => false, l
   }
 
   const steps = {
-    async tomando({e}) {
+    async tomando({e, record}) {
       const {tomado} = await write('tomar', {evento: e.id, entorno: store.environment});
       if (!tomado) return drop(e.id);
-      move(e.id, {estado: 'trabajando', hilo: e.hilo});
+      move(e.id, {...record, estado: 'trabajando'});
       return true;
     },
-    async trabajando({snapshot, hilo, e, own, started}) {
+    async trabajando({snapshot, hilo, e, own, record, started}) {
       let text = null;
       if (started) {
-        try { text = await bots.ask({kind: 'Colaboración', title: hilo.titulo, prompt: prompts.mentioned(snapshot, hilo, e, own), sendId: `colab_${e.id}`}); } catch { /* no answer */ }
+        try { text = await bots.ask({bot: record.bot.id, kind: 'Colaboración', title: hilo.titulo, prompt: prompts.mentioned(snapshot, hilo, e, own), sendId: `colab_${e.id}`}); } catch { /* no answer */ }
       }
-      move(e.id, text === null ? {estado: 'fallida', hilo: e.hilo} : {estado: own ? 'publicando' : 'lista', hilo: e.hilo, texto: text});
+      move(e.id, text === null ? {...record, estado: 'fallida'} : {...record, estado: own ? 'publicando' : 'lista', texto: text});
     },
-    async publicando({e, record}) { await write('mensaje', {id: derived('respuesta', e.id), hilo: e.hilo, texto: record.texto, responde_a: e.id}); drop(e.id); },
+    async publicando({e, record}) { await write('mensaje', {id: derived('respuesta', e.id), hilo: e.hilo, texto: record.texto, responde_a: e.id, bot: record.bot.name}); drop(e.id); },
     async fallida({e}) { await write('fallar', {evento: e.id, entorno: store.environment}); drop(e.id); },
   };
   async function answer(snapshot, hilo, event) {
     const e = {...event, hilo: hilo.id}, own = e.de === snapshot.yo.id;
-    if (!store.answers.get(e.id)) put(e.id, {estado: 'tomando', hilo: hilo.id});
     // Only a run this very job is about to start is one to start: any other `trabajando` was cut by a restart.
     let started = false;
     for (let record; (record = store.answers.get(e.id)) && steps[record.estado];) {
@@ -118,8 +118,10 @@ function worker({store, bots, write, changed = () => {}, frozen = () => false, l
       for (const e of hilo.eventos) {
         if (e.tipo !== 'pedido_bot' || e.para !== yo || !open(e)) continue;
         asked.add(e.id);
-        const record = store.answers.get(e.id);
-        if (hilo.cerrado || (record ? !steps[record.estado] : e.estado !== 'ok' || handled.has(e.id) || store.answers.full())) continue;
+        if (hilo.cerrado) continue;
+        const chosen = store.chosen.get(e.id);
+        if (!store.answers.get(e.id) && chosen && e.estado === 'ok' && !handled.has(e.id) && !store.answers.full()) put(e.id, {estado: 'tomando', hilo: hilo.id, bot: chosen.bot});
+        if (!steps[store.answers.get(e.id)?.estado]) continue;
         job(`answer:${e.id}`, () => answer(snapshot, hilo, e), {limited: true});
       }
     }
@@ -140,20 +142,20 @@ function worker({store, bots, write, changed = () => {}, frozen = () => false, l
       if (record?.estado !== 'lista') throw Error('pedido_no_disponible');
       try {
         if (text === null) await write('fallar', {evento: id, entorno: store.environment});
-        else await write('mensaje', {id: derived('respuesta', id), hilo: record.hilo, texto: text, responde_a: id});
+        else await write('mensaje', {id: derived('respuesta', id), hilo: record.hilo, texto: text, responde_a: id, bot: record.bot.name});
       } catch (error) {
         if (error.message === 'pedido_no_disponible') drop(id);
         throw error;
       }
       drop(id);
     },
-    /** Answer from here a request another environment of this person took and left. Biz refuses while that one may still answer. */
-    async retake(id) {
+    /** Answer from here, with this bot, a request another environment of this person has. Biz refuses while that one may still answer. */
+    async retake(id, bot) {
       const hilo = latest?.hilos.find(h => h.eventos.some(e => e.id === id)), e = hilo?.eventos.find(e => e.id === id);
       if (e?.tipo !== 'pedido_bot' || e.para !== latest.yo.id || !open(e) || store.answers.get(id)) throw Error('pedido_no_disponible');
       const {tomado} = await write('tomar', {evento: id, entorno: store.environment});
       if (!tomado) throw Error('pedido_no_disponible');
-      put(id, {estado: 'tomando', hilo: hilo.id});
+      put(id, {estado: 'tomando', hilo: hilo.id, bot});
       start();
     },
     stop() { stopped = true; clearTimeout(timer); },

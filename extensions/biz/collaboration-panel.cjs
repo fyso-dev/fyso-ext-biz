@@ -14,7 +14,7 @@ const WRITES = {
   posta: ['id', 'hilo', 'para', 'texto', 'resumen'], resolver: ['evento', 'ok'], decision: ['evento', 'si'], sumar: ['hilo', 'persona'],
   cerrar: ['hilo'], reabrir: ['hilo'], borrar: ['hilo'],
 };
-const SAID = new Set([...REFUSALS, 'environment_of_another', 'not_connected', 'unsupported', 'unavailable', 'reauthorize_required', 'forbidden', 'bot_unavailable', 'project_frozen']);
+const SAID = new Set([...REFUSALS, 'environment_of_another', 'not_connected', 'unsupported', 'unavailable', 'reauthorize_required', 'forbidden', 'bot_unavailable', 'elegir_bot', 'project_frozen']);
 const said = error => SAID.has(error.message) ? error.message : 'operation_failed';
 
 function panel({env, threads, store, bots, worker, write, frozen = () => false}) {
@@ -52,28 +52,51 @@ function panel({env, threads, store, bots, worker, write, frozen = () => false})
     const {eventos} = hilo, kept = new Set([eventos[0], eventos.findLast(e => e.de !== yo), eventos.at(-1)]);
     return {...hilo, eventos: eventos.filter(e => kept.has(e) || e.estado === 'espera').map(e => ({...e, texto: '', resumen: null}))};
   }
+  /** The bot this person last used in each thread: chosen for something of it, or the one that prepared it. */
+  function lastUsed(hilos) {
+    const used = Object.fromEntries(hilos.flatMap(({id}) => store.origins.get(id) ? [[id, store.origins.get(id).bot]] : []));
+    for (const [, {hilo, bot}] of store.chosen.entries().sort(([, a], [, b]) => a.en.localeCompare(b.en))) used[hilo] = bot.id;
+    return used;
+  }
+  /** The bots known now; a page that came before a new one hears about it. */
+  function listed() {
+    const before = JSON.stringify(bots.known);
+    bots.list().then(all => { if (JSON.stringify(all) !== before) nudge(); }).catch(() => {});
+    return bots.known.map(({id, name}) => ({id, nombre: name}));
+  }
   /** What the page shows, with the content of the one thread it has open. */
-  const page = (snapshot, abierto) => ({...snapshot, abierto,
+  const page = (snapshot, abierto) => ({...snapshot, abierto, bots: listed(), usados: lastUsed(snapshot.hilos),
     hilos: snapshot.hilos.map(h => h.id === abierto ? h : outline(h, snapshot.yo.id)),
     // The last threads read, while Biz does not answer.
     ...(threads.failure && {aviso: threads.failure}),
     borradores: store.drafts().map(({origen, ...draft}) => ({...draft, vuelve: Boolean(origen)})),
-    respuestas: store.answers.entries().map(([evento, {hilo, estado, texto}]) => ({evento, hilo, estado, ...(estado === 'lista' && {texto})})),
+    respuestas: store.answers.entries().map(([evento, {hilo, estado, texto, bot}]) => ({evento, hilo, estado, bot: bot.name, ...(estado === 'lista' && {texto})})),
     preparadas: store.prepared.entries().map(([hilo, {estado, texto, en}]) => ({hilo, estado, texto, en}))});
 
   /** The bot writes the person's answer; it waits here until they use it, however long the page stays closed. */
-  function prepare(snapshot, hilo) {
+  function prepare(snapshot, hilo, bot) {
     if (store.prepared.get(hilo.id)?.estado === 'preparando') return;
     store.prepared.set(hilo.id, {estado: 'preparando'});
-    bots.ask({kind: 'Borrador', title: hilo.titulo, prompt: prompts.drafted(snapshot, hilo), sendId: `colab_${randomUUID()}`})
+    bots.ask({bot, kind: 'Borrador', title: hilo.titulo, prompt: prompts.drafted(snapshot, hilo), sendId: `colab_${randomUUID()}`})
       .then(texto => ({estado: 'lista', texto}), () => ({estado: 'fallida'}))
       .then(result => { if (store.prepared.get(hilo.id)) store.prepared.set(hilo.id, result); nudge(); })
       .catch(() => console.error('Fyso Biz collaboration: prepared answer not saved'));
   }
 
+  /** Kept before Biz hears of it: the request may come back as ready before that call returns. */
+  async function choose(event, hilo, id) {
+    const bot = await bots.pick(id);
+    store.chosen.set(event, {hilo, bot});
+    return bot.id;
+  }
+  const eventOf = (snapshot, id) => {
+    const hilo = snapshot.hilos.find(h => h.eventos.some(e => e.id === id));
+    return {hilo, event: hilo?.eventos.find(e => e.id === id)};
+  };
+
   const actions = {
     descartar(snapshot, {borrador}) { store.dropDraft(borrador); return {ok: true}; },
-    preparar(snapshot, {hilo}) { prepare(snapshot, threadOf(snapshot, hilo)); return {ok: true}; },
+    async preparar(snapshot, {hilo, bot}) { const thread = threadOf(snapshot, hilo); prepare(snapshot, thread, await choose(hilo, hilo, bot)); return {ok: true}; },
     async publicar(snapshot, {evento, texto}) {
       if (typeof texto !== 'string' || !texto.trim() || texto.length > 8000) throw Error('invalid_input');
       await worker.review(evento, texto.trim()); return {ok: true};
@@ -81,7 +104,17 @@ function panel({env, threads, store, bots, worker, write, frozen = () => false})
     async 'no-publicar'(snapshot, {evento}) { await worker.review(evento, null); return {ok: true}; },
     /** A request another environment of this person took: nobody will answer it. */
     async soltar(snapshot, {evento}) { return write('fallar', {evento, entorno: store.environment}); },
-    async retomar(snapshot, {evento}) { await worker.retake(evento); return {ok: true}; },
+    async retomar(snapshot, {evento, bot}) {
+      const chosen = await bots.pick(bot);
+      await worker.retake(evento, chosen);
+      store.chosen.set(evento, {hilo: eventOf(snapshot, evento).hilo.id, bot: chosen});
+      return {ok: true};
+    },
+    /** Mentioning one's own bot is also allowing it. */
+    async 'pedido-bot'(snapshot, data) {
+      if (data.para === snapshot.yo.id && UUID.test(data.id ?? '')) await choose(data.id, threadOf(snapshot, data.hilo).id, data.bot);
+      return send('pedido-bot', data);
+    },
     async hilo(snapshot, data) {
       const draft = data.borrador && store.drafts().find(d => d.id === data.borrador);
       // Kept before sending: an answer may arrive before this call returns.
@@ -92,12 +125,15 @@ function panel({env, threads, store, bots, worker, write, frozen = () => false})
     },
     async mensaje(snapshot, data) { const result = await send('mensaje', data); store.prepared.set(data.hilo, null); return result; },
     async resolver(snapshot, data) {
-      const hilo = snapshot.hilos.find(h => h.eventos.some(e => e.id === data.evento)), event = hilo?.eventos.find(e => e.id === data.evento);
+      const {hilo, event} = eventOf(snapshot, data.evento), yes = data.ok === true;
+      if (yes && event?.tipo === 'pedido_bot' && event.para === snapshot.yo.id) await choose(event.id, hilo.id, data.bot);
+      // A hand-over is accepted even while the bots do not answer, but never by one the person did not choose.
+      const next = yes && event?.tipo === 'posta' ? await choose(event.id, hilo.id, data.bot).catch(error => { if (error.message === 'elegir_bot') throw error; }) : undefined;
       const result = await send('resolver', data);
       if (event?.tipo === 'pregunta') store.prepared.set(hilo.id, null);
-      if (event?.tipo !== 'posta' || data.ok !== true) return result;
-      // The hand-over is accepted whatever happens next. The new owner's bot starts with it in a conversation of its own.
-      const conversacion = await bots.open({kind: 'Posta', title: hilo.titulo, prompt: prompts.accepted(snapshot, hilo), sendId: `colab_${event.id}`}).catch(() => null);
+      if (event?.tipo !== 'posta' || !yes) return result;
+      // The new owner's bot starts with it in a conversation of its own.
+      const conversacion = next === undefined ? null : await bots.open({bot: next, kind: 'Posta', title: hilo.titulo, prompt: prompts.accepted(snapshot, hilo), sendId: `colab_${event.id}`}).catch(() => null);
       return {...result, conversacion};
     },
     async borrar(snapshot, data) { const result = await send('borrar', data); store.origins.set(data.hilo, null); store.prepared.set(data.hilo, null); return result; },

@@ -3,7 +3,7 @@ import type { Run } from './api';
 import type { Typed } from './fields';
 import { Message } from './Message';
 import { statusOf, waiting, type Answer, type Page, type Thread } from './model';
-import { Back, Button, Tag, useNames } from './parts';
+import { Back, BotChoice, Button, chosenBot, Tag, useNames } from './parts';
 
 type Props = Readonly<{page:Page; thread:Thread; typed:Typed; busy:string; run:Run; say:(key:string) => void; onHandOver:() => void; onBack:() => void}>;
 
@@ -12,8 +12,8 @@ function Review({answer, page, thread, typed:{fields, change}, busy, run}:Props 
   const {t} = useTranslation(), {name} = useNames(page);
   const key = `r:${answer.evento}`, asked = thread.eventos.find(e => e.id === answer.evento), text = fields[key] ?? answer.texto ?? '';
   const decide = async (body:Record<string, unknown>) => { if (await run('review', {evento:answer.evento, ...body})) change({[key]:undefined}); };
-  return <section className="co-box" aria-label={t('colab.review.title')}>
-    <p><b>{t('colab.review.title')}</b></p>
+  return <section className="co-box" aria-label={t('colab.review.title', {bot:answer.bot})}>
+    <p><b>{t('colab.review.title', {bot:answer.bot})}</b></p>
     {asked && <p className="co-note">{t('colab.review.asked', {name:name(asked.de), text:asked.texto})}</p>}
     <textarea rows={5} maxLength={8000} aria-label={t('colab.review.text')} value={text} onChange={event => change({[key]:event.target.value})} />
     <p className="co-note">{t('colab.review.note')}</p>
@@ -37,14 +37,15 @@ function Footer(props:Props) {
   const use = () => { if (offered) change({[key]:offered.texto, [usedKey]:offered.en}); };
   useEffect(() => { if (offered && !text.trim()) use(); }, [offered?.en]);
 
+  const choice = (slot:string) => ({page, thread, fields, slot});
   const resolve = async (evento:string, ok:boolean) => {
-    const result = await run<{conversacion?:string|null}>('resolve', {accion:'resolver', evento, ok});
+    const result = await run<{conversacion?:string|null}>('resolve', {accion:'resolver', evento, ok, ...(ok && {bot:chosenBot(choice(evento))})});
     if (result && 'conversacion' in result) say(result.conversacion ? 'colab.accepted' : 'colab.acceptedNoBot');
   };
   async function write() {
     const texto = text.trim();
     if (!texto) return;
-    const body = bot ? {accion:'pedido-bot', hilo:thread.id, para:bot, texto} : {accion:'mensaje', hilo:thread.id, texto};
+    const body = bot ? {accion:'pedido-bot', hilo:thread.id, para:bot, texto, ...(bot === page.yo.id && {bot:chosenBot(choice(thread.id))})} : {accion:'mensaje', hilo:thread.id, texto};
     if (!await run('write', {...body, id:idFor(key, body)})) return;
     sent(key);
     // What was typed meanwhile is the next message.
@@ -67,25 +68,29 @@ function Footer(props:Props) {
   return <footer className="co-foot">
     {mine.filter(e => e.tipo === 'pedido_bot').map(e => <section key={e.id} className="co-box" aria-label={t('colab.permission.title', {name:name(e.de)})}>
       <p><b>{t('colab.permission.title', {name:name(e.de)})}</b></p><p>{e.texto}</p><p className="co-note">{t('colab.permission.note')}</p>
+      <BotChoice {...choice(e.id)} change={change} />
       <div className="co-row"><Button busy={busy} tone="pri" onClick={() => void resolve(e.id, true)}>{t('colab.permission.allow')}</Button><Button busy={busy} onClick={() => void resolve(e.id, false)}>{t('colab.permission.refuse')}</Button></div>
     </section>)}
     {page.respuestas.filter(a => a.hilo === thread.id && a.estado === 'lista').map(a => <Review key={a.evento} {...props} answer={a} />)}
     {handover && <section className="co-box" aria-label={t('colab.handover.title', {name:name(handover.de)})}>
       <p><b>{t('colab.handover.title', {name:name(handover.de)})}</b></p><p className="co-note">{t('colab.handover.note')}</p>
+      <BotChoice {...choice(handover.id)} change={change} />
       <div className="co-row"><Button busy={busy} tone="pri" onClick={() => void resolve(handover.id, true)}>{t('colab.handover.accept')}</Button><Button busy={busy} onClick={() => void resolve(handover.id, false)}>{t('colab.handover.refuse')}</Button></div>
     </section>}
     {question && <>
       {field('colab.answer.field', 4)}
+      <BotChoice {...choice(question.id)} change={change} label="colab.answer.which" />
       {prepared?.estado === 'fallida' && <p className="co-note" role="status">{t('colab.errors.bot_unavailable')}</p>}
       <div className="co-row"><Button busy={busy} tone="pri" onClick={() => void write()}>{t('colab.answer.send')}</Button>
         {offered && text.trim() ? <Button busy={busy} onClick={use}>{t('colab.answer.use')}</Button>
-          : <Button busy={busy || (prepared?.estado === 'preparando' ? 'prepare' : '')} onClick={() => void run('prepare', {accion:'preparar', hilo:thread.id})}>
+          : <Button busy={busy || (prepared?.estado === 'preparando' ? 'prepare' : '')} onClick={() => void run('prepare', {accion:'preparar', hilo:thread.id, bot:chosenBot(choice(question.id))})}>
             {t(prepared?.estado === 'preparando' ? 'colab.answer.preparing' : 'colab.answer.prepare')}</Button>}
         <Button busy={busy} onClick={() => void resolve(question.id, false)}>{t('colab.answer.decline')}</Button></div></>}
     {!question && !handover && <>
       {thread.sala && <div className="co-row" role="group" aria-label={t('colab.mention')}>{page.personas.filter(p => p.bot && thread.personas.includes(p.id)).map(p =>
         <Button key={p.id} busy={busy} tone={bot === p.id ? 'pri' : 'soft'} pressed={bot === p.id} onClick={() => change({[botKey]:bot === p.id ? undefined : p.id})}>
-          <span className="co-cut">@{p.id === page.yo.id ? t('colab.myBot') : p.bot}</span></Button>)}</div>}
+          <span className="co-cut">@{p.id === page.yo.id ? t('colab.myBot') : t('colab.theirBot', {name:p.nombre})}</span></Button>)}</div>}
+      {bot === page.yo.id && <BotChoice {...choice(thread.id)} change={change} />}
       <div className="co-row">{field(bot ? 'colab.askBot' : 'colab.message', 2)}<Button busy={busy} tone="pri" onClick={() => void write()}>{t('colab.write')}</Button></div>
       {adding ? <><div className="co-row" role="group" aria-label={t('colab.add')}>{missing.map(p => <Button key={p.id} busy={busy} onClick={() => { void run('add', {accion:'sumar', hilo:thread.id, persona:p.id}).then(done => { if (done) setAdding(false); }); }}>
           <span className="co-cut">{p.conectada ? p.nombre : t('colab.form.notConnected', {name:p.nombre})}</span></Button>)}
@@ -100,7 +105,7 @@ function Footer(props:Props) {
 }
 
 export function ThreadView(props:Props) {
-  const {page, thread, busy, run, onBack} = props;
+  const {page, thread, typed:{fields, change}, busy, run, onBack} = props;
   const {t} = useTranslation(), {inline} = useNames(page);
   const list = useRef<HTMLDivElement>(null), atEnd = useRef(true);
   const decisions = thread.eventos.filter(e => e.decision);
@@ -114,9 +119,9 @@ export function ThreadView(props:Props) {
     </header>
     <div className="co-body" role="log" aria-label={t('colab.messages')} tabIndex={0} ref={list}
       onScroll={event => { const box = event.currentTarget; atEnd.current = box.scrollHeight - box.scrollTop - box.clientHeight < 60; }}>
-      {thread.eventos.map(event => <Message key={event.id} event={event} thread={thread} page={page} busy={busy}
+      {thread.eventos.map(event => <Message key={event.id} event={event} thread={thread} page={page} busy={busy} choice={<BotChoice page={page} thread={thread} fields={fields} slot={event.id} change={change} />}
         onDecision={si => void run('decide', {accion:'decision', evento:event.id, si})}
-        onRetake={() => void run('retake', {accion:'retomar', evento:event.id})}
+        onRetake={() => void run('retake', {accion:'retomar', evento:event.id, bot:chosenBot({page, thread, fields, slot:event.id})})}
         onDrop={() => void run('drop', {accion:'soltar', evento:event.id})} />)}
     </div>
     <Footer {...props} />

@@ -7,7 +7,9 @@
     "you": "You",
     "youInline": "you",
     "someone": "Someone",
-    "aBot": "The bot",
+    "theirBot": "{{name}}'s bot",
+    "which": "Which of your agents?",
+    "chooseBot": "Choose an agent",
     "new": "New",
     "empty": "You have not shared anything yet. Ask your bot, for example, “ask {{name}} which option they prefer”, or start here.",
     "kind": {
@@ -111,7 +113,7 @@
       "permission": "{{name}} has to allow it.",
       "working": "{{bot}} is reading the thread…",
       "reviewing": "{{bot}} is preparing the answer. {{name}} reviews it before publishing.",
-      "elsewhere": "Another of your environments took this request.",
+      "elsewhere": "This request is in another of your environments.",
       "retake": "Answer from here",
       "drop": "Do not answer"
     },
@@ -122,7 +124,7 @@
       "refuse": "Do not allow"
     },
     "review": {
-      "title": "Your bot prepared an answer",
+      "title": "{{bot}} prepared an answer",
       "asked": "{{name}} asked: {{text}}",
       "text": "Your bot's answer",
       "note": "Nobody else has read it. You can correct it before publishing.",
@@ -141,12 +143,14 @@
       "field": "Write your answer",
       "send": "Send answer",
       "prepare": "Let my bot prepare it",
+      "which": "Agent that can prepare it",
       "preparing": "Your bot is preparing it…",
       "use": "Use the one my bot prepared",
       "decline": "I cannot now"
     },
     "mention": "Mention a bot",
     "myBot": "My bot",
+    "yourBot": "Your bot",
     "askBot": "What do you ask the bot",
     "message": "Write a message",
     "write": "Send",
@@ -181,6 +185,7 @@
       "reauthorize_required": "Fyso Business asks you to connect this environment again. Do it from the Fyso Biz page.",
       "forbidden": "Your account has no access to this organization's collaboration.",
       "bot_unavailable": "The bot could not answer. Try again.",
+      "elegir_bot": "Choose which of your agents.",
       "project_frozen": "The project is read-only.",
       "operation_failed": "It could not be completed. Try again."
     }
