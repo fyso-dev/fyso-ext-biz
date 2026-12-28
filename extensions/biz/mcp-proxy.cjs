@@ -6,6 +6,7 @@
 // with its name, where the core can tell which bot this conversation is (framework/scripts/turn-origin.cjs).
 const path = require('node:path');
 const biz = require('./biz.cjs');
+const collaboration = require('./collaboration-tool.cjs');
 
 /**
  * The only Biz tools bots may see or call. Everything else is hidden from
@@ -44,10 +45,10 @@ const CONTEXT_MAX_AGE = 24 * 60 * 60 * 1000;
 const START_DEADLINE = 4000;
 const STATIC = 'Fyso Business, with this environment\'s own connection. Reads, proposals and the request work cycle are available; decisions stay with a person.';
 
-/** How much text to ask Biz for so the engine cuts nothing, or 0 when the engine's limit is too small for any. */
-function summarySize(env) {
+/** How much text to ask Biz for so the engine cuts nothing, `reserved` being ours, or 0 when the engine's limit is too small for any. */
+function summarySize(env, reserved = 0) {
   const set = Number(env.CLAUDE_CODE_MAX_MCP_DESCRIPTION_LENGTH);
-  const size = Math.min(SUMMARY_MAX, (Number.isSafeInteger(set) && set > 0 ? set : ENGINE_LIMIT) - MARGIN);
+  const size = Math.min(SUMMARY_MAX, (Number.isSafeInteger(set) && set > 0 ? set : ENGINE_LIMIT) - MARGIN - reserved);
   return size < SUMMARY_MIN ? 0 : size;
 }
 /** Biz, or the network to it, did not answer: the only failures a kept copy covers. Biz refusing is never one. */
@@ -162,14 +163,16 @@ function upstream({env = process.env, credential = () => biz.token(env), connect
     }
     return attempt(mcp => mcp.request(method, params));
   };
-  relay.start = () => startText({size: summarySize(env), deadline,
+  /** What this environment adds to Biz's tools: reading what the person shares with teammates and preparing drafts for them. Null while Biz has no collaboration. */
+  relay.collaboration = () => collaboration.offer(env, origin);
+  relay.start = (reserved = 0) => startText({size: summarySize(env, reserved), deadline,
     // A personal token is another connection than the one the copy belongs to.
     kept: () => env.BOT_FYSO_BIZ_TOKEN ? null : grants().keptStart(CONTEXT_MAX_AGE),
     read: async () => {
       // The copy is filed under the connection it was read with, and dropped when that is no longer the one in use.
       const store = env.FYSO_DATA && !env.BOT_FYSO_BIZ_TOKEN ? grants() : null, key = store?.startKey();
       let context;
-      try { context = await attempt(mcp => askContext(mcp, summarySize(env))); } catch (error) {
+      try { context = await attempt(mcp => askContext(mcp, summarySize(env, reserved))); } catch (error) {
         if (!outage(error)) store?.dropStart();
         throw error;
       }
@@ -180,13 +183,13 @@ function upstream({env = process.env, credential = () => biz.token(env), connect
   return relay;
 }
 
-/** This conversation's bot from the core (`{bot}`), or null: an older framework has no turn origin. */
+/** This conversation's bot from the core, with its task where the core knows it, or null: an older framework has no turn origin. */
 function pinnedOrigin({env = process.env, pid = process.pid, root = env.FYSO_ROOT || process.cwd()} = {}) {
   let core;
   try { core = require(path.join(root, 'framework/scripts/turn-origin.cjs')); } catch { return null; }
   try {
     const origin = core.origin({env, pid});
-    return BOT_ID.test(origin?.bot ?? '') ? {bot: origin.bot} : null;
+    return BOT_ID.test(origin?.bot ?? '') ? {bot: origin.bot, ...(BOT_ID.test(origin.task ?? '') && {task: origin.task})} : null;
   } catch { return null; }
 }
 
@@ -203,15 +206,25 @@ async function handle(message, relay) {
   const fail = (code, text, data) => ({jsonrpc: '2.0', id, error: {code, message: text, ...(data && {data})}});
   try {
     if (method === 'initialize') {
-      const asked = params?.protocolVersion;
+      const asked = params?.protocolVersion, hint = relay.collaboration?.()?.hint;
+      const text = relay.start ? await relay.start(hint ? hint.length + 2 : 0) : STATIC;
       return reply({protocolVersion: PROTOCOLS.includes(asked) ? asked : PROTOCOLS[0], capabilities: {tools: {}},
         serverInfo: {name: 'fyso-biz', version: '0.3.0'},
-        instructions: relay.start ? await relay.start() : STATIC});
+        instructions: hint ? `${hint}\n\n${text}` : text});
     }
     if (method === 'ping') return reply({});
-    if (method === 'tools/list') return reply(await listTools(relay, params?.cursor ? {cursor: params.cursor} : {}));
+    if (method === 'tools/list') {
+      const listed = await listTools(relay, params?.cursor ? {cursor: params.cursor} : {});
+      const extra = !params?.cursor && relay.collaboration?.()?.tools;
+      return reply(extra ? {...listed, tools: [...listed.tools, ...extra]} : listed);
+    }
     if (method === 'tools/call') {
-      const name = params?.name;
+      const name = params?.name, team = collaboration.NAMES.has(name) && relay.collaboration?.();
+      // Reads the person's threads or saves a draft for them to review. Nothing is written in Biz from here.
+      if (team) {
+        const {text, failed} = await team.call(name, params.arguments);
+        return reply({...(failed && {isError: true}), content: [{type: 'text', text}]});
+      }
       if (typeof name !== 'string' || !ALLOWED.has(name)) {
         return fail(INVALID, `Tool not available to project bots: ${String(name).slice(0, 100)}. This proxy allows reads, selected proposals and the request work cycle; decisions stay with a person in Fyso Business.`);
       }
@@ -257,7 +270,7 @@ function configureNetwork(net) {
   if (net.getDefaultAutoSelectFamilyAttemptTimeout() < 3000) net.setDefaultAutoSelectFamilyAttemptTimeout(3000);
 }
 
-module.exports = {ALLOWED, CONTEXT_MAX_AGE, handle, listTools, upstream, pinnedOrigin, serve, configureNetwork};
+module.exports = {ALLOWED, CONTEXT_MAX_AGE, handle, listTools, upstream, pinnedOrigin, signature, serve, configureNetwork};
 if (require.main === module) {
   configureNetwork(require('node:net'));
   // Pinned before stdin is read: the engine deletes the descriptor the origin comes from once the first turn settles.

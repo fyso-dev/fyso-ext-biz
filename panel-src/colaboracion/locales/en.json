@@ -1,0 +1,203 @@
+{
+  "colab": {
+    "title": "Collaboration",
+    "back": "Back",
+    "loading": "Loading…",
+    "cancel": "Cancel",
+    "you": "You",
+    "youInline": "you",
+    "someone": "Someone",
+    "theirBot": "{{name}}'s bot",
+    "which": "Which of your agents?",
+    "chooseBot": "Choose an agent",
+    "new_one": "{{count}} new",
+    "new_other": "{{count}} new",
+    "mute": {
+      "on": "Mute room",
+      "off": "Unmute",
+      "state": "Muted",
+      "note": "We only notify you of what is addressed to you."
+    },
+    "empty": "You have not shared anything yet. Ask your bot, for example, “ask {{name}} which option they prefer”, or start here.",
+    "kind": {
+      "consulta": "Consult someone",
+      "sala": "Open a room",
+      "posta": "Delegate a task"
+    },
+    "send": {
+      "consulta": "Send question",
+      "sala": "Open room",
+      "posta": "Delegate a task"
+    },
+    "status": {
+      "closed": "Closed",
+      "mine_posta": "A task delegated to you",
+      "mine_pregunta": "Waiting for your answer",
+      "waiting": "Waiting for {{name}}",
+      "room": "Room",
+      "declined": "Cannot answer now",
+      "answered": "Answered",
+      "going": "In progress"
+    },
+    "draft": {
+      "ready": "Ready to review",
+      "consulta": "Your bot prepared a question for {{name}}. Not sent yet.",
+      "posta": "Your bot prepared a task to delegate to {{name}}. Not sent yet.",
+      "sala": "Your bot prepared a room with {{name}}. Not opened yet.",
+      "review": "Your bot prepared this. Review it before sending.",
+      "unknown": "We do not know who “{{name}}” is: choose the person.",
+      "discard": "Discard draft"
+    },
+    "form": {
+      "to": "To",
+      "whom": "To whom",
+      "choose": "Choose a person",
+      "notConnected": "{{name}} (not connected yet)",
+      "title": "Title",
+      "question": "Question",
+      "summary": "Summary they need to understand",
+      "onlyThis": "Only this is sent. Your conversation with the bot stays private.",
+      "topic": "Topic",
+      "people": "Who takes part",
+      "first": "First message",
+      "room": "Each person may use their own agents. An agent speaks only when its owner mentions it.",
+      "work": "Work",
+      "done": "What is done",
+      "left": "What is left",
+      "decisions": "Decisions that go with it",
+      "until": "You stay responsible until they accept."
+    },
+    "people": "Responsible: {{owner}}. Taking part: {{people}}.",
+    "decisions": "Decisions",
+    "messages": "Messages",
+    "botOf": "{{bot}}, {{name}}'s bot",
+    "botMine": "{{bot}}, your agent",
+    "passes": "{{name}}, delegates the task",
+    "left": "What is left",
+    "summary": "See the summary",
+    "mark": "Mark as decision",
+    "unmark": "Remove from decisions",
+    "system": {
+      "posta_aceptada": {
+        "you": "You accepted the task.",
+        "other": "{{name}} accepted the task."
+      },
+      "posta_devuelta": {
+        "you": "You returned the task.",
+        "other": "{{name}} returned the task."
+      },
+      "pregunta_rechazada": {
+        "you": "You said you cannot answer now.",
+        "other": "{{name}} cannot answer now."
+      },
+      "pedido_fallido": {
+        "you": "Your bot did not answer the request.",
+        "other": "{{name}}'s bot did not answer the request."
+      },
+      "sumada": {
+        "you": "You added {{other}}.",
+        "me": "{{name}} added you.",
+        "other": "{{name}} added {{other}}."
+      },
+      "cerrado": {
+        "you": "You closed the thread.",
+        "other": "{{name}} closed the thread."
+      },
+      "reabierto": {
+        "you": "You reopened the thread.",
+        "other": "{{name}} reopened the thread."
+      },
+      "otro": {
+        "you": "You changed something in the thread.",
+        "other": "{{name}} changed something in the thread."
+      }
+    },
+    "request": {
+      "working": "{{bot}} is reading the thread…",
+      "elsewhere": "This request is in another of your environments.",
+      "retake": "Answer from here",
+      "drop": "Do not answer"
+    },
+    "handover": {
+      "title": "{{name}} delegates this task to you",
+      "note": "If you accept, you become responsible and your bot goes on with everything in this thread in a conversation of yours.",
+      "accept": "Accept and continue",
+      "refuse": "Return"
+    },
+    "accepted": "Done. Your bot has the task in a conversation of yours.",
+    "acceptedNoBot": "You accepted the task, but your bot could not open the conversation. Ask it to continue it.",
+    "answer": {
+      "field": "Write your answer",
+      "send": "Send answer",
+      "prepare": "Let my bot prepare it",
+      "which": "Agent that can prepare it",
+      "preparing": "Your bot is preparing it…",
+      "use": "Use the one my bot prepared",
+      "decline": "I cannot now"
+    },
+    "myBot": "My bot",
+    "message": "Write a message. Use @ to ask one of your agents",
+    "write": "Send",
+    "add": "Add someone",
+    "makeRoom": "Make it a room and add someone",
+    "addNote": "Whoever joins sees everything in this thread.",
+    "close": "Close thread",
+    "closed": {
+      "note": "This thread is closed. Nobody can write.",
+      "reopen": "Reopen",
+      "delete": "Delete",
+      "sure": "Delete this thread?",
+      "forever": "It is deleted for everyone, with its messages and decisions. This cannot be undone.",
+      "confirm": "Delete forever"
+    },
+    "stale": "Fyso Business could not be read. This is the last that arrived; it is retried by itself.",
+    "errors": {
+      "invalid_input": "Fill in every field.",
+      "not_found": "That thread is no longer available.",
+      "no_sos_responsable": "Only the person responsible can do that.",
+      "posta_pendiente": "This task is already delegated and waits for an answer.",
+      "hilo_cerrado": "The thread is closed.",
+      "hilo_lleno": "The thread reached its limit. Open a new one to continue.",
+      "persona_desconocida": "Choose who to send it to.",
+      "pedido_no_disponible": "That request cannot be answered from here right now.",
+      "demasiado_rapido": "Too many changes in a row. Wait a minute and try again.",
+      "environment_of_another": "This environment is connected as another person.",
+      "not_connected": "This environment is not connected to Fyso Business yet.",
+      "unsupported": "Your Fyso Business does not have collaboration yet.",
+      "unavailable": "Fyso Business could not be read. It is retried by itself.",
+      "reauthorize_required": "Fyso Business asks you to connect this environment again. Do it from the Fyso Biz page.",
+      "forbidden": "Your account has no access to this organization's collaboration.",
+      "bot_unavailable": "The bot could not answer. Try again.",
+      "elegir_bot": "Choose which of your agents.",
+      "project_frozen": "The project is read-only.",
+      "operation_failed": "It could not be completed. Try again."
+    },
+    "conversation": {
+      "answers": "Follow it in the conversation",
+      "which": "Which conversation do you follow it in?",
+      "none": "None, only in Collaboration",
+      "new": "New conversation with {{name}}",
+      "from": "The one that prepared it ({{name}})",
+      "untitled": "Untitled",
+      "note": "What they answer arrives in that conversation. What you say there stays private.",
+      "noteRoom": "From there you can ask your agent to read the room. Messages do not arrive by themselves, and what you say there stays private.",
+      "at": "You follow it in {{name}}.",
+      "follow": "Follow in a conversation",
+      "change": "Change",
+      "save": "Save",
+      "joined": "Done. Your agent has the thread in that conversation."
+    },
+    "mention": {
+      "list": "Agents to mention",
+      "will": "{{bot}} answers. Everybody in the thread reads what it says.",
+      "one": "One answers per message: the first.",
+      "empty": "Write what you ask it.",
+      "ask": "Ask"
+    },
+    "reply": {
+      "ready": "Your agent left a reply. Review it before you send it.",
+      "use": "Use it",
+      "discard": "Discard it"
+    }
+  }
+}

@@ -10,6 +10,7 @@ const catalogs = [
   ['locales/', ['screens/', 'components/']],
   ['identity/locales/', ['identity/']],
   ['workflows/', ['workflows/']],
+  ['colaboracion/locales/', ['colaboracion/']],
 ];
 const readCatalog = (directory, language) =>
   JSON.parse(readFileSync(new URL(directory + language + '.json', panel), 'utf8'));

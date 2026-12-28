@@ -1,0 +1,203 @@
+{
+  "colab": {
+    "title": "Colaboración",
+    "back": "Volver",
+    "loading": "Cargando…",
+    "cancel": "Cancelar",
+    "you": "Vos",
+    "youInline": "vos",
+    "someone": "Alguien",
+    "theirBot": "Bot de {{name}}",
+    "which": "¿Con cuál de tus agentes?",
+    "chooseBot": "Elegí un agente",
+    "new_one": "{{count}} nuevo",
+    "new_other": "{{count}} nuevos",
+    "mute": {
+      "on": "Silenciar sala",
+      "off": "Volver a avisar",
+      "state": "Silenciada",
+      "note": "Solo te avisamos de lo que es para vos."
+    },
+    "empty": "Todavía no compartiste nada. Pedile a tu bot, por ejemplo, «consultale a {{name}} qué opción prefiere», o empezá desde acá.",
+    "kind": {
+      "consulta": "Consultar a alguien",
+      "sala": "Abrir una sala",
+      "posta": "Delegar tarea"
+    },
+    "send": {
+      "consulta": "Enviar consulta",
+      "sala": "Abrir sala",
+      "posta": "Delegar tarea"
+    },
+    "status": {
+      "closed": "Cerrado",
+      "mine_posta": "Te delegan una tarea",
+      "mine_pregunta": "Espera tu respuesta",
+      "waiting": "Esperando a {{name}}",
+      "room": "Sala",
+      "declined": "No puede ahora",
+      "answered": "Respondida",
+      "going": "En curso"
+    },
+    "draft": {
+      "ready": "Listo para revisar",
+      "consulta": "Tu bot preparó una consulta para {{name}}. Todavía no se envió.",
+      "posta": "Tu bot preparó una tarea para delegarle a {{name}}. Todavía no se envió.",
+      "sala": "Tu bot preparó una sala con {{name}}. Todavía no se abrió.",
+      "review": "Tu bot lo preparó. Revisalo antes de enviar.",
+      "unknown": "No sabemos a quién se refiere «{{name}}»: elegí a la persona.",
+      "discard": "Descartar borrador"
+    },
+    "form": {
+      "to": "Para",
+      "whom": "A quién",
+      "choose": "Elegí una persona",
+      "notConnected": "{{name}} (todavía no se conectó)",
+      "title": "Título",
+      "question": "Pregunta",
+      "summary": "Resumen para que entienda",
+      "onlyThis": "Se envía solo esto. Tu conversación con el bot sigue siendo privada.",
+      "topic": "Tema",
+      "people": "Quiénes participan",
+      "first": "Primer mensaje",
+      "room": "Cada persona puede usar sus agentes. Un agente habla solo cuando su dueño lo menciona.",
+      "work": "Trabajo",
+      "done": "Qué está hecho",
+      "left": "Qué falta",
+      "decisions": "Decisiones que viajan",
+      "until": "Seguís como responsable hasta que la acepte."
+    },
+    "people": "Responsable: {{owner}}. Participan: {{people}}.",
+    "decisions": "Decisiones",
+    "messages": "Mensajes",
+    "botOf": "{{bot}}, bot de {{name}}",
+    "botMine": "{{bot}}, tu agente",
+    "passes": "{{name}}, delega la tarea",
+    "left": "Qué falta",
+    "summary": "Ver el resumen",
+    "mark": "Marcar como decisión",
+    "unmark": "Quitar de decisiones",
+    "system": {
+      "posta_aceptada": {
+        "you": "Aceptaste la tarea.",
+        "other": "{{name}} aceptó la tarea."
+      },
+      "posta_devuelta": {
+        "you": "Devolviste la tarea.",
+        "other": "{{name}} devolvió la tarea."
+      },
+      "pregunta_rechazada": {
+        "you": "Avisaste que ahora no podés.",
+        "other": "{{name}} no puede responder ahora."
+      },
+      "pedido_fallido": {
+        "you": "Tu bot no respondió el pedido.",
+        "other": "El bot de {{name}} no respondió el pedido."
+      },
+      "sumada": {
+        "you": "Sumaste a {{other}}.",
+        "me": "{{name}} te sumó.",
+        "other": "{{name}} sumó a {{other}}."
+      },
+      "cerrado": {
+        "you": "Cerraste el hilo.",
+        "other": "{{name}} cerró el hilo."
+      },
+      "reabierto": {
+        "you": "Reabriste el hilo.",
+        "other": "{{name}} reabrió el hilo."
+      },
+      "otro": {
+        "you": "Hiciste un cambio en el hilo.",
+        "other": "{{name}} hizo un cambio en el hilo."
+      }
+    },
+    "request": {
+      "working": "{{bot}} está leyendo el hilo…",
+      "elsewhere": "Este pedido quedó en otro de tus entornos.",
+      "retake": "Responder desde acá",
+      "drop": "No responder"
+    },
+    "handover": {
+      "title": "{{name}} te delega esta tarea",
+      "note": "Si la aceptás, quedás como responsable y tu bot sigue con todo lo que hay en este hilo en una conversación tuya.",
+      "accept": "Aceptar y seguir",
+      "refuse": "Devolver"
+    },
+    "accepted": "Listo. Tu bot ya tiene la tarea en una conversación tuya.",
+    "acceptedNoBot": "Aceptaste la tarea, pero tu bot no pudo abrir la conversación. Pedile que siga con ella.",
+    "answer": {
+      "field": "Escribí tu respuesta",
+      "send": "Enviar respuesta",
+      "prepare": "Que mi bot la prepare",
+      "which": "Agente que la puede preparar",
+      "preparing": "Tu bot la está preparando…",
+      "use": "Usar la que preparó mi bot",
+      "decline": "Ahora no puedo"
+    },
+    "myBot": "Mi bot",
+    "message": "Escribí un mensaje. Con @ le preguntás a uno de tus agentes",
+    "write": "Enviar",
+    "add": "Sumar a alguien",
+    "makeRoom": "Hacerla sala y sumar a alguien",
+    "addNote": "Quien se suma ve todo lo que hay en este hilo.",
+    "close": "Cerrar hilo",
+    "closed": {
+      "note": "Este hilo está cerrado. Nadie puede escribir.",
+      "reopen": "Reabrir",
+      "delete": "Borrar",
+      "sure": "¿Borrar este hilo?",
+      "forever": "Se borra para todas las personas, con sus mensajes y decisiones. No se puede deshacer.",
+      "confirm": "Borrar para siempre"
+    },
+    "stale": "No se pudo leer Fyso Business. Ves lo último que llegó; se vuelve a intentar solo.",
+    "errors": {
+      "invalid_input": "Completá todos los campos.",
+      "not_found": "Ese hilo ya no está disponible.",
+      "no_sos_responsable": "Eso solo lo puede hacer la persona responsable.",
+      "posta_pendiente": "Esta tarea ya está delegada y espera respuesta.",
+      "hilo_cerrado": "El hilo está cerrado.",
+      "hilo_lleno": "El hilo llegó a su límite. Abrí uno nuevo para seguir.",
+      "persona_desconocida": "Elegí a quién enviarlo.",
+      "pedido_no_disponible": "Ese pedido no se puede responder desde acá ahora.",
+      "demasiado_rapido": "Son muchos cambios seguidos. Esperá un minuto y probá de nuevo.",
+      "environment_of_another": "Este entorno está conectado como otra persona.",
+      "not_connected": "Este entorno todavía no está conectado a Fyso Business.",
+      "unsupported": "Tu Fyso Business todavía no tiene colaboración.",
+      "unavailable": "No se pudo leer Fyso Business. Se vuelve a intentar solo.",
+      "reauthorize_required": "Fyso Business pide que vuelvas a conectar este entorno. Hacelo desde la página Fyso Biz.",
+      "forbidden": "Tu cuenta no tiene acceso a la colaboración de esta organización.",
+      "bot_unavailable": "El bot no pudo responder. Probá de nuevo.",
+      "elegir_bot": "Elegí con cuál de tus agentes.",
+      "project_frozen": "El proyecto está en solo lectura.",
+      "operation_failed": "No se pudo completar. Probá de nuevo."
+    },
+    "conversation": {
+      "answers": "Seguirlo en la conversación",
+      "which": "¿En qué conversación lo seguís?",
+      "none": "Ninguna, solo en Colaboración",
+      "new": "Nueva conversación con {{name}}",
+      "from": "La que lo preparó ({{name}})",
+      "untitled": "Sin título",
+      "note": "Lo que te respondan llega a esa conversación. Lo que hables ahí sigue siendo privado.",
+      "noteRoom": "Desde ahí le podés pedir a tu agente que lea la sala. Los mensajes no llegan solos, y lo que hables ahí sigue siendo privado.",
+      "at": "Lo seguís en {{name}}.",
+      "follow": "Seguir en una conversación",
+      "change": "Cambiar",
+      "save": "Guardar",
+      "joined": "Listo. Tu agente ya tiene el hilo en esa conversación."
+    },
+    "mention": {
+      "list": "Agentes para mencionar",
+      "will": "Responde {{bot}}. Lo que diga lo leen todas las personas del hilo.",
+      "one": "Responde uno por mensaje: el primero.",
+      "empty": "Escribí qué le pedís.",
+      "ask": "Preguntar"
+    },
+    "reply": {
+      "ready": "Tu agente dejó una respuesta. Revisala antes de enviarla.",
+      "use": "Usarla",
+      "discard": "Descartarla"
+    }
+  }
+}
