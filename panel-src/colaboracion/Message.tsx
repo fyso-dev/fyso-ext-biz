@@ -14,7 +14,7 @@ function System({event, page}:Readonly<{event:Event; page:Page}>) {
 /** Where a request to a bot stands, for everyone but the owner who has it in the footer. */
 function Request({event, page, busy, choice, onRetake, onDrop}:Readonly<{event:Event; page:Page; busy:string; choice:React.ReactNode; onRetake:() => void; onDrop:() => void}>) {
   const {t} = useTranslation(), {name} = useNames(page);
-  const mine = event.para === page.yo.id, here = page.respuestas.find(a => a.evento === event.id), bot = here?.bot ?? t('colab.theirBot', {name:name(event.para)});
+  const mine = event.para === page.yo.id, here = page.respuestas.find(a => a.evento === event.id), bot = here?.bot ?? page.pedidos[event.id] ?? t('colab.theirBot', {name:name(event.para)});
   if (event.estado === 'espera') return mine ? null : <span className="co-note">{t('colab.request.permission', {name:name(event.para)})}</span>;
   if (here) return here.estado === 'lista' ? null : <span className="co-note">{t('colab.request.working', {bot})}</span>;
   if (event.estado !== 'ok' && event.estado !== 'tomado') return null;
@@ -31,7 +31,7 @@ export function Message({event, thread, page, busy, choice, onDecision, onRetake
   const author = signed ? (mine || event.bot!.includes(name(event.de)) ? event.bot! : t('colab.botOf', {bot:event.bot, name:name(event.de)})) : event.tipo === 'posta' ? t('colab.passes', {name:name(event.de)}) : name(event.de);
   return <article className={`co-message ${signed ? 'bot' : mine ? 'me' : ''} ${event.decision ? 'decided' : ''}`} aria-label={author}>
     <span className="co-note">{author}</span>
-    <div>{event.tipo === 'pedido_bot' && <b>@{event.para === page.yo.id ? t(mine ? 'colab.myBot' : 'colab.yourBot') : t('colab.theirBot', {name:name(event.para)})} </b>}{event.texto}
+    <div>{event.tipo === 'pedido_bot' && <b>@{event.para === page.yo.id ? page.pedidos[event.id] ?? t(mine ? 'colab.myBot' : 'colab.yourBot') : t('colab.theirBot', {name:name(event.para)})} </b>}{event.texto}
       {event.resumen && <details><summary>{t(event.tipo === 'posta' ? 'colab.left' : 'colab.summary')}</summary>{event.resumen}</details>}</div>
     {event.tipo === 'pedido_bot' && !thread.cerrado && <Request event={event} page={page} busy={busy} choice={choice} onRetake={onRetake} onDrop={onDrop} />}
     {thread.sala && !thread.cerrado && event.tipo === 'mensaje' && <button type="button" className="co-link" aria-disabled={busy ? true : undefined} onClick={() => { if (!busy) onDecision(!event.decision); }}>

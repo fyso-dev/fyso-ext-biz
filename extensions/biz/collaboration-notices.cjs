@@ -19,7 +19,7 @@ function toReview({yo, hilos}, {borradores, respuestas, preparadas}) {
   const answering = id => open.has(id) && waiting(open.get(id), yo.id).some(e => e.tipo === 'pregunta');
   const notice = (clave, marca, bot, titulo, hilo) => ({clave, marca, tipo: 'revisar', hilo, titulo, persona: bot ?? null, cuantos: 1});
   return [
-    ...borradores.map(d => notice(`borrador:${d.id}`, d.id, d.bot, d.titulo, null)),
+    ...borradores.filter(d => !d.hilo || open.has(d.hilo)).map(d => notice(`borrador:${d.id}`, d.id, d.bot, d.titulo, d.hilo ?? null)),
     ...respuestas.filter(r => r.estado === 'lista' && open.has(r.hilo)).map(r => notice(`respuesta:${r.evento}`, r.en, r.bot, open.get(r.hilo).titulo, r.hilo)),
     ...preparadas.filter(p => p.estado === 'lista' && answering(p.hilo)).map(p => notice(`preparada:${p.hilo}`, p.en, p.bot, open.get(p.hilo).titulo, p.hilo)),
   ];

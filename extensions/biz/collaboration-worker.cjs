@@ -1,4 +1,4 @@
-// What this environment does by itself when a thread changes: take an answer to the conversation that asked, and have this
+// What this environment does by itself when a thread changes: take an answer to the conversation it is joined to, and have this
 // person's bot answer what it was asked. Both survive a restart without happening twice.
 //
 // Only the environment where the person chose a bot for a request answers it: another one of theirs may not have that bot.
@@ -20,7 +20,7 @@ const derived = (kind, id) => createHash('sha256').update(`${kind}:${id}`).diges
 const final = error => REFUSALS.has(error.message) && !['hilo_cerrado', 'demasiado_rapido'].includes(error.message);
 
 function worker({store, bots, write, changed = () => {}, frozen = () => false, log = text => console.error(text), retry = RETRY}) {
-  const busy = new Set(), running = new Set(), handled = new Set(), waits = new Map();
+  const busy = new Set(), running = new Set(), handled = new Set(), talking = new Set(), waits = new Map();
   let latest = null, registered = '', timer = null, stopped = false;
 
   function put(id, record) { store.answers.set(id, record); changed(); }
@@ -59,7 +59,9 @@ function worker({store, bots, write, changed = () => {}, frozen = () => false, l
   const allowed = snapshot => !frozen() && latest?.yo.id === snapshot.yo.id;
 
   const answersTo = (hilo, origin, yo) => hilo.eventos.filter(e => e.tipo === 'mensaje' && e.de !== yo && !e.bot && e.seq > origin.seq);
-  /** Take the answers of a consultation to the conversation that asked, in order. */
+  /** Still joined to that conversation: the person may join it to another one meanwhile. */
+  const same = (hilo, {bot, task}) => { const now = store.origins.get(hilo.id); return now?.bot === bot && now.task === task; };
+  /** Take what others write in a thread to the conversation it is joined to, in order. */
   async function deliver(snapshot, hilo) {
     for (const e of answersTo(hilo, store.origins.get(hilo.id), snapshot.yo.id)) {
       const origin = store.origins.get(hilo.id);
@@ -67,13 +69,18 @@ function worker({store, bots, write, changed = () => {}, frozen = () => false, l
       try { await bots.tell(origin, {prompt: prompts.answered(snapshot, hilo, e), sendId: `colab_${e.id}`}); } catch (error) {
         // While OpenMausBot is down nothing counts. If it is up, the conversation may be gone: the answer stays in the panel.
         await bots.list({fresh: true});
-        if (!store.origins.get(hilo.id)) return;
+        if (!same(hilo, origin)) return;
         const tries = (origin.tries ?? 0) + 1;
         if (tries < TRIES) { store.origins.set(hilo.id, {...origin, tries}); throw error; }
       }
-      if (store.origins.get(hilo.id)) store.origins.set(hilo.id, {bot: origin.bot, task: origin.task, seq: e.seq});
+      if (same(hilo, origin)) store.origins.set(hilo.id, {bot: origin.bot, task: origin.task, seq: e.seq});
     }
   }
+
+  /** One conversation per thread and bot, so it remembers what it said there and never mixes with the person's own. */
+  const placeOf = record => `${record.hilo}:${record.bot.id}`;
+  /** What the bot said is not what the others read: the next mention starts clean. */
+  const leave = record => store.mentions.set(placeOf(record), null);
 
   const steps = {
     async tomando({e, record}) {
@@ -83,9 +90,15 @@ function worker({store, bots, write, changed = () => {}, frozen = () => false, l
       return true;
     },
     async trabajando({snapshot, hilo, e, own, record, started}) {
-      let text = null;
+      let text = null, place = null;
       if (started) {
-        try { text = await bots.ask({bot: record.bot.id, kind: 'Colaboración', title: hilo.titulo, prompt: prompts.mentioned(snapshot, hilo, e, own), sendId: `colab_${e.id}`}); } catch { /* no answer */ }
+        try {
+          const before = store.mentions.get(placeOf(record));
+          if (before && await bots.has({bot: record.bot.id, task: before.task})) place = before;
+          const said = await bots.ask({bot: record.bot.id, task: place?.task, kind: 'Colaboración', title: hilo.titulo, prompt: prompts.mentioned(snapshot, hilo, e, own, place?.seq), sendId: `colab_${e.id}`});
+          text = said.text;
+          if (store.answers.get(e.id)) store.mentions.set(placeOf(record), said.task && {task: said.task, seq: e.seq});
+        } catch { leave(record); /* no answer */ }
       }
       move(e.id, text === null ? {...record, estado: 'fallida'} : {...record, estado: own ? 'publicando' : 'lista', texto: text});
     },
@@ -122,7 +135,9 @@ function worker({store, bots, write, changed = () => {}, frozen = () => false, l
         const chosen = store.chosen.get(e.id);
         if (!store.answers.get(e.id) && chosen && e.estado === 'ok' && !handled.has(e.id) && !store.answers.full()) put(e.id, {estado: 'tomando', hilo: hilo.id, bot: chosen.bot});
         if (!steps[store.answers.get(e.id)?.estado]) continue;
-        job(`answer:${e.id}`, () => answer(snapshot, hilo, e), {limited: true});
+        const place = placeOf(store.answers.get(e.id));
+        if (talking.has(place)) continue;
+        job(`answer:${e.id}`, () => { talking.add(place); return answer(snapshot, hilo, e).finally(() => talking.delete(place)); }, {limited: true});
       }
     }
     for (const [id] of store.answers.entries()) if (!asked.has(id) && !busy.has(`answer:${id}`)) store.answers.set(id, null);
@@ -147,6 +162,7 @@ function worker({store, bots, write, changed = () => {}, frozen = () => false, l
         if (error.message === 'pedido_no_disponible') drop(id);
         throw error;
       }
+      if (text !== record.texto) leave(record);
       drop(id);
     },
     /** Answer from here, with this bot, a request another environment of this person has. Biz refuses while that one may still answer. */

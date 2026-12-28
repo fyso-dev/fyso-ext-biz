@@ -22,16 +22,16 @@
     "kind": {
       "consulta": "Consultar a alguien",
       "sala": "Abrir una sala",
-      "posta": "Pasar la posta"
+      "posta": "Delegar tarea"
     },
     "send": {
       "consulta": "Enviar consulta",
       "sala": "Abrir sala",
-      "posta": "Pasar la posta"
+      "posta": "Delegar tarea"
     },
     "status": {
       "closed": "Cerrado",
-      "mine_posta": "Te pasan la posta",
+      "mine_posta": "Te delegan una tarea",
       "mine_pregunta": "Espera tu respuesta",
       "mine_pedido_bot": "Piden usar tu bot",
       "review": "Tu bot espera tu revisión",
@@ -44,7 +44,7 @@
     "draft": {
       "ready": "Listo para revisar",
       "consulta": "Tu bot preparó una consulta para {{name}}. Todavía no se envió.",
-      "posta": "Tu bot preparó la posta para {{name}}. Todavía no se envió.",
+      "posta": "Tu bot preparó una tarea para delegarle a {{name}}. Todavía no se envió.",
       "sala": "Tu bot preparó una sala con {{name}}. Todavía no se abrió.",
       "review": "Tu bot lo preparó. Revisalo antes de enviar.",
       "unknown": "No sabemos a quién se refiere «{{name}}»: elegí a la persona.",
@@ -73,19 +73,19 @@
     "decisions": "Decisiones",
     "messages": "Mensajes",
     "botOf": "{{bot}}, bot de {{name}}",
-    "passes": "{{name}}, pasa la posta",
+    "passes": "{{name}}, delega la tarea",
     "left": "Qué falta",
     "summary": "Ver el resumen",
     "mark": "Marcar como decisión",
     "unmark": "Quitar de decisiones",
     "system": {
       "posta_aceptada": {
-        "you": "Aceptaste la posta.",
-        "other": "{{name}} aceptó la posta."
+        "you": "Aceptaste la tarea.",
+        "other": "{{name}} aceptó la tarea."
       },
       "posta_devuelta": {
-        "you": "Devolviste la posta.",
-        "other": "{{name}} devolvió la posta."
+        "you": "Devolviste la tarea.",
+        "other": "{{name}} devolvió la tarea."
       },
       "pregunta_rechazada": {
         "you": "Avisaste que ahora no podés.",
@@ -140,13 +140,13 @@
       "discard": "Descartar"
     },
     "handover": {
-      "title": "{{name}} te pasa la posta",
-      "note": "Si la aceptás, quedás como responsable y tu bot abre una conversación con todo lo que hay en este hilo.",
+      "title": "{{name}} te delega esta tarea",
+      "note": "Si la aceptás, quedás como responsable y tu bot sigue con todo lo que hay en este hilo en una conversación tuya.",
       "accept": "Aceptar y seguir",
       "refuse": "Devolver"
     },
-    "accepted": "Listo. Tu bot abrió una conversación con el trabajo.",
-    "acceptedNoBot": "Aceptaste la posta, pero tu bot no pudo abrir la conversación. Pedile que siga con este trabajo.",
+    "accepted": "Listo. Tu bot ya tiene la tarea en una conversación tuya.",
+    "acceptedNoBot": "Aceptaste la tarea, pero tu bot no pudo abrir la conversación. Pedile que siga con ella.",
     "answer": {
       "field": "Escribí tu respuesta",
       "send": "Enviar respuesta",
@@ -156,11 +156,9 @@
       "use": "Usar la que preparó mi bot",
       "decline": "Ahora no puedo"
     },
-    "mention": "Mencionar a un bot",
     "myBot": "Mi bot",
     "yourBot": "Tu bot",
-    "askBot": "Qué le pedís al bot",
-    "message": "Escribí un mensaje",
+    "message": "Escribí un mensaje. Con @ le preguntás a un agente",
     "write": "Enviar",
     "add": "Sumar a alguien",
     "makeRoom": "Hacerla sala y sumar a alguien",
@@ -180,7 +178,7 @@
       "not_found": "Ese hilo ya no está disponible.",
       "sin_bot": "Esa persona todavía no tiene un bot conectado.",
       "no_sos_responsable": "Eso solo lo puede hacer la persona responsable.",
-      "posta_pendiente": "Ya hay una posta esperando respuesta.",
+      "posta_pendiente": "Esta tarea ya está delegada y espera respuesta.",
       "hilo_cerrado": "El hilo está cerrado.",
       "hilo_lleno": "El hilo llegó a su límite. Abrí uno nuevo para seguir.",
       "persona_desconocida": "Elegí a quién enviarlo.",
@@ -196,6 +194,36 @@
       "elegir_bot": "Elegí con cuál de tus agentes.",
       "project_frozen": "El proyecto está en solo lectura.",
       "operation_failed": "No se pudo completar. Probá de nuevo."
+    },
+    "conversation": {
+      "answers": "Seguirlo en la conversación",
+      "which": "¿En qué conversación lo seguís?",
+      "none": "Ninguna, solo en Colaboración",
+      "new": "Nueva conversación con {{name}}",
+      "from": "La que lo preparó ({{name}})",
+      "untitled": "Sin título",
+      "note": "Lo que te respondan llega a esa conversación. Lo que hables ahí sigue siendo privado.",
+      "noteRoom": "Desde ahí le podés pedir a tu agente que lea la sala. Los mensajes no llegan solos, y lo que hables ahí sigue siendo privado.",
+      "at": "Lo seguís en {{name}}.",
+      "follow": "Seguir en una conversación",
+      "change": "Cambiar",
+      "save": "Guardar",
+      "joined": "Listo. Tu agente ya tiene el hilo en esa conversación."
+    },
+    "mention": {
+      "list": "Agentes para mencionar",
+      "mine": "tu agente",
+      "theirs": "esa persona lo permite cada vez",
+      "willMine": "Responde {{bot}}. Lo que diga lo leen todas las personas del hilo.",
+      "willTheirs": "Se lo pedís a {{bot}}. {{name}} tiene que permitirlo.",
+      "one": "Responde uno por mensaje: el primero.",
+      "empty": "Escribí qué le pedís.",
+      "ask": "Preguntar"
+    },
+    "reply": {
+      "ready": "Tu agente dejó una respuesta. Revisala antes de enviarla.",
+      "use": "Usarla",
+      "discard": "Descartarla"
     }
   }
 }

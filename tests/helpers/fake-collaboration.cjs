@@ -10,6 +10,7 @@ const {collaboration} = require('../../extensions/biz/collaboration.cjs');
 const {client} = require('../../extensions/biz/collaboration-client.cjs');
 const {bots} = require('../../extensions/biz/collaboration-bot.cjs');
 const {folder} = require('../../extensions/biz/collaboration-store.cjs');
+const {offer, PREPARE, READ} = require('../../extensions/biz/collaboration-tool.cjs');
 const {panelHandler} = require('../../extensions/biz/gateway.cjs');
 
 const LEASE = 15 * 60 * 1000;
@@ -115,18 +116,20 @@ async function collaborationBiz(t, {people = {ana: 'Ana', bruno: 'Bruno', carla:
 
 /** The project's OpenMausBot. `answer` is what a job answers: a text, or a function that may wait or throw. */
 function fakeOmb({bots = [{id: 'b1', name: 'Bot de Ana'}], answer = 'La opción B.'} = {}) {
-  const omb = {bots, answer, runs: [], down: false, received: new Set()};
+  const omb = {bots, answer, runs: [], tasks: [], down: false, received: new Set()};
   omb.exec = async (args, {input}) => {
     if (omb.down) throw Error('bot_unavailable');
-    if (args[0] === 'bots') return {bots: omb.bots};
+    if (args[0] === 'bots') return {bots: omb.bots?.map(b => ({...b, tasks: omb.tasks.filter(task => task.bot === b.id)}))};
     const option = name => args[args.indexOf(name) + 1], run = {bot: option('--bot'), sendId: option('--send-id'), wait: option('--wait'), prompt: input,
       ...(args.includes('--task') && {task: option('--task')}), ...(args.includes('--title') && {title: option('--title')})};
     if (run.task && omb.received.has(`${run.task}:${run.sendId}`)) return {threadId: run.task};
     omb.runs.push(run);
     if (run.task) omb.received.add(`${run.task}:${run.sendId}`);
-    if (run.wait === 'none') { if (omb.tell) await omb.tell(run); return {threadId: run.task ?? `t${omb.runs.length}`}; }
+    const threadId = run.task ?? `t${omb.runs.length}`;
+    if (!run.task) omb.tasks.push({bot: run.bot, taskId: threadId, title: run.title, createdAt: omb.runs.length});
+    if (run.wait === 'none') { if (omb.tell) await omb.tell(run); return {threadId}; }
     const text = typeof omb.answer === 'function' ? await omb.answer(run) : omb.answer;
-    return {reply: {text}};
+    return {threadId, reply: {text}};
   };
   return omb;
 }
@@ -141,8 +144,9 @@ async function environment(t, biz, person = 'ana', {omb = fakeOmb(), data = fs.m
   const env = {FYSO_DATA: data, FYSO_BIZ_URL: biz.url, FYSO_BIZ_ACCESS_ORGANIZATION: 'acme', FYSO_OMB_PORT: '6111', ...extra};
   const e = {env, omb, logs, person, grant: {oauth: true, token: person}};
   const credential = async () => { if (!e.grant) throw Error('not_connected'); return e.grant; };
+  e.biz = client({env, credential, connection: () => e.grant?.token ?? null, check: 20});
   const open = () => {
-    const c = collaboration({env, biz: client({env, credential, connection: () => e.grant?.token ?? null, check: 20}), bots: bots({env, exec: omb.exec}),
+    const c = collaboration({env, biz: e.biz, bots: bots({env, exec: omb.exec}),
       frozen: () => frozen?.() ?? false, log: line => logs.push(line), retry: 20, listen: {sleep: (ms, signal) => new Promise(resolve => { const timer = setTimeout(resolve, 10); signal.addEventListener('abort', () => { clearTimeout(timer); resolve(); }, {once: true}); })}});
     e.handler = panelHandler({collaboration: c, profiles: {handle: async () => false}, api: (_req, res) => res.writeHead(404).end()});
     const server = http.createServer(e.handler);
@@ -169,4 +173,10 @@ async function asked(e, biz, hilo, {de = 'bruno', bot} = {}) {
   return own ? hilo.eventos.find(x => x.id === request.id) : request;
 }
 
-module.exports = {collaborationBiz, fakeOmb, environment, asked, until};
+/** The bots' tools as the MCP process of a conversation has them. */
+const tools = (e, origin = null) => ({
+  prepare: args => offer(e.env, origin, e.biz).call(PREPARE, args),
+  read: args => offer(e.env, origin, e.biz).call(READ, args),
+});
+
+module.exports = {tools, collaborationBiz, fakeOmb, environment, asked, until};

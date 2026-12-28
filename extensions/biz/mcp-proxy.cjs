@@ -70,11 +70,6 @@ function ownProposals(args) {
   return !Object.hasOwn(args, 'de') || args.de === 'mias';
 }
 
-const DRAFT_FAILURES = {
-  invalid_input: 'tipo is "consulta" or "posta", and para, titulo, texto and resumen all need text within their limits.',
-  too_many_drafts: 'too many drafts wait for the person in Colaboración. Ask them to send or discard some first.',
-  draft_not_saved: 'the draft could not be saved. Tell the person.',
-};
 /** Ask Biz for the starting context at `size`: `{text, generatedAt}`, or null when it has none to give. */
 async function askContext(mcp, size) {
   const answer = await mcp.call('ver_resumen_contexto', {maximo_caracteres: size});
@@ -168,7 +163,7 @@ function upstream({env = process.env, credential = () => biz.token(env), connect
     }
     return attempt(mcp => mcp.request(method, params));
   };
-  /** What this environment adds to Biz's tools: preparing a draft for a teammate. Null while Biz has no collaboration. */
+  /** What this environment adds to Biz's tools: reading what the person shares with teammates and preparing drafts for them. Null while Biz has no collaboration. */
   relay.collaboration = () => collaboration.offer(env, origin);
   relay.start = (reserved = 0) => startText({size: summarySize(env, reserved), deadline,
     // A personal token is another connection than the one the copy belongs to.
@@ -220,17 +215,15 @@ async function handle(message, relay) {
     if (method === 'ping') return reply({});
     if (method === 'tools/list') {
       const listed = await listTools(relay, params?.cursor ? {cursor: params.cursor} : {});
-      const extra = !params?.cursor && relay.collaboration?.()?.tool;
-      return reply(extra ? {...listed, tools: [...listed.tools, extra]} : listed);
+      const extra = !params?.cursor && relay.collaboration?.()?.tools;
+      return reply(extra ? {...listed, tools: [...listed.tools, ...extra]} : listed);
     }
     if (method === 'tools/call') {
-      const name = params?.name, team = name === collaboration.NAME && relay.collaboration?.();
-      // Local: a draft for the person to review. Nothing reaches Biz from here.
+      const name = params?.name, team = collaboration.NAMES.has(name) && relay.collaboration?.();
+      // Reads the person's threads or saves a draft for them to review. Nothing is written in Biz from here.
       if (team) {
-        try { return reply({content: [{type: 'text', text: team.prepare(params.arguments)}]}); } catch (error) {
-          const code = ['invalid_input', 'too_many_drafts'].includes(error.message) ? error.message : 'draft_not_saved';
-          return reply({isError: true, content: [{type: 'text', text: `${code}: ${DRAFT_FAILURES[code]}`}]});
-        }
+        const {text, failed} = await team.call(name, params.arguments);
+        return reply({...(failed && {isError: true}), content: [{type: 'text', text}]});
       }
       if (typeof name !== 'string' || !ALLOWED.has(name)) {
         return fail(INVALID, `Tool not available to project bots: ${String(name).slice(0, 100)}. This proxy allows reads, selected proposals and the request work cycle; decisions stay with a person in Fyso Business.`);

@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState, useTranslation } from '@fyso/panel';
-import { useCollaboration, type Read, type Run } from './api';
+import { useChats, useCollaboration, type Read, type Run } from './api';
 import { Compose, type Form } from './Compose';
 import { useFields } from './fields';
 import { useLink } from './link';
@@ -18,10 +18,11 @@ export function Collaboration() {
   const {t} = useTranslation();
   const [notice, setNotice] = useState<Notice>(), [open, setOpen] = useState<string>();
   const {page, error, busy, run, read} = useCollaboration(code => setNotice({key:message(code), bad:true}), open);
+  const chats = useChats();
   if (!page) return <main className="co"><div className="co-body">
     {error ? <p role="alert">{t(message(error))}</p> : <p className="co-note" role="status">{t('colab.loading')}</p>}</div></main>;
   // Another person starts over: nothing of the previous one stays in a field.
-  return <Workspace key={page.yo.id} page={page} error={error} busy={busy} run={run} read={read} notice={notice} setNotice={setNotice} onOpen={setOpen} />;
+  return <Workspace key={page.yo.id} page={{...page, chats}} error={error} busy={busy} run={run} read={read} notice={notice} setNotice={setNotice} onOpen={setOpen} />;
 }
 
 function Workspace({page, error, busy, run, read, notice, setNotice, onOpen}:Readonly<{page:Page; error:string; busy:string; run:Run; read:Read; notice?:Notice; setNotice:(notice?:Notice) => void; onOpen:(id?:string) => void}>) {
@@ -52,7 +53,7 @@ function Workspace({page, error, busy, run, read, notice, setNotice, onOpen}:Rea
 
   const compose = (next:Form, values:Record<string, string> = {}) => change({'view:form':JSON.stringify(next), ...values}, 'f:');
   const start = (tipo:Kind) => compose({tipo});
-  const review = (draft:Draft) => { const {count, ids, unknown} = addressed(page, draft); compose({tipo:draft.tipo, borrador:draft.id, unknown:unknown.join(', '), count},
+  const review = (draft:Draft) => { const {count, ids, unknown} = addressed(page, draft); compose({tipo:draft.tipo, borrador:draft.id, unknown:unknown.join(', '), count, conversacion:draft.conversacion},
     {'f:titulo':draft.titulo, 'f:texto':draft.texto, 'f:resumen':draft.resumen, 'f:para':ids.join(' ')}); };
   const show = (id?:string) => change({'view:form':undefined, 'view:thread':id}, 'f:');
   useLink(show);

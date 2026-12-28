@@ -6,6 +6,7 @@ const {bizManaged, bizIdentity} = require('./web-identity.cjs');
 const {REFUSALS} = require('./collaboration-client.cjs');
 const {UUID, availability} = require('./collaboration-store.cjs');
 const {notices, unread} = require('./collaboration-notices.cjs');
+const {conversation} = require('./collaboration-bot.cjs');
 const prompts = require('./collaboration-prompts.cjs');
 
 const MAX_BODY = 100 * 1024, MAX_STREAMS = 20;
@@ -16,6 +17,9 @@ const WRITES = {
   posta: ['id', 'hilo', 'para', 'texto', 'resumen'], resolver: ['evento', 'ok'], decision: ['evento', 'si'], sumar: ['hilo', 'persona'],
   cerrar: ['hilo'], reabrir: ['hilo'], borrar: ['hilo'], leer: ['hilo', 'hasta'], silenciar: ['hilo', 'si'],
 };
+const MAX_CONVERSATIONS = 30;
+/** How this extension titles the conversations it opens to answer or draft in a thread. */
+const OF_THREADS = /^(?:Colaboración|Borrador): /;
 const NOTHING = {disponible: false, yo: null, pendientes: 0, avisos: []};
 const SAID = new Set([...REFUSALS, 'environment_of_another', 'not_connected', 'unsupported', 'unavailable', 'reauthorize_required', 'forbidden', 'bot_unavailable', 'elegir_bot', 'project_frozen']);
 const said = error => SAID.has(error.message) ? error.message : 'operation_failed';
@@ -67,21 +71,36 @@ function panel({env, threads, store, bots, worker, write, frozen = () => false})
     bots.list().then(all => { if (JSON.stringify(all) !== before) nudge(); }).catch(() => {});
     return bots.known.map(({id, name}) => ({id, nombre: name}));
   }
+  /** The conversations the person may join a thread to, newest first: not the ones only for answering or drafting in a thread. */
+  function conversations() {
+    const inThreads = new Set(store.mentions.entries().map(([, {task}]) => task));
+    return bots.known.flatMap(({id, conversations: all = []}) => all.filter(c => !inThreads.has(c.id) && !OF_THREADS.test(c.title)).map(c => ({bot: id, task: c.id, titulo: c.title, activa: c.active, en: c.at})))
+      .sort((a, b) => b.en - a.en).filter((c, i) => i < MAX_CONVERSATIONS || c.activa);
+  }
+  /** By thread, the conversation it is joined to. */
+  const joined = hilos => Object.fromEntries(hilos.flatMap(({id}) => { const at = store.origins.get(id); return at ? [[id, {bot: at.bot, task: at.task}]] : []; }));
+  /** The bot of each request this person allowed or made, by name. */
+  const chosenFor = hilo => Object.fromEntries((hilo?.eventos ?? []).flatMap(e => { const chosen = e.tipo === 'pedido_bot' && store.chosen.get(e.id); return chosen ? [[e.id, chosen.bot.name]] : []; }));
+  /** What waits to be used as the person's next message: the answer they asked for, or a reply a bot drafted from its conversation. */
+  const replies = drafts => [...store.prepared.entries().map(([hilo, {estado, texto, en}]) => ({hilo, estado, texto, en})),
+    ...drafts.filter(d => d.tipo === 'respuesta').map(({id, hilo, texto, en}) => ({hilo, estado: 'lista', texto, en, borrador: id}))]
+    .sort((a, b) => a.en.localeCompare(b.en)).filter((reply, i, all) => !all.slice(i + 1).some(later => later.hilo === reply.hilo));
   /** What the page shows, with the content of the one thread it has open. */
-  const page = (snapshot, abierto) => ({...snapshot, abierto, bots: listed(), usados: lastUsed(snapshot.hilos),
+  const page = (snapshot, abierto, drafts = store.drafts()) => ({...snapshot, abierto, bots: listed(), conversaciones: conversations(), usados: lastUsed(snapshot.hilos),
+    unidos: joined(snapshot.hilos), pedidos: chosenFor(snapshot.hilos.find(h => h.id === abierto)),
     hilos: snapshot.hilos.map(h => ({...(h.id === abierto ? h : outline(h, snapshot.yo.id)), nuevos: unread(h).length})),
     // The last threads read, while Biz does not answer.
     ...(threads.failure && {aviso: threads.failure}),
-    borradores: store.drafts().map(({origen, ...draft}) => ({...draft, vuelve: Boolean(origen)})),
+    borradores: drafts.filter(d => d.tipo !== 'respuesta').map(({origen, ...draft}) => ({...draft, conversacion: conversation(origen)})),
     respuestas: store.answers.entries().map(([evento, {hilo, estado, texto, bot}]) => ({evento, hilo, estado, bot: bot.name, ...(estado === 'lista' && {texto})})),
-    preparadas: store.prepared.entries().map(([hilo, {estado, texto, en}]) => ({hilo, estado, texto, en}))});
+    preparadas: replies(drafts)});
 
   /** What calls for the person, from the last threads read: whoever asks again and again never makes Biz be read. */
   function calls() {
     const {snapshot} = threads;
     if (!snapshot || threads.stale()) return NOTHING;
     return {disponible: true, yo: snapshot.yo.id, ...notices(snapshot, {
-      borradores: store.drafts().map(({id, titulo, origen}) => ({id, titulo, bot: bots.known.find(b => b.id === origen?.bot)?.name})),
+      borradores: store.drafts().map(({id, titulo, hilo, origen}) => ({id, titulo, hilo, bot: bots.known.find(b => b.id === origen?.bot)?.name})),
       respuestas: store.answers.entries().map(([evento, {hilo, estado, bot, en}]) => ({evento, hilo, estado, en, bot: bot.name})),
       preparadas: store.prepared.entries().map(([hilo, {estado, en}]) => ({hilo, estado, en, bot: store.chosen.get(hilo)?.bot.name}))})};
   }
@@ -91,7 +110,7 @@ function panel({env, threads, store, bots, worker, write, frozen = () => false})
     if (store.prepared.get(hilo.id)?.estado === 'preparando') return;
     store.prepared.set(hilo.id, {estado: 'preparando'});
     bots.ask({bot, kind: 'Borrador', title: hilo.titulo, prompt: prompts.drafted(snapshot, hilo), sendId: `colab_${randomUUID()}`})
-      .then(texto => ({estado: 'lista', texto}), () => ({estado: 'fallida'}))
+      .then(({text}) => ({estado: 'lista', texto: text}), () => ({estado: 'fallida'}))
       .then(result => { if (store.prepared.get(hilo.id)) store.prepared.set(hilo.id, result); nudge(); })
       .catch(() => console.error('Fyso Biz collaboration: prepared answer not saved'));
   }
@@ -130,13 +149,36 @@ function panel({env, threads, store, bots, worker, write, frozen = () => false})
     },
     async hilo(snapshot, data) {
       const draft = data.borrador && store.drafts().find(d => d.id === data.borrador);
+      // The conversation the person chose; the one that prepared it if the page did not say.
+      const at = conversation(data.conversacion === undefined ? draft?.origen : data.conversacion);
+      if (!at && data.conversacion) throw Error('invalid_input');
       // Kept before sending: an answer may arrive before this call returns.
-      if (draft?.origen && data.tipo === 'consulta' && UUID.test(data.id ?? '')) store.origins.set(data.id, {...draft.origen, seq: 0});
+      if (at && UUID.test(data.id ?? '')) store.origins.set(data.id, {...at, seq: 0});
       const result = await send('hilo', data);
       if (draft) store.dropDraft(draft.id);
       return result;
     },
-    async mensaje(snapshot, data) { const result = await send('mensaje', data); store.prepared.set(data.hilo, null); return result; },
+    async mensaje(snapshot, data) {
+      const result = await send('mensaje', data);
+      store.prepared.set(data.hilo, null);
+      if (data.borrador) store.dropReplies(data.hilo);
+      return result;
+    },
+    /** Follow a thread in a conversation: one there is, or a new one with `bot`. It learns what was said so far. */
+    async unir(snapshot, data) {
+      const hilo = threadOf(snapshot, data.hilo), job = {prompt: prompts.joined(snapshot, hilo), sendId: `colab_${randomUUID()}`};
+      let at = conversation(data);
+      if (at) await bots.tell(at, job);
+      else {
+        if (data.task !== undefined) throw Error('invalid_input');
+        const bot = await bots.pick(data.bot);
+        at = conversation({bot: bot.id, task: await bots.open({bot: bot.id, kind: 'Seguimiento', title: hilo.titulo, ...job})});
+        if (!at) throw Error('bot_unavailable');
+      }
+      store.origins.set(hilo.id, {...at, seq: hilo.eventos.at(-1).seq});
+      return {ok: true};
+    },
+    async separar(snapshot, {hilo}) { store.origins.set(threadOf(snapshot, hilo).id, null); return {ok: true}; },
     async resolver(snapshot, data) {
       const {hilo, event} = eventOf(snapshot, data.evento), yes = data.ok === true;
       if (yes && event?.tipo === 'pedido_bot' && event.para === snapshot.yo.id) await choose(event.id, hilo.id, data.bot);
@@ -145,11 +187,15 @@ function panel({env, threads, store, bots, worker, write, frozen = () => false})
       const result = await send('resolver', data);
       if (event?.tipo === 'pregunta') store.prepared.set(hilo.id, null);
       if (event?.tipo !== 'posta' || !yes) return result;
-      // The new owner's bot starts with it in a conversation of its own.
-      const conversacion = next === undefined ? null : await bots.open({bot: next, kind: 'Posta', title: hilo.titulo, prompt: prompts.accepted(snapshot, hilo), sendId: `colab_${event.id}`}).catch(() => null);
+      if (next === undefined) return {...result, conversacion: null};
+      // The new owner's bot goes on in the conversation the thread already has with it, or starts one.
+      const job = {prompt: prompts.accepted(snapshot, hilo), sendId: `colab_${event.id}`}, before = store.origins.get(hilo.id);
+      const conversacion = await (before?.bot === next ? bots.tell(before, job).then(() => before.task) : bots.open({bot: next, kind: 'Tarea', title: hilo.titulo, ...job})).catch(() => null);
+      const at = conversation({bot: next, task: conversacion});
+      if (at) store.origins.set(hilo.id, {...at, seq: hilo.eventos.at(-1).seq});
       return {...result, conversacion};
     },
-    async borrar(snapshot, data) { const result = await send('borrar', data); store.origins.set(data.hilo, null); store.prepared.set(data.hilo, null); return result; },
+    async borrar(snapshot, data) { const result = await send('borrar', data); store.forget(data.hilo); return result; },
   };
   const send = (action, data) => write(action, Object.fromEntries(WRITES[action].filter(key => data[key] !== undefined).map(key => [key, data[key]])));
 

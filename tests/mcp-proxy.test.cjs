@@ -171,7 +171,7 @@ test('preparing something for a teammate is offered only while the gateway knows
   assert.match(instructions, /^Colleagues are people, not bots.*preparar_para_companero/);
   // The hint takes room from the context, never from its end.
   assert.ok(sizes[1] < sizes[0]); assert.ok(instructions.length <= 5000);
-  assert.equal((await names()).at(-1), name);
+  assert.deepEqual((await names()).slice(-2), [name, 'leer_colaboracion']);
   assert.ok(!(await names({cursor: 'p2'})).includes(name));
   const saved = (await ask('tools/call', {name, arguments: args})).result;
   assert.match(saved.content[0].text, /Draft saved, not sent/);

@@ -22,16 +22,16 @@
     "kind": {
       "consulta": "Consult someone",
       "sala": "Open a room",
-      "posta": "Hand work over"
+      "posta": "Delegate a task"
     },
     "send": {
       "consulta": "Send question",
       "sala": "Open room",
-      "posta": "Hand work over"
+      "posta": "Delegate a task"
     },
     "status": {
       "closed": "Closed",
-      "mine_posta": "Handed over to you",
+      "mine_posta": "A task delegated to you",
       "mine_pregunta": "Waiting for your answer",
       "mine_pedido_bot": "Asking for your bot",
       "review": "Your bot awaits your review",
@@ -44,7 +44,7 @@
     "draft": {
       "ready": "Ready to review",
       "consulta": "Your bot prepared a question for {{name}}. Not sent yet.",
-      "posta": "Your bot prepared a hand-over to {{name}}. Not sent yet.",
+      "posta": "Your bot prepared a task to delegate to {{name}}. Not sent yet.",
       "sala": "Your bot prepared a room with {{name}}. Not opened yet.",
       "review": "Your bot prepared this. Review it before sending.",
       "unknown": "We do not know who “{{name}}” is: choose the person.",
@@ -73,19 +73,19 @@
     "decisions": "Decisions",
     "messages": "Messages",
     "botOf": "{{bot}}, {{name}}'s bot",
-    "passes": "{{name}}, hands work over",
+    "passes": "{{name}}, delegates the task",
     "left": "What is left",
     "summary": "See the summary",
     "mark": "Mark as decision",
     "unmark": "Remove from decisions",
     "system": {
       "posta_aceptada": {
-        "you": "You accepted the hand-over.",
-        "other": "{{name}} accepted the hand-over."
+        "you": "You accepted the task.",
+        "other": "{{name}} accepted the task."
       },
       "posta_devuelta": {
-        "you": "You returned the hand-over.",
-        "other": "{{name}} returned the hand-over."
+        "you": "You returned the task.",
+        "other": "{{name}} returned the task."
       },
       "pregunta_rechazada": {
         "you": "You said you cannot answer now.",
@@ -140,13 +140,13 @@
       "discard": "Discard"
     },
     "handover": {
-      "title": "{{name}} hands work over to you",
-      "note": "If you accept, you become responsible and your bot opens a conversation with everything in this thread.",
+      "title": "{{name}} delegates this task to you",
+      "note": "If you accept, you become responsible and your bot goes on with everything in this thread in a conversation of yours.",
       "accept": "Accept and continue",
       "refuse": "Return"
     },
-    "accepted": "Done. Your bot opened a conversation with the work.",
-    "acceptedNoBot": "You accepted the hand-over, but your bot could not open the conversation. Ask it to continue this work.",
+    "accepted": "Done. Your bot has the task in a conversation of yours.",
+    "acceptedNoBot": "You accepted the task, but your bot could not open the conversation. Ask it to continue it.",
     "answer": {
       "field": "Write your answer",
       "send": "Send answer",
@@ -156,11 +156,9 @@
       "use": "Use the one my bot prepared",
       "decline": "I cannot now"
     },
-    "mention": "Mention a bot",
     "myBot": "My bot",
     "yourBot": "Your bot",
-    "askBot": "What do you ask the bot",
-    "message": "Write a message",
+    "message": "Write a message. Use @ to ask an agent",
     "write": "Send",
     "add": "Add someone",
     "makeRoom": "Make it a room and add someone",
@@ -180,7 +178,7 @@
       "not_found": "That thread is no longer available.",
       "sin_bot": "That person has no bot connected yet.",
       "no_sos_responsable": "Only the person responsible can do that.",
-      "posta_pendiente": "A hand-over is already waiting for an answer.",
+      "posta_pendiente": "This task is already delegated and waits for an answer.",
       "hilo_cerrado": "The thread is closed.",
       "hilo_lleno": "The thread reached its limit. Open a new one to continue.",
       "persona_desconocida": "Choose who to send it to.",
@@ -196,6 +194,36 @@
       "elegir_bot": "Choose which of your agents.",
       "project_frozen": "The project is read-only.",
       "operation_failed": "It could not be completed. Try again."
+    },
+    "conversation": {
+      "answers": "Follow it in the conversation",
+      "which": "Which conversation do you follow it in?",
+      "none": "None, only in Collaboration",
+      "new": "New conversation with {{name}}",
+      "from": "The one that prepared it ({{name}})",
+      "untitled": "Untitled",
+      "note": "What they answer arrives in that conversation. What you say there stays private.",
+      "noteRoom": "From there you can ask your agent to read the room. Messages do not arrive by themselves, and what you say there stays private.",
+      "at": "You follow it in {{name}}.",
+      "follow": "Follow in a conversation",
+      "change": "Change",
+      "save": "Save",
+      "joined": "Done. Your agent has the thread in that conversation."
+    },
+    "mention": {
+      "list": "Agents to mention",
+      "mine": "your agent",
+      "theirs": "that person allows it each time",
+      "willMine": "{{bot}} answers. Everybody in the thread reads what it says.",
+      "willTheirs": "You ask {{bot}}. {{name}} has to allow it.",
+      "one": "One answers per message: the first.",
+      "empty": "Write what you ask it.",
+      "ask": "Ask"
+    },
+    "reply": {
+      "ready": "Your agent left a reply. Review it before you send it.",
+      "use": "Use it",
+      "discard": "Discard it"
     }
   }
 }

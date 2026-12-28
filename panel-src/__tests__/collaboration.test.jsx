@@ -12,7 +12,7 @@ const LINKED = '11111111-1111-4111-8111-111111111111', GONE = '22222222-2222-422
 let seq = 0, sources, focused, counted;
 const event = (tipo, de, more = {}) => ({ seq: ++seq, id: `e${seq}`, de, tipo, texto: `${tipo} ${seq}`, resumen: null, bot: null, para: null, estado: null, responde_a: null, decision: false, en: '2026-01-01T00:00:00Z', ...more });
 const thread = (id, eventos, more = {}) => ({ id, titulo: `Hilo ${id}`, sala: true, responsable: 'ana', cerrado: false, personas: ['ana', 'bruno'], version: eventos.length, ultimo: eventos.length, actualizado: '2026-01-01T00:00:00Z', eventos, leido: eventos.length, silenciado: false, nuevos: 0, ...more });
-const page = (hilos = [], more = {}) => ({ yo: { id: 'ana', nombre: 'Ana' }, personas: people, bots: [{ id: 'b1', nombre: 'Bot de Ana' }], usados: {}, hilos, borradores: [], respuestas: [], preparadas: [], ...more });
+const page = (hilos = [], more = {}) => ({ yo: { id: 'ana', nombre: 'Ana' }, personas: people, bots: [{ id: 'b1', nombre: 'Bot de Ana' }], usados: {}, conversaciones: [], unidos: {}, pedidos: {}, hilos, borradores: [], respuestas: [], preparadas: [], ...more });
 /** As the gateway does: every thread is listed without its text, and the one asked for comes whole. */
 const serve = value => {
   const listed = value.hilos?.map(hilo => ({ ...hilo, eventos: hilo.eventos.map(e => ({ ...e, texto: '', resumen: null })) }));
@@ -26,16 +26,20 @@ const nudge = () => act(async () => { for (const source of sources) source.liste
 const press = name => fireEvent.click(screen.getByRole('button', { name }));
 const type = (label, value) => fireEvent.change(screen.getByLabelText(label), { target: { value } });
 
+/** As a person types: the caret ends after the text. */
+const write = value => { const box = screen.getByRole('combobox', { name: text.message }); fireEvent.change(box, { target: { value, selectionStart: value.length } }); };
+
 beforeEach(() => {
   seq = 0; sources = []; focused = true; counted = 0; history.replaceState(null, '', '/');
   vi.spyOn(document, 'hasFocus').mockImplementation(() => focused);
   route('POST', URL, { ok: true });
+  route('GET', '/api/panel-access', undefined, 204);
   vi.stubGlobal('EventSource', class { constructor(url) { this.url = url; this.listeners = {}; this.readyState = 1; sources.push(this); } addEventListener(name, listen) { this.listeners[name] = listen; } close() { this.readyState = 2; } });
 });
 
 test('drafts come first, then what waits for this person, and a thread says how much is new', async () => {
   serve(page([thread('t1', [event('mensaje', 'bruno'), event('mensaje', 'bruno')], { actualizado: '2026-02-01T00:00:00Z', leido: 0, nuevos: 2 }), thread('t2', [event('posta', 'bruno', { para: 'ana', estado: 'espera' })]), thread('t3', [event('mensaje', 'ana')], { cerrado: true })],
-    { borradores: [{ id: 'd1', tipo: 'consulta', para: 'bruno', titulo: 'Precio', texto: 'q', resumen: 'r', vuelve: true, en: '' }] }));
+    { borradores: [{ id: 'd1', tipo: 'consulta', para: 'bruno', titulo: 'Precio', texto: 'q', resumen: 'r', conversacion: { bot: 'b1', task: 'k1' }, en: '' }] }));
   render(<Collaboration />);
   await screen.findByText('Precio');
   const items = [...document.querySelectorAll('.co-item')].map(item => item.textContent);
@@ -165,7 +169,7 @@ test('a link opens its thread on load and later, works twice, and one that is go
 });
 
 test('a draft finds its person, is edited and sent as a consultation', async () => {
-  serve(page([], { borradores: [{ id: 'd1', tipo: 'consulta', para: 'bruno diaz', titulo: 'Precio', texto: '¿A o B?', resumen: 'Dos opciones', vuelve: true, en: '' }] }));
+  serve(page([], { borradores: [{ id: 'd1', tipo: 'consulta', para: 'bruno diaz', titulo: 'Precio', texto: '¿A o B?', resumen: 'Dos opciones', conversacion: { bot: 'b1', task: 'k1' }, en: '' }] }));
   render(<Collaboration />);
   fireEvent.click(await screen.findByText('Precio'));
   expect(screen.getByLabelText(text.form.to).value).toBe('bruno');
@@ -178,7 +182,7 @@ test('a draft finds its person, is edited and sent as a consultation', async () 
 });
 
 test('a draft for somebody unknown asks for the person, and can be discarded', async () => {
-  serve(page([], { borradores: [{ id: 'd1', tipo: 'posta', para: 'Zoe', titulo: 'Precio', texto: 'a', resumen: 'b', vuelve: false, en: '' }] }));
+  serve(page([], { borradores: [{ id: 'd1', tipo: 'posta', para: 'Zoe', titulo: 'Precio', texto: 'a', resumen: 'b', conversacion: null, en: '' }] }));
   render(<Collaboration />);
   fireEvent.click(await screen.findByText('Precio'));
   expect(screen.getByText(/«Zoe»/)).toBeTruthy();
@@ -191,7 +195,7 @@ test('a draft for somebody unknown asks for the person, and can be discarded', a
 });
 
 test('a room a bot prepared comes with its people, and asks for the one it does not know', async () => {
-  serve(page([], { borradores: [{ id: 'd1', tipo: 'sala', para: 'Bruno, Zoe y Carla', titulo: 'Lanzamiento', texto: '¿Cuándo salimos?', resumen: '', vuelve: true, en: '' }] }));
+  serve(page([], { borradores: [{ id: 'd1', tipo: 'sala', para: 'Bruno, Zoe y Carla', titulo: 'Lanzamiento', texto: '¿Cuándo salimos?', resumen: '', conversacion: { bot: 'b1', task: 'k1' }, en: '' }] }));
   render(<Collaboration />);
   expect((await screen.findByText('Lanzamiento')).closest('button').textContent).toContain('una sala con Bruno, Zoe y Carla');
   fireEvent.click(screen.getByText('Lanzamiento'));
@@ -200,7 +204,7 @@ test('a room a bot prepared comes with its people, and asks for the one it does 
   vi.spyOn(crypto, 'randomUUID').mockReturnValueOnce('sent');
   fireEvent.submit(document.querySelector('form'));
   await waitFor(() => expect(posts()).toHaveLength(1));
-  expect(posts()[0]).toEqual({ accion: 'hilo', tipo: 'sala', para: ['bruno', 'carla'], titulo: 'Lanzamiento', texto: '¿Cuándo salimos?', id: 'sent', borrador: 'd1' });
+  expect(posts()[0]).toEqual({ accion: 'hilo', tipo: 'sala', para: ['bruno', 'carla'], titulo: 'Lanzamiento', texto: '¿Cuándo salimos?', id: 'sent', borrador: 'd1', conversacion: { bot: 'b1', task: 'k1' } });
 });
 
 test('a retry of the same text keeps its id, and other text is another message', async () => {
@@ -278,13 +282,112 @@ test('mentioning a bot sends it a request, and a decision is marked', async () =
   serve(page([thread('t1', [said])]));
   render(<Collaboration />);
   await open('t1');
-  press('@Bot de Bruno Díaz');
-  expect(screen.getByRole('button', { name: '@Bot de Bruno Díaz' }).getAttribute('aria-pressed')).toBe('true');
-  type(text.askBot, '¿Riesgos?'); press(text.write);
+  write('@bru'); fireEvent.click(screen.getByLabelText(text.message)); fireEvent.mouseDown(screen.getByRole('option', { name: /@Bot de Bruno Díaz/ }));
+  expect(screen.getByLabelText(text.message).value).toBe('@Bot de Bruno Díaz ');
+  expect(screen.getByText(/Bruno Díaz tiene que permitirlo/)).toBeTruthy();
+  press(text.mention.ask);
+  expect(await screen.findByText(text.mention.empty)).toBeTruthy(); expect(posts()).toHaveLength(0);
+  write('@Bot de Bruno Díaz ¿Riesgos?'); press(text.mention.ask);
   await waitFor(() => expect(posts()[0]).toMatchObject({ accion: 'pedido-bot', hilo: 't1', para: 'bruno', texto: '¿Riesgos?' }));
   await screen.findByLabelText(text.message);
   press(text.mark);
   await waitFor(() => expect(posts()[1]).toEqual({ accion: 'decision', evento: said.id, si: true }));
+});
+
+test('an @ lists the agents by any word of their name, from the keyboard, and only where a mention may start', async () => {
+  const bots = [{ id: 'm', nombre: 'MausBot' }, { id: 'v', nombre: 'Asistente de Ventas' }];
+  serve(page([thread('t1', [event('pregunta', 'bruno', { para: 'ana', estado: 'espera' })], { sala: false })], { bots }));
+  render(<Collaboration />);
+  await open('t1');
+  const box = screen.getByRole('combobox', { name: text.answer.field }), put = value => fireEvent.change(box, { target: { value, selectionStart: value.length } });
+  const names = () => screen.queryAllByRole('option').filter(o => o.closest('[role=listbox]')).map(o => o.querySelector('b').textContent);
+  put('mail@ma'); expect(names()).toEqual([]);
+  put('Hola @'); expect(names()).toEqual(['@MausBot', '@Asistente de Ventas', '@Bot de Bruno Díaz']);
+  put('@VENT'); expect(names()).toEqual(['@Asistente de Ventas']);
+  fireEvent.keyDown(box, { key: 'Escape' }); expect(names()).toEqual([]);
+  put('@'); fireEvent.keyDown(box, { key: 'ArrowDown' });
+  expect(box.getAttribute('aria-activedescendant')).toBe(screen.getByRole('option', { selected: true, name: /Ventas/ }).id);
+  fireEvent.keyDown(box, { key: 'Enter' });
+  expect(box.value).toBe('@Asistente de Ventas ');
+  put('@Asistente de Ventas ¿hay stock? @MausBot'); expect(screen.getByText(new RegExp(text.mention.one))).toBeTruthy();
+  put('@Asistente de Ventas ¿hay stock?'); press(text.mention.ask);
+  await waitFor(() => expect(posts()[0]).toMatchObject({ accion: 'pedido-bot', para: 'ana', bot: 'v', texto: '¿hay stock?' }));
+  await waitFor(() => expect(box.value).toBe(''));
+  // Without a mention it is the answer.
+  put('Sí, a ana@acme.com'); press(text.answer.send);
+  await waitFor(() => expect(posts()[1]).toMatchObject({ accion: 'mensaje', texto: 'Sí, a ana@acme.com' }));
+});
+
+test('a thread is followed in a conversation the person chooses, changed and left', async () => {
+  const conversaciones = [{ bot: 'v', task: 'k2', titulo: 'Precios', activa: true, en: 0 }, { bot: 'm', task: 'k1', titulo: '', activa: true, en: 0 }], bots = [{ id: 'm', nombre: 'MausBot' }, { id: 'v', nombre: 'Ventas' }];
+  history.replaceState(null, '', '#/agents/m');
+  serve(page([thread('t1', [event('mensaje', 'bruno')])], { bots, conversaciones }));
+  render(<Collaboration />);
+  await open('t1');
+  press(await waitFor(() => text.conversation.follow));
+  // The one beside this page comes first.
+  expect(screen.getByLabelText(text.conversation.which).value).toBe('m k1');
+  type(text.conversation.which, 'v '); press(text.conversation.save);
+  await waitFor(() => expect(posts()).toEqual([{ accion: 'unir', hilo: 't1', bot: 'v' }]));
+  expect(await screen.findByText(text.conversation.joined)).toBeTruthy();
+  cleanup();
+  serve(page([thread('t1', [event('mensaje', 'bruno')])], { bots, conversaciones, unidos: { t1: { bot: 'v', task: 'k2' } } }));
+  render(<Collaboration />);
+  expect(await screen.findByText(/Ventas · Precios/)).toBeTruthy();
+  press(text.conversation.change); press(text.conversation.save);
+  expect(posts()).toHaveLength(1);
+  press(text.conversation.change); type(text.conversation.which, ''); press(text.conversation.save);
+  await waitFor(() => expect(posts().at(-1)).toEqual({ accion: 'separar', hilo: 't1' }));
+});
+
+test('who may not open the chat in this panel is offered no conversation, and a draft still returns to its own', async () => {
+  route('GET', '/api/panel-access', { capabilities: ['app:panel'] });
+  const conversaciones = [{ bot: 'b1', task: 'k1', titulo: 'Precios', activa: true, en: 0 }];
+  serve(page([thread('t1', [event('mensaje', 'bruno')])], { conversaciones, borradores: [{ id: 'd1', tipo: 'consulta', para: 'bruno diaz', titulo: 'Precio', texto: 'q', resumen: 'r', conversacion: { bot: 'b1', task: 'k1' }, en: '' }] }));
+  render(<Collaboration />);
+  await open('t1');
+  expect(screen.queryByRole('button', { name: text.conversation.follow })).toBe(null);
+  press(text.back); fireEvent.click(await screen.findByText('Precio'));
+  expect(screen.queryByLabelText(text.conversation.answers)).toBe(null);
+  press(text.send.consulta);
+  await waitFor(() => expect(posts()[0]).toMatchObject({ accion: 'hilo', borrador: 'd1' }));
+  expect(posts()[0]).not.toHaveProperty('conversacion');
+});
+
+test('a new question suggests the conversation to follow it in, and a retry elsewhere is the same message', async () => {
+  serve(page([], { conversaciones: [{ bot: 'b1', task: 'k2', titulo: 'Nueva', activa: false, en: 0 }, { bot: 'b1', task: 'k1', titulo: 'Precios', activa: true, en: 0 }] }));
+  render(<Collaboration />);
+  await screen.findByText(text.kind.consulta); press(text.kind.consulta);
+  expect(screen.getByLabelText(text.conversation.answers).value).toBe('b1 k2');
+  type(text.form.to, 'bruno'); type(text.form.title, 'T'); type(text.form.question, 'q'); type(text.form.summary, 'r');
+  route('POST', URL, { error: 'unavailable' });
+  press(text.send.consulta); await waitFor(() => expect(posts()).toHaveLength(1));
+  await waitFor(() => expect(screen.getByRole('button', { name: text.send.consulta }).getAttribute('aria-disabled')).toBe(null));
+  type(text.conversation.answers, ''); press(text.send.consulta);
+  await waitFor(() => expect(posts()).toHaveLength(2));
+  expect(posts().map(p => p.conversacion)).toEqual([{ bot: 'b1', task: 'k2' }, null]);
+  expect(posts()[0].id).toBe(posts()[1].id);
+});
+
+test('a reply an agent left goes into an empty field, is sent as such, and can be discarded', async () => {
+  const left = { hilo: 't1', estado: 'lista', texto: 'Con 15 está bien', en: '2026-01-02', borrador: 'd7' }, hilo = thread('t1', [event('mensaje', 'bruno')]);
+  serve(page([hilo], { preparadas: [left] }));
+  render(<Collaboration />);
+  await open('t1');
+  const box = screen.getByRole('combobox', { name: text.message });
+  await waitFor(() => expect(box.value).toBe('Con 15 está bien'));
+  expect(screen.getByText(text.reply.ready)).toBeTruthy();
+  press(text.write);
+  await waitFor(() => expect(posts()[0]).toMatchObject({ accion: 'mensaje', texto: 'Con 15 está bien', borrador: 'd7' }));
+  cleanup(); sessionStorage.clear();
+  serve(page([hilo], { preparadas: [{ ...left, en: '2026-01-03' }] }));
+  render(<Collaboration />);
+  await open('t1');
+  const again = screen.getByRole('combobox', { name: text.message });
+  await waitFor(() => expect(again.value).toBe('Con 15 está bien'));
+  press(text.reply.discard);
+  await waitFor(() => expect(posts().at(-1)).toEqual({ accion: 'descartar', borrador: 'd7' }));
+  await waitFor(() => expect(again.value).toBe(''));
 });
 
 test('the owner reads, corrects and publishes what their bot prepared; others only know it is under review', async () => {
@@ -328,7 +431,6 @@ test('permission for the bot and a hand-over are decided apart', async () => {
   serve(page([thread('t1', [ask, pass], { responsable: 'bruno' })]));
   render(<Collaboration />);
   await open('t1');
-  expect(screen.queryByLabelText(text.message)).toBe(null);
   press(text.permission.allow);
   await waitFor(() => expect(posts()).toHaveLength(1));
   route('POST', URL, { ok: true, conversacion: null });
@@ -360,10 +462,8 @@ test('who has several bots chooses one, starting from the last used in the threa
   render(<Collaboration />);
   await open('t2');
   expect(screen.queryByLabelText(text.which)).toBe(null);
-  press('@' + text.myBot);
-  expect(screen.getByLabelText(text.which).value).toBe('');
-  type(text.which, 'v'); type(text.askBot, 'Resumí'); press(text.write);
-  await waitFor(() => expect(posts().at(-1)).toMatchObject({ accion: 'pedido-bot', para: 'ana', bot: 'v' }));
+  write('@Ventas: resumí'); press(text.mention.ask);
+  await waitFor(() => expect(posts().at(-1)).toMatchObject({ accion: 'pedido-bot', para: 'ana', bot: 'v', texto: 'resumí' }));
   cleanup(); sessionStorage.clear();
   serve(page([thread('t1', [event('pregunta', 'bruno', { para: 'ana', estado: 'espera' })], { sala: false })], { bots }));
   render(<Collaboration />);

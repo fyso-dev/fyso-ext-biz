@@ -2,11 +2,10 @@
 const {test} = require('node:test');
 const assert = require('node:assert/strict');
 const {randomUUID} = require('node:crypto');
-const {collaborationBiz, fakeOmb, environment, asked, until} = require('./helpers/fake-collaboration.cjs');
+const {collaborationBiz, fakeOmb, environment, asked, until, tools} = require('./helpers/fake-collaboration.cjs');
 const {notices} = require('../extensions/biz/collaboration-notices.cjs');
 const {threads} = require('../extensions/biz/collaboration-threads.cjs');
 const {listenPrivate, listenLoopback} = require('../extensions/biz/gateway.cjs');
-const {offer} = require('../extensions/biz/collaboration-tool.cjs');
 
 const nothing = {borradores: [], respuestas: [], preparadas: []};
 let seq = 0;
@@ -108,8 +107,8 @@ test('a thread gives no new notice when nothing new came, and a newer mark when 
 
 test('drafts, answers to review and prepared answers count with the bot that left them', async t => {
   const biz = await collaborationBiz(t), hilo = biz.thread('bruno', ['bruno', 'ana']), e = await environment(t, biz);
-  offer(e.env, {bot: 'b1', task: 'k'}).prepare({tipo: 'consulta', para: 'Bruno', titulo: 'Borrador', texto: 'reservado', resumen: 'reservado'});
-  offer(e.env).prepare({tipo: 'consulta', para: 'Bruno', titulo: 'Sin agente', texto: 'q', resumen: 'r'});
+  await tools(e, {bot: 'b1', task: 'k'}).prepare({tipo: 'consulta', para: 'Bruno', titulo: 'Borrador', texto: 'reservado', resumen: 'reservado'});
+  await tools(e).prepare({tipo: 'consulta', para: 'Bruno', titulo: 'Sin agente', texto: 'q', resumen: 'r'});
   assert.deepEqual((await avisos(e)).avisos.map(a => [a.tipo, a.hilo, a.titulo, a.persona]).sort((a, b) => a[2].localeCompare(b[2])), [['revisar', null, 'Borrador', 'Bot de Ana'], ['revisar', null, 'Sin agente', null]]);
   const request = await asked(e, biz, hilo);
   const review = await until(async () => (await avisos(e)).avisos.find(a => a.clave === `respuesta:${request.id}`));

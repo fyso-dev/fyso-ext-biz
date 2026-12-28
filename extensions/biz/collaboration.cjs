@@ -22,6 +22,7 @@ function collaboration({env = process.env, biz = client({env}), bots = botsOf({e
     updated(snapshot, news) {
       store.belongsTo(snapshot.yo.id);
       store.setAvailable(snapshot.yo.id);
+      for (const d of store.drafts()) if (d.tipo === 'respuesta' && !snapshot.hilos.some(h => h.id === d.hilo)) store.dropDraft(d.id);
       worker.look(snapshot);
       if (news) panel.nudge();
     },

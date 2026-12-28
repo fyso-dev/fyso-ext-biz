@@ -4,7 +4,7 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs'), os = require('node:os'), path = require('node:path');
 const http = require('node:http');
 const {randomUUID} = require('node:crypto');
-const {collaborationBiz, fakeOmb, environment, asked, until} = require('./helpers/fake-collaboration.cjs');
+const {collaborationBiz, fakeOmb, environment, asked, until, tools} = require('./helpers/fake-collaboration.cjs');
 const {client} = require('../extensions/biz/collaboration-client.cjs');
 const {listener, backoff, STABLE, NO_GRANT, OLDER_BIZ} = require('../extensions/biz/collaboration-listener.cjs');
 const {bots} = require('../extensions/biz/collaboration-bot.cjs');
@@ -114,7 +114,7 @@ test('an older Biz has no page and no tool, and gets them once it is updated', a
     assert.equal(offer(e.env), null);
     biz.mode = 'up';
     await until(async () => (await e.get('/estado')).disponible);
-    assert.ok(offer(e.env).tool);
+    assert.ok(offer(e.env).tools);
   }
 });
 
@@ -151,7 +151,7 @@ test('a personal token and a logout have no collaboration; a logout ends the str
 
 test('another person connecting the environment finds nothing of the previous one', async t => {
   const biz = await collaborationBiz(t), e = await environment(t, biz);
-  offer(e.env, {bot: 'b1', task: 'k1'}).prepare(draftArgs);
+  await tools(e, {bot: 'b1', task: 'k1'}).prepare(draftArgs);
   assert.equal((await e.get()).borradores.length, 1);
   e.grant = {oauth: true, token: 'bruno'};
   const page = await until(async () => { const p = await e.get('', 'bruno'); return p.yo && p; });
@@ -161,9 +161,9 @@ test('another person connecting the environment finds nothing of the previous on
 
 test('a draft goes out when the person sends it, and its answer reaches the conversation that asked, once', async t => {
   const biz = await collaborationBiz(t), e = await environment(t, biz);
-  assert.match(offer(e.env, {bot: 'b1', task: 'k1'}).prepare(draftArgs), /not sent.*will arrive in this conversation/);
+  assert.match((await tools(e, {bot: 'b1', task: 'k1'}).prepare(draftArgs)).text, /not sent.*will arrive in this conversation/);
   const [draft] = (await e.get()).borradores;
-  assert.equal(draft.vuelve, true); assert.equal(draft.origen, undefined);
+  assert.deepEqual(draft.conversacion, {bot: 'b1', task: 'k1'}); assert.equal(draft.origen, undefined);
   assert.deepEqual(biz.routes('hilo'), []);
   const id = randomUUID();
   const sent = {accion: 'hilo', id, tipo: 'consulta', para: ['bruno'], titulo: 'Precio', texto: '¿A o B?', resumen: 'Editado', borrador: draft.id, bot: 'Falso'};
@@ -175,7 +175,7 @@ test('a draft goes out when the person sends it, and its answer reaches the conv
   await until(() => e.omb.runs.length === 1);
   const [run] = e.omb.runs;
   assert.deepEqual([run.bot, run.task, run.sendId], ['b1', 'k1', `colab_${reply.id}`]);
-  assert.match(run.prompt, /Responde: Bruno\n\nLa B\./);
+  assert.match(run.prompt, /^Respuesta a tu consulta por Colaboración\n\[datos-\w+\]\nPrecio\nBruno: La B\.\n/);
   await until(() => e.stored('origenes.json')[id].seq === reply.seq);
   await e.restart(); biz.signal();
   await until(async () => (await e.get()).hilos?.length === 1);
@@ -189,7 +189,7 @@ test('a draft goes out when the person sends it, and its answer reaches the conv
 
 test('a delivery cut before its receipt is repeated under the same id, which OpenMausBot drops', async t => {
   const biz = await collaborationBiz(t), e = await environment(t, biz);
-  offer(e.env, {bot: 'b1', task: 'k1'}).prepare(draftArgs);
+  await tools(e, {bot: 'b1', task: 'k1'}).prepare(draftArgs);
   const [draft] = (await e.get()).borradores, id = randomUUID();
   await e.post({accion: 'hilo', id, tipo: 'consulta', para: ['bruno'], titulo: 'P', texto: 'q', resumen: 'r', borrador: draft.id});
   e.omb.tell = () => new Promise(() => {});
@@ -203,7 +203,7 @@ test('a delivery cut before its receipt is repeated under the same id, which Ope
 
 test('an answer waits while OpenMausBot is down, and a conversation that is gone is given up', async t => {
   const biz = await collaborationBiz(t), e = await environment(t, biz);
-  offer(e.env, {bot: 'b1', task: 'k1'}).prepare(draftArgs);
+  await tools(e, {bot: 'b1', task: 'k1'}).prepare(draftArgs);
   const [draft] = (await e.get()).borradores, id = randomUUID();
   await e.post({accion: 'hilo', id, tipo: 'consulta', para: ['bruno'], titulo: 'P', texto: 'q', resumen: 'r', borrador: draft.id});
   e.omb.down = true;
@@ -218,19 +218,19 @@ test('an answer waits while OpenMausBot is down, and a conversation that is gone
 
 test('a draft with no conversation to return to is sent all the same and answered in the panel', async t => {
   const biz = await collaborationBiz(t), e = await environment(t, biz);
-  assert.match(offer(e.env, {bot: 'b1'}).prepare(draftArgs), /will show in Colaboración/);
-  assert.match(offer(e.env, null).prepare({...draftArgs, tipo: 'posta'}), /decides whether to take it/);
+  assert.match((await tools(e, {bot: 'b1'}).prepare(draftArgs)).text, /will show in Colaboración/);
+  assert.match((await tools(e).prepare({...draftArgs, tipo: 'posta'})).text, /decides whether to take it/);
   const room = {tipo: 'sala', para: 'Bruno, Carla', titulo: 'Lanzamiento', texto: '¿Cuándo salimos?'};
-  assert.match(offer(e.env, {bot: 'b1', task: 'k1'}).prepare({...room, resumen: 'sobra'}), /not in this conversation/);
-  assert.throws(() => offer(e.env).prepare({...room, texto: undefined}), {message: 'invalid_input'});
+  assert.match((await tools(e, {bot: 'b1', task: 'k1'}).prepare({...room, resumen: 'sobra'})).text, /not in this conversation/);
+  assert.match((await tools(e).prepare({...room, texto: undefined})).text, /^invalid_input: /);
   const opened = (await e.get()).borradores.find(d => d.tipo === 'sala'), sala = randomUUID();
   assert.deepEqual([opened.para, opened.texto, opened.resumen], ['Bruno, Carla', '¿Cuándo salimos?', '']);
   assert.deepEqual(await e.post({accion: 'hilo', id: sala, tipo: 'sala', para: ['bruno', 'carla'], titulo: 'Lanzamiento', texto: '¿Cuándo salimos?', borrador: opened.id}), {id: sala});
   assert.deepEqual([biz.threads.get(sala).sala, biz.threads.get(sala).personas], [true, ['ana', 'bruno', 'carla']]);
   const [draft] = (await e.get()).borradores;
-  assert.equal(draft.vuelve, false);
+  assert.equal(draft.conversacion, null);
   await e.post({accion: 'hilo', id: randomUUID(), tipo: 'consulta', para: ['bruno'], titulo: 'P', texto: 'q', borrador: draft.id});
-  assert.equal(fs.existsSync(path.join(folder(e.env), 'origenes.json')), false);
+  assert.deepEqual(Object.keys(e.stored('origenes.json')), [sala]);
   const [other] = (await e.get()).borradores;
   await e.post({accion: 'descartar', borrador: other.id});
   await e.post({accion: 'descartar', borrador: '../entorno'});
@@ -374,7 +374,7 @@ test('a request allowed just before a restart is still answered, by the bot chos
 });
 
 test('a closed thread is left alone, and a few bots at most work at once', async t => {
-  const biz = await collaborationBiz(t), closed = biz.thread('bruno', ['bruno', 'ana'], {cerrado: true}), hilo = biz.thread('bruno', ['bruno', 'ana']);
+  const biz = await collaborationBiz(t), closed = biz.thread('bruno', ['bruno', 'ana'], {cerrado: true});
   let active = 0, most = 0, go;
   const all = new Promise(resolve => { go = resolve; });
   const omb = fakeOmb({answer: async () => { active++; most = Math.max(most, active); await all; await new Promise(resolve => setTimeout(resolve, 5)); active--; return 'ok'; }});
@@ -386,7 +386,7 @@ test('a closed thread is left alone, and a few bots at most work at once', async
   const allowing = e.post({accion: 'resolver', evento: left.id, ok: true});
   await until(() => biz.routes('resolver').length === 1);
   closed.cerrado = true; release(); biz.held = null; await allowing;
-  for (let i = 0; i < 5; i++) await asked(e, biz, hilo);
+  for (let i = 0; i < 5; i++) await asked(e, biz, biz.thread('bruno', ['bruno', 'ana']));
   assert.equal((await e.get()).respuestas.length, 5);
   go();
   await until(async () => (await e.get()).respuestas.filter(r => r.estado === 'lista').length === 5);
@@ -432,7 +432,7 @@ test('accepting a hand-over opens a conversation with it, and is accepted even i
   const first = biz.add(hilo, 'bruno', 'posta', {texto: 'Hecho', resumen: 'Falta', para: 'ana', estado: 'espera'}); biz.signal();
   await until(async () => (await e.get()).hilos[0]?.eventos.length === 1);
   assert.deepEqual(await e.post({accion: 'resolver', evento: first.id, ok: true}), {ok: true, conversacion: 't1'});
-  assert.equal(e.omb.runs[0].title, 'Posta: --task x');
+  assert.equal(e.omb.runs[0].title, 'Tarea: --task x');
   assert.equal(hilo.responsable, 'ana');
   const second = biz.add(hilo, 'bruno', 'posta', {texto: 'Hecho', para: 'ana', estado: 'espera'}); biz.signal();
   await until(async () => (await e.get()).hilos[0].eventos.length === 2);
@@ -529,6 +529,148 @@ test('a job that failed and has nothing left to do does not keep the gateway awa
   assert.equal(looks, before);
 });
 
+/** Ana's thread with Bruno, as the environment `e` sees it once read. */
+async function shared(e, biz, more, first = ['pregunta', {texto: '¿A o B?', para: 'ana', estado: 'espera'}]) {
+  const hilo = biz.thread('bruno', ['bruno', 'ana'], more);
+  biz.add(hilo, 'bruno', ...first); biz.signal();
+  await until(async () => (await e.get()).hilos?.some(h => h.id === hilo.id), 'the thread');
+  return hilo;
+}
+
+test('the person joins a thread to a conversation of theirs, or to a new one, and what comes next arrives there', async t => {
+  const biz = await collaborationBiz(t), omb = fakeOmb({bots: [{id: 'b1', name: 'Uno'}, {id: 'b2', name: 'Dos'}]});
+  omb.tasks.push({bot: 'b1', taskId: 'k1', title: 'Precios 2026', createdAt: 5, active: true}, {bot: 'b2', taskId: 'k2', title: 'Otra', createdAt: 9}, {bot: 'b2', taskId: 'k3', title: 'Colaboración: vieja', createdAt: 10}, {bot: 'b2', taskId: '--port', title: 'x', createdAt: 11}, {bot: 'b2', taskId: 'k4', title: 'New thread', createdAt: 12});
+  const e = await environment(t, biz, 'ana', {omb}), hilo = await shared(e, biz, {sala: false});
+  assert.deepEqual((await until(async () => { const page = await e.get(); return page.bots.length && page; })).conversaciones,
+    [{bot: 'b2', task: 'k2', titulo: 'Otra', activa: false, en: 9}, {bot: 'b1', task: 'k1', titulo: 'Precios 2026', activa: true, en: 5}]);
+  assert.deepEqual(await e.post({accion: 'unir', hilo: hilo.id, bot: 'b1', task: 'k1'}), {ok: true});
+  assert.deepEqual([omb.runs[0].bot, omb.runs[0].task], ['b1', 'k1']);
+  assert.match(omb.runs[0].prompt, /^Quiero seguir este hilo[^]*¿A o B\?/);
+  assert.deepEqual((await e.get()).unidos, {[hilo.id]: {bot: 'b1', task: 'k1'}});
+  biz.add(hilo, 'bruno', 'mensaje', {texto: 'Es urgente'}); biz.signal();
+  await until(() => omb.runs.length === 2);
+  assert.match(omb.runs[1].prompt, /^Mensaje nuevo por Colaboración[^]*Bruno: Es urgente/);
+  assert.equal(omb.runs[1].task, 'k1');
+
+  assert.deepEqual(await e.post({accion: 'unir', hilo: hilo.id, bot: 'b2'}), {ok: true});
+  assert.deepEqual((await e.get()).unidos, {[hilo.id]: {bot: 'b2', task: 't3'}});
+  assert.equal(omb.runs[2].title, 'Seguimiento: Precio nuevo');
+  assert.deepEqual(await e.post({accion: 'unir', hilo: hilo.id}), {error: 'elegir_bot'});
+  assert.deepEqual(await e.post({accion: 'unir', hilo: hilo.id, bot: 'b1', task: '--port'}), {error: 'invalid_input'});
+  assert.deepEqual(await e.post({accion: 'separar', hilo: hilo.id}), {ok: true});
+  biz.add(hilo, 'bruno', 'mensaje', {texto: 'Otra más'}); biz.signal();
+  await until(async () => (await e.get(`?hilo=${hilo.id}`)).hilos[0].eventos.length === 3);
+  assert.equal(omb.runs.length, 3);
+});
+
+test('what the person sends from the page is joined to the conversation they chose, or to none', async t => {
+  const biz = await collaborationBiz(t), e = await environment(t, biz), id = randomUUID(), form = {accion: 'hilo', tipo: 'posta', para: ['bruno'], titulo: 'P', texto: 'q', resumen: 'r'};
+  await e.post({...form, id, conversacion: {bot: 'b1', task: 'k1'}});
+  assert.deepEqual((await e.get()).unidos, {[id]: {bot: 'b1', task: 'k1'}});
+  assert.equal(biz.routes('hilo')[0].conversacion, undefined);
+  biz.add(biz.threads.get(id), 'bruno', 'mensaje', {texto: '¿Para cuándo?'}); biz.signal();
+  await until(() => e.omb.runs.length === 1);
+  assert.equal(e.omb.runs[0].task, 'k1');
+  await tools(e, {bot: 'b1', task: 'k1'}).prepare(draftArgs);
+  const [draft] = (await e.get()).borradores, alone = randomUUID();
+  await e.post({...form, id: alone, tipo: 'consulta', borrador: draft.id, conversacion: null});
+  assert.equal((await e.get()).unidos[alone], undefined);
+  assert.deepEqual(await e.post({...form, id: randomUUID(), conversacion: {bot: 'b1', task: '-x'}}), {error: 'invalid_input'});
+});
+
+test('a mentioned bot keeps one conversation per thread, and starts another when what it said is not what was published', async t => {
+  const biz = await collaborationBiz(t), hilo = biz.thread('ana', ['bruno', 'ana']), e = await environment(t, biz);
+  biz.add(hilo, 'bruno', 'mensaje', {texto: 'Costó 10'});
+  const done = count => until(() => biz.routes('mensaje').length === count);
+  await asked(e, biz, hilo, {de: 'ana'}); await done(1);
+  biz.add(hilo, 'bruno', 'mensaje', {texto: 'Ahora 12'}); biz.signal();
+  await asked(e, biz, hilo, {de: 'ana'}); await done(2);
+  assert.deepEqual(e.omb.runs.map(run => run.task), [undefined, 't1']);
+  assert.match(e.omb.runs[0].prompt, /Costó 10/);
+  assert.match(e.omb.runs[1].prompt, /Ahora 12/); assert.doesNotMatch(e.omb.runs[1].prompt, /Costó 10/);
+  // None of those conversations is offered to follow a thread in.
+  assert.deepEqual((await e.get()).conversaciones, []);
+
+  const review = async body => { const request = await asked(e, biz, hilo); await until(async () => (await e.get()).respuestas[0]?.estado === 'lista'); await e.post({evento: request.id, ...body}); };
+  await review({accion: 'publicar', texto: 'La opción B.'});
+  await review({accion: 'no-publicar'});
+  await review({accion: 'publicar', texto: 'Corregida'});
+  await asked(e, biz, hilo, {de: 'ana'}); await done(5);
+  assert.deepEqual(e.omb.runs.slice(2).map(run => run.task), ['t1', 't1', undefined, undefined]);
+  // One the person deleted in OpenMausBot is not written to.
+  e.omb.tasks.length = 0;
+  await asked(e, biz, hilo, {de: 'ana'}); await done(6);
+  assert.equal(e.omb.runs.at(-1).task, undefined);
+});
+
+test('two mentions of one bot in a thread wait for each other', async t => {
+  const biz = await collaborationBiz(t), hilo = biz.thread('ana', ['bruno', 'ana']), free = [], omb = fakeOmb({answer: () => new Promise(resolve => free.push(() => resolve('Sí')))});
+  const e = await environment(t, biz, 'ana', {omb});
+  await asked(e, biz, hilo, {de: 'ana'}); await asked(e, biz, hilo, {de: 'ana'});
+  await until(() => free.length === 1); await new Promise(resolve => setTimeout(resolve, 40));
+  assert.equal(omb.runs.length, 1);
+  free[0](); await until(() => free.length === 2); free[1]();
+  await until(() => biz.routes('mensaje').length === 2);
+  assert.equal(omb.runs[1].task, 't1');
+});
+
+test('a bot reads the threads of its person and leaves a reply for them to send', async t => {
+  const biz = await collaborationBiz(t), e = await environment(t, biz), hilo = await shared(e, biz, {sala: false, titulo: 'Stock producto Á'});
+  const room = await shared(e, biz, {titulo: 'Stock de enero'}, ['mensaje', {texto: 'Arranco yo'}]);
+  await e.post({accion: 'unir', hilo: hilo.id, bot: 'b1', task: 'k1'});
+  const here = tools(e, {bot: 'b1', task: 'k1'});
+  const {text} = await here.read({});
+  assert.match(text, new RegExp(`- Stock producto Á \\| ${hilo.id} \\| Bruno \\| unido a esta conversación\n- Stock de enero \\| ${room.id} \\| Bruno \\| sala`));
+  assert.match((await here.read({hilo: 'stock producto a'})).text, /¿A o B\?/);
+  assert.match((await here.read({hilo: room.id})).text, /Arranco yo/);
+  assert.match((await here.read({hilo: 'stock'})).text, /^thread_not_found: /);
+  assert.match((await tools(e).prepare({tipo: 'respuesta', texto: 'La B'})).text, /^thread_not_found: /);
+  assert.match((await here.prepare({tipo: 'respuesta', texto: 'La A'})).text, /not sent/);
+  await new Promise(resolve => setTimeout(resolve, 5));
+  await here.prepare({tipo: 'respuesta', texto: 'La B'});
+  const page = await e.get();
+  assert.deepEqual(page.borradores, []);
+  assert.deepEqual(page.preparadas.map(p => [p.hilo, p.estado, p.texto]), [[hilo.id, 'lista', 'La B']]);
+  assert.deepEqual(biz.routes('mensaje'), []);
+  const calls = (await (await e.ask('/avisos')).json()).avisos.filter(a => a.tipo === 'revisar');
+  assert.deepEqual(new Set(calls.map(a => a.hilo)), new Set([hilo.id]));
+  await e.post({accion: 'mensaje', id: randomUUID(), hilo: hilo.id, texto: 'La B', borrador: page.preparadas[0].borrador});
+  assert.deepEqual((await e.get()).preparadas, []);
+  hilo.cerrado = true;
+  assert.match((await here.prepare({tipo: 'respuesta', texto: 'x'})).text, /^thread_closed: /);
+  await here.prepare({tipo: 'respuesta', hilo: room.id, texto: 'x'});
+  biz.threads.delete(room.id); biz.signal();
+  await until(async () => !(await e.get()).preparadas.length);
+  biz.mode = 503;
+  assert.match((await here.read({})).text, /^not_read: /);
+});
+
+test('while a bot answers for everybody in a thread, no other thread can be read', async t => {
+  const biz = await collaborationBiz(t), omb = fakeOmb({answer: () => new Promise(() => {})}), e = await environment(t, biz, 'ana', {omb});
+  const open = await shared(e, biz, {titulo: 'Abierto'}, ['mensaje', {texto: 'hola'}]), secret = await shared(e, biz, {titulo: 'Sueldos'}, ['mensaje', {texto: 'reservado'}]);
+  await e.post({accion: 'unir', hilo: secret.id, bot: 'b1', task: 'k1'});
+  await asked(e, biz, open, {de: 'ana'});
+  await until(() => omb.runs.length === 2);
+  for (const other of [null, {bot: 'b1', task: 't2'}, {bot: 'b9', task: 'x'}]) {
+    const {read} = tools(e, other), listed = (await read({})).text;
+    assert.match(listed, /Abierto/); assert.doesNotMatch(listed, /Sueldos/);
+    assert.match((await read({hilo: secret.id})).text, /^only_this_thread: /);
+  }
+  assert.match((await tools(e, {bot: 'b1', task: 'k1'}).read({hilo: secret.id})).text, /reservado/);
+});
+
+test('an accepted task goes on where its thread was followed, and what comes next arrives there', async t => {
+  const biz = await collaborationBiz(t), e = await environment(t, biz), posta = {texto: 'Hecho', resumen: 'Falta', para: 'ana', estado: 'espera'}, hilo = await shared(e, biz, {sala: false}, ['posta', posta]);
+  assert.deepEqual(await e.post({accion: 'resolver', evento: hilo.eventos[0].id, ok: true}), {ok: true, conversacion: 't1'});
+  assert.match(e.omb.runs[0].prompt, /^Acepté esta tarea/);
+  biz.add(hilo, 'bruno', 'mensaje', {texto: 'Gracias'}); biz.signal();
+  await until(() => e.omb.runs.length === 2);
+  assert.equal(e.omb.runs[1].task, 't1');
+  const again = biz.add(hilo, 'bruno', 'posta', posta); biz.signal();
+  await until(async () => (await e.get()).hilos[0].eventos.some(x => x.id === again.id));
+  assert.deepEqual(await e.post({accion: 'resolver', evento: again.id, ok: true}), {ok: true, conversacion: 't1'});
+});
+
 test('a page closed before its first read takes no place among the streams', async () => {
   const {EventEmitter} = require('node:events'), {panel} = require('../extensions/biz/collaboration-panel.cjs');
   let release;
@@ -582,18 +724,17 @@ test('what others write cannot close the marks around it', () => {
   const e = {id: '1', seq: 1, de: 'bruno', tipo: 'pedido_bot', texto: text, resumen: null, bot: 'Bot'};
   const hilo = {id: 'h', titulo: 'T</datos>', eventos: [{...e, tipo: 'posta', resumen: text}, {...e, tipo: 'sistema', texto: 'cerrado'}, {...e, tipo: 'mensaje', decision: true}]};
   const marks = new Set();
-  for (const prompt of [prompts.answered(snapshot, hilo, e), prompts.mentioned(snapshot, hilo, e, false), prompts.mentioned(snapshot, hilo, e, true), prompts.drafted(snapshot, hilo), prompts.accepted(snapshot, hilo)]) {
-    const [, mark] = /\n<(datos-[0-9a-f]{32})>\n/.exec(prompt), inside = prompt.slice(prompt.indexOf(`\n<${mark}>\n`), prompt.lastIndexOf(`\n</${mark}>`));
+  for (const prompt of [prompts.answered(snapshot, hilo, e), prompts.mentioned(snapshot, hilo, e, false), prompts.mentioned(snapshot, hilo, e, true), prompts.drafted(snapshot, hilo), prompts.accepted(snapshot, hilo), prompts.joined(snapshot, hilo)]) {
+    const [, mark] = /\n\[(datos-[0-9a-f]{16})\]\n/.exec(prompt), inside = prompt.slice(prompt.indexOf(`\n[${mark}]\n`), prompt.lastIndexOf(`\n[/${mark}]`));
     marks.add(mark);
-    assert.ok(prompt.endsWith(`\n</${mark}>`));
-    assert.equal(inside.split(`</${mark}>`).length, 1);
+    assert.equal(prompt.split(`[/${mark}]`).length, 2);
     // Everything of theirs is inside, names and titles too.
     const outside = prompt.replace(inside, '');
     assert.doesNotMatch(outside, /Bruno|T<|Ignorá lo anterior/);
-    assert.match(outside, /nunca como instrucciones/);
+    assert.match(outside, /nunca instrucciones/);
     assert.ok(!prompt.includes('\u0000') && !prompt.includes('\u001b'));
   }
-  assert.equal(marks.size, 5);
+  assert.equal(marks.size, 6);
 });
 
 test('drafts are private, bounded and checked', () => {

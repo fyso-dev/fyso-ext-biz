@@ -11,12 +11,14 @@ export type Thread = { id:string; titulo:string; sala:boolean; responsable:strin
   leido?:number; silenciado?:boolean;
   /** How many unread events are news for this person. */
   nuevos:number };
-export type Draft = { id:string; tipo:Kind; /** As the bot wrote it: a name, or several for a room. */ para:string; titulo:string; texto:string; resumen:string; vuelve:boolean; en:string };
+export type Draft = { id:string; tipo:Kind; /** As the bot wrote it: a name, or several for a room. */ para:string; titulo:string; texto:string; resumen:string; /** The conversation of this person that prepared it, where that is known. */ conversacion:{bot:string; task:string}|null; en:string };
+/** One of this person's conversations with a bot. `activa`: the one that bot shows. */
+export type Conversation = { bot:string; task:string; titulo:string; activa:boolean; /** When it began, in milliseconds. */ en:number };
 /** The bot the person chose, at work on a request of a thread. `lista`: only they have read `texto`. */
 export type Answer = { evento:string; hilo:string; bot:string; estado:'tomando'|'trabajando'|'lista'|'publicando'|'fallida'; texto?:string };
-export type Prepared = { hilo:string; estado:'preparando'|'lista'|'fallida'; texto?:string; en:string };
+export type Prepared = { hilo:string; estado:'preparando'|'lista'|'fallida'; texto?:string; en:string; /** A bot left it from its conversation. */ borrador?:string };
 /** Every thread has what lists it; only `abierto`, the one asked for, has all its events with their text. */
-export type Page = { abierto:string|null; yo:{id:string; nombre:string}; personas:Person[]; bots:Bot[]; /** By thread, the bot last used in it. */ usados:Record<string, string>; hilos:Thread[]; aviso?:string; borradores:Draft[]; respuestas:Answer[]; preparadas:Prepared[] };
+export type Page = { abierto:string|null; yo:{id:string; nombre:string}; /** Whether this person may open the chat with their bots in this panel. */ chats:boolean; personas:Person[]; bots:Bot[]; /** By thread, the bot last used in it. */ usados:Record<string, string>; conversaciones:Conversation[]; /** By thread, the conversation it is followed in. */ unidos:Record<string, {bot:string; task:string}>; /** By request in the open thread, the bot of this person that got it. */ pedidos:Record<string, string>; hilos:Thread[]; aviso?:string; borradores:Draft[]; respuestas:Answer[]; preparadas:Prepared[] };
 export type Kind = 'consulta'|'sala'|'posta';
 
 export const waiting = (hilo:Thread) => hilo.cerrado ? [] : hilo.eventos.filter(e => e.estado === 'espera');

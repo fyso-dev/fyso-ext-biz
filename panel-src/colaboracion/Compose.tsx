@@ -1,10 +1,11 @@
 import { useState, useTranslation } from '@fyso/panel';
 import type { Run } from './api';
+import { ConversationChoice, placeOf, suggested, valueOf } from './Conversation';
 import type { Typed } from './fields';
 import type { Kind, Page, Person, Thread } from './model';
 import { Back, Button } from './parts';
 
-export type Form = { tipo:Kind; borrador?:string; /** Names in the draft that are nobody known, and how many people it was for. */ unknown?:string; count?:number; hilo?:string };
+export type Form = { tipo:Kind; borrador?:string; /** Names in the draft that are nobody known, and how many people it was for. */ unknown?:string; count?:number; hilo?:string; /** Where the bot that prepared it was working. */ conversacion?:{bot:string; task:string}|null };
 const MAX_ROOM = 20;
 
 /** Consult someone, open a room or hand work over; the last one also from a thread. */
@@ -18,6 +19,7 @@ export function Compose({page, form, thread, typed, busy, run, onBack, onSent, o
   const others = page.personas.filter(p => p.id !== page.yo.id && (!thread || thread.personas.includes(p.id)));
   const label = (person:Person) => person.conectada ? person.nombre : t('colab.form.notConnected', {name:person.nombre});
   const chosen = value('para').split(' ').filter(id => others.some(p => p.id === id));
+  const place = fields['f:conversacion'] ?? (form.conversacion ? valueOf(form.conversacion) : suggested(page));
   const decisions = thread?.eventos.filter(e => e.decision) ?? [];
 
   async function send() {
@@ -27,8 +29,9 @@ export function Compose({page, form, thread, typed, busy, run, onBack, onSent, o
     setMissing('');
     const content = {texto, ...(tipo !== 'sala' && {resumen})};
     const body = thread ? {accion:'posta', hilo:thread.id, para:chosen[0], ...content} : {accion:'hilo', tipo, para:chosen, titulo, ...content};
+    // Where it is followed is not part of the message: changing it on a retry is the same message.
     const id = idFor('form', body);
-    if (await run('send', {...body, id, ...(form.borrador && {borrador:form.borrador})})) { sent('form'); onSent(thread?.id ?? id); }
+    if (await run('send', {...body, id, ...(!thread && page.chats && {conversacion:placeOf(place) ?? null}), ...(form.borrador && {borrador:form.borrador})})) { sent('form'); onSent(thread?.id ?? id); }
   }
   async function discard() { if (await run('discard', {accion:'descartar', borrador:form.borrador})) onDone(); }
 
@@ -60,6 +63,9 @@ export function Compose({page, form, thread, typed, busy, run, onBack, onSent, o
         {person('colab.form.whom')}{!thread && line('colab.form.work')}{text('texto', 'colab.form.done', 4)}{text('resumen', 'colab.form.left', 4)}
         {decisions.length > 0 && <div className="co-decisions"><b>{t('colab.form.decisions')}</b><ul>{decisions.map(e => <li key={e.id}><span>{e.texto}</span></li>)}</ul></div>}
         <p className="co-note">{t('colab.form.until')}</p></>}
+      {!thread && page.chats && (page.conversaciones.length > 0 || form.conversacion) && <>
+        <ConversationChoice page={page} value={place} onChange={value => change({'f:conversacion':value})} label={t('colab.conversation.answers')} none={t('colab.conversation.none')} extra={form.conversacion} />
+        <p className="co-note">{t(tipo === 'sala' ? 'colab.conversation.noteRoom' : 'colab.conversation.note')}</p></>}
       {missing && <p className="co-error" role="alert">{t(missing === 'people' ? 'colab.errors.persona_desconocida' : 'colab.errors.invalid_input')}</p>}
       <div className="co-row">
         <button type="submit" className="btn btn-sm btn-pri" aria-disabled={busy ? true : undefined}>{t(`colab.send.${tipo}`)}</button>

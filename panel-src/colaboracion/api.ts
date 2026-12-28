@@ -19,6 +19,15 @@ async function request<T>(body?:unknown, query = ''):Promise<T> {
   return data as T;
 }
 
+/** Whether this person may open the chat with their bots in this panel; without managed access (204), everybody. */
+export function useChats() {
+  const [chats, setChats] = useState(false);
+  useEffect(() => {
+    fetch('/api/panel-access', {cache:'no-store'}).then(async response => setChats(response.status === 204 || (response.ok && (await response.json()).capabilities.includes('app:omb')))).catch(() => {});
+  }, []);
+  return chats;
+}
+
 /** The page's data with the content of the `open` thread, read again whenever something changed, and `run` to change it. */
 export function useCollaboration(failed:(code:string) => void, open?:string) {
   const [page, setPage] = useState<Page>();
