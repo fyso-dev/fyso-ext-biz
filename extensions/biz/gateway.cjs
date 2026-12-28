@@ -89,13 +89,14 @@ function listenLoopback(handler, address, token) {
 }
 
 /** The panel API's routes: the gateway's checks (policy, session, MCP), then the profile routes, then the reads. */
-function panelHandler({api, profiles, policy, mcp}) {
+function panelHandler({api, profiles, policy, mcp, collaboration}) {
   return async (req, res) => {
     const pathname = new URL(req.url, 'http://localhost').pathname;
     if (req.method === 'POST' && pathname === '/mcp-access/check') return mcp(req, res);
     if (req.method === 'GET' && pathname === '/project-access/check') return policy(req, res);
     // The managed session (session.caddy): who this browser is, for every request of the environment.
     if (req.method === 'GET' && pathname === '/session/check') return profiles.sessionCheck(req, res);
+    if (pathname.startsWith('/colaboracion') && await collaboration?.handle(req, res)) return;
     if (!await profiles.handle(req, res)) await api(req, res);
   };
 }
@@ -116,12 +117,15 @@ if (require.main === module) {
     const api = require('./api.cjs').api({viewer: require('./viewer.cjs').viewerScope({profiles})});
     const policy = require('./project-policy.cjs').projectPolicy({profiles, native});
     const mcp = require('./mcp-policy.cjs').mcpPolicy({profiles});
-    const panel = panelHandler({api, profiles, policy, mcp});
+    let collaboration = null;
+    // Everything else here works without it.
+    try { collaboration = require('./collaboration.cjs').collaboration(); } catch { console.error('Fyso Biz collaboration: not started'); }
+    const panel = panelHandler({api, profiles, policy, mcp, collaboration});
     const handler = async (req, res) => {
       if (await native.handle(req, res)) return;
       return panel(req, res);
     };
     (loopback ? listenLoopback(handler, loopback, process.env.FYSO_EXT_TOKEN) : listenPrivate(handler, socket))
-      .then(() => console.log(`Fyso Biz panel API on ${loopback || socket}`), error => { console.error(`Fyso Biz panel API: ${error.message}`); process.exit(1); });
+      .then(() => { console.log(`Fyso Biz panel API on ${loopback || socket}`); collaboration?.start(); process.once('exit', () => collaboration?.stop()); }, error => { console.error(`Fyso Biz panel API: ${error.message}`); process.exit(1); });
   }
 }

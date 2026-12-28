@@ -19,7 +19,7 @@ function request(handler, url, {method = 'GET', cookie} = {}) {
     },
     end(body) { result.body = body; },
   };
-  return Promise.resolve(handler({method, url, headers: {cookie}}, response)).then(() => result);
+  return Promise.resolve(handler({method, url, headers: {cookie}}, response)).then(() => new Promise(resolve => setImmediate(resolve, result)));
 }
 
 function fixture(t, options = {}) {
@@ -199,11 +199,14 @@ test('gateway entry point starts the login listener, receiver and private API ro
   }};
   const policy = t.mock.fn((req, res) => res.writeHead(200).end());
   const mcp = t.mock.fn((req, res) => res.writeHead(201).end());
+  let collaborationFails = false;
+  const team = {start: t.mock.fn(), stop() {}, handle: t.mock.fn(async (req, res) => { if (req.url !== '/colaboracion') return false; res.writeHead(206).end(); return true; })};
   const dependencies = {
     './email.cjs': {startReceiver: receiver},
     './api.cjs': {api: options => { assert.equal(typeof options.viewer, 'function', 'the panel API resolves the viewer of each request'); return handled; }},
     './profile-session.cjs': {profileSessions: () => profiles},
     './project-policy.cjs': {projectPolicy: options => { assert.equal(options.profiles, profiles); return policy; }},
+    './collaboration.cjs': {collaboration: () => { if (collaborationFails) throw Error('no folder'); return team; }},
     './mcp-policy.cjs': {mcpPolicy: options => { assert.equal(options.profiles, profiles); return mcp; }},
   };
   const logs = t.mock.method(console, 'log', () => {});
@@ -240,9 +243,13 @@ test('gateway entry point starts the login listener, receiver and private API ro
   assert.equal(mcp.mock.callCount(), 1);
   assert.equal(policy.mock.callCount(), 1);
   assert.equal(handled.mock.callCount(), 1);
+  assert.equal((await request(handler, '/colaboracion')).status, 206);
+  assert.equal((await request(handler, '/colaboracion/otra')).status, 203);
   assert.equal(listen.mock.callCount(), 3);
   assert.equal(receiver.mock.callCount(), 2);
   assert.ok(logs.mock.calls.some(call => call.arguments[0] === 'Fyso Biz panel API on ' + socket));
+  // It listens to Biz only once the panel API is up.
+  assert.equal(team.start.mock.callCount(), 1);
 
   delete process.env.FYSO_EXT_BIZ_PORT;
   assert.throws(run, /exit 1/);
@@ -258,6 +265,15 @@ test('gateway entry point starts the login listener, receiver and private API ro
   run();
   assert.equal(await completion.promise, 1);
   assert.deepEqual(errors.mock.calls[1].arguments, ['Fyso Biz panel API: bind refused']);
+  assert.equal(team.start.mock.callCount(), 1);
+
+  // Without the collaboration everything else still works.
+  bindError = undefined; collaborationFails = true;
+  run();
+  await new Promise(resolve => setImmediate(resolve));
+  assert.deepEqual(errors.mock.calls[2].arguments, ['Fyso Biz collaboration: not started']);
+  assert.equal((await request(listeners.at(-1), '/colaboracion')).status, 203);
+  assert.equal(team.start.mock.callCount(), 1);
 });
 
 test('private listener rejects a socket bind error', async t => {

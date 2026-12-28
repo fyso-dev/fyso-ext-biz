@@ -41,6 +41,20 @@ test('requires both panel and route permissions for a protected request', async 
   assert.equal(await check(handler, '/api/omb/bots', {method: 'POST'}), 403);
 });
 
+test('the collaboration needs the Biz page, and a frozen project only reads it', async () => {
+  let report = {capabilities: ['app:panel', 'page:extension:biz']};
+  const handler = projectPolicy({env, profiles: {current: () => ({accessToken: 'person'})}, access: {report: async () => report}});
+  const all = () => Promise.all([['/api/ext/biz/colaboracion'], ['/api/ext/biz/colaboracion/estado'], ['/api/ext/biz/colaboracion/eventos'], ['/api/ext/biz/colaboracion', 'POST']]
+    .map(([route, method]) => check(handler, route, {method})));
+  assert.deepEqual(await all(), [204, 204, 204, 204]);
+  assert.equal(await check(handler, '/api/ext/biz/colaboracion/otra'), 403);
+  assert.equal(await check(handler, '/api/ext/biz/colaboracion', {method: 'DELETE'}), 403);
+  report = {capabilities: ['app:panel']};
+  assert.deepEqual(await all(), [403, 403, 403, 403]);
+  report = {capabilities: [], frozen: true};
+  assert.deepEqual(await all(), [204, 204, 204, 403]);
+});
+
 test('a panel session that cannot be read is a retryable 503: not a sign-in redirect, a 403 nor a logout', async () => {
   const unreadable = () => { throw Object.assign(Error('EIO'), {code: 'EIO'}); };
   const handler = projectPolicy({env, profiles: {current: unreadable, revoke: unreadable}});
