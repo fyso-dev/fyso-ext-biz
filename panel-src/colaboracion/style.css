@@ -29,9 +29,22 @@ body { background: var(--fy-surface); color: var(--fy-text); }
 .co-decisions ul { margin-top: 2px; padding-left: 18px; }
 .co-decisions li span { display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; overflow-wrap: anywhere; }
 .co-message { max-width: 94%; display: grid; gap: 2px; justify-items: start; align-self: flex-start; }
-.co-message > div:not(.co-row) { border-radius: var(--fy-radius-lg); padding: 9px 13px; background: var(--fy-surface-2); white-space: pre-line; overflow-wrap: anywhere; }
+/* Who writes: the person of this panel in solid violet at the right; everybody else at the left in their own color, with
+   their initials. A bot has its person's color, a border and a bot's mark. The text color is mixed in to keep names legible. */
+.co-message { --who: var(--fy-mute); --who-soft: var(--fy-surface-2); --who-name: var(--fy-text); }
+.co-message.tone-0 { --who: #0b8a99; } .co-message.tone-1 { --who: #c2620c; } .co-message.tone-2 { --who: #2867d6; }
+.co-message.tone-3 { --who: #c72c6a; } .co-message.tone-4 { --who: #8a6d00; }
+.co-message[class*="tone-"] { --who-soft: color-mix(in srgb, var(--who) 18%, var(--fy-surface)); --who-name: color-mix(in srgb, var(--who) 55%, var(--fy-text)); }
+.co-message.bot:not([class*="tone-"]) { --who: var(--fy-accent); --who-soft: var(--fy-accent-soft); --who-name: var(--fy-on-accent-soft); }
+.co-author { display: flex; align-items: center; gap: 6px; margin-bottom: 2px; font-size: 13px; font-weight: 700; color: var(--who-name); overflow-wrap: anywhere; }
+.co-face { flex-shrink: 0; width: 22px; height: 22px; display: grid; place-items: center; border-radius: var(--fy-radius-pill); background: var(--who); color: #fff; font-size: 10px; line-height: 1; }
+.co-face::before { content: attr(data-initials) / ""; }
+svg.co-face { border-radius: var(--fy-radius-sm, 6px); padding: 2px; fill: none; stroke: currentColor; stroke-width: 1.75; stroke-linecap: round; stroke-linejoin: round; }
+.co-message > div:not(.co-row) { border-radius: var(--fy-radius-lg); padding: 9px 13px; background: var(--who-soft); white-space: pre-line; overflow-wrap: anywhere; }
 .co-message.me { align-self: flex-end; justify-items: end; }
-.co-message.bot > div:not(.co-row) { background: var(--fy-accent-soft); }
+.co-message.me > div:not(.co-row) { background: var(--fy-accent); color: var(--fy-on-accent); }
+.co-message.me summary { color: inherit; }
+.co-message.bot > div:not(.co-row) { border: 1px solid var(--who); }
 .co-message.decided > div:not(.co-row) { box-shadow: inset 0 0 0 2px var(--fy-ok); }
 .co-message .co-link { min-height: 24px; padding: 0; justify-self: inherit; }
 .co-system { text-align: center; color: var(--fy-mute); font-size: 13px; }

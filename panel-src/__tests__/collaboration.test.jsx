@@ -579,7 +579,20 @@ test('a bot signs with its name, and with its person only when the name does not
   serve(page([thread('t1', [signed('bruno', 'Depósito'), signed('bruno', 'Bot de Bruno Díaz'), signed('ana', 'Bot de Ana')])]));
   render(<Collaboration />);
   await open('t1');
-  expect([...document.querySelectorAll('.co-message.bot > .co-note')].map(line => line.textContent)).toEqual(['Depósito, bot de Bruno Díaz', 'Bot de Bruno Díaz', 'Bot de Ana']);
+  expect([...document.querySelectorAll('.co-message.bot > .co-author')].map(line => line.textContent)).toEqual(['Depósito, bot de Bruno Díaz', 'Bot de Bruno Díaz', 'Bot de Ana, tu agente']);
+});
+
+test('each other person has one color of their own, and their bot shares it', async () => {
+  const hilo = thread('t1', [event('mensaje', 'ana'), event('mensaje', 'bruno'), event('mensaje', 'carla'), event('mensaje', 'bruno', { bot: 'Depósito', responde_a: 'e0' }), event('mensaje', 'ana', { bot: 'Ventas', responde_a: 'e1' })], { sala: true, personas: ['ana', 'bruno', 'carla'] });
+  serve(page([hilo]));
+  render(<Collaboration />);
+  await open('t1');
+  const tones = [...document.querySelectorAll('.co-message')].map(m => /tone-\d/.exec(m.className)?.[0]);
+  expect(tones[1]).toBeTruthy();
+  expect(tones).toEqual([undefined, tones[1], tones[2], tones[1], undefined]);
+  expect(tones[2]).not.toBe(tones[1]);
+  expect([...document.querySelectorAll('.co-message.me')]).toHaveLength(1);
+  expect(document.querySelector('.co-message.tone-0 .co-face').dataset.initials).toBe('BD');
 });
 
 test('one name is one person, and a thread says where it stands', () => {

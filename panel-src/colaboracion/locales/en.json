@@ -71,6 +71,7 @@
     "decisions": "Decisions",
     "messages": "Messages",
     "botOf": "{{bot}}, {{name}}'s bot",
+    "botMine": "{{bot}}, your agent",
     "passes": "{{name}}, delegates the task",
     "left": "What is left",
     "summary": "See the summary",

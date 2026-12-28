@@ -71,6 +71,7 @@
     "decisions": "Decisiones",
     "messages": "Mensajes",
     "botOf": "{{bot}}, bot de {{name}}",
+    "botMine": "{{bot}}, tu agente",
     "passes": "{{name}}, delega la tarea",
     "left": "Qué falta",
     "summary": "Ver el resumen",
