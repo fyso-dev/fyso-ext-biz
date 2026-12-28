@@ -24,6 +24,8 @@ function collaboration({env = process.env, biz = client({env}), bots = botsOf({e
       store.setAvailable(snapshot.yo.id);
       for (const d of store.drafts()) if (d.tipo === 'respuesta' && !snapshot.hilos.some(h => h.id === d.hilo)) store.dropDraft(d.id);
       worker.look(snapshot);
+      // The notices name the bot that left a draft, also before any page asks for the list.
+      bots.list().catch(() => {});
       if (news) panel.nudge();
     },
     failed(code, news) {

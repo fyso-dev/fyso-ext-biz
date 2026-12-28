@@ -3,7 +3,7 @@
 //
 // Which event is news for whom is Biz's rule and comes with each one: `aviso` is null, `comun` or `directo` (addressed to
 // this person). Nothing here carries what was said: only a title, a name and how many.
-const DIRECT = {pregunta: 'consulta', posta: 'posta', pedido_bot: 'pedido'};
+const DIRECT = {pregunta: 'consulta', posta: 'posta'};
 const kindOf = e => DIRECT[e.tipo] ?? (e.texto === 'sumada' ? 'sumada' : 'resultado');
 
 /** The news of a thread this person has not read. None from a Biz that sends no `aviso` or no `leido`. */
@@ -14,13 +14,12 @@ const calling = hilo => unread(hilo).filter(e => e.aviso === 'directo' || !hilo.
 const waiting = (hilo, yo) => hilo.cerrado ? [] : hilo.eventos.filter(e => e.estado === 'espera' && e.para === yo);
 
 /** What this person's bots left for them to review, while the page still offers it. */
-function toReview({yo, hilos}, {borradores, respuestas, preparadas}) {
+function toReview({yo, hilos}, {borradores, preparadas}) {
   const open = new Map(hilos.filter(h => !h.cerrado).map(h => [h.id, h]));
   const answering = id => open.has(id) && waiting(open.get(id), yo.id).some(e => e.tipo === 'pregunta');
   const notice = (clave, marca, bot, titulo, hilo) => ({clave, marca, tipo: 'revisar', hilo, titulo, persona: bot ?? null, cuantos: 1});
   return [
     ...borradores.filter(d => !d.hilo || open.has(d.hilo)).map(d => notice(`borrador:${d.id}`, d.id, d.bot, d.titulo, d.hilo ?? null)),
-    ...respuestas.filter(r => r.estado === 'lista' && open.has(r.hilo)).map(r => notice(`respuesta:${r.evento}`, r.en, r.bot, open.get(r.hilo).titulo, r.hilo)),
     ...preparadas.filter(p => p.estado === 'lista' && answering(p.hilo)).map(p => notice(`preparada:${p.hilo}`, p.en, p.bot, open.get(p.hilo).titulo, p.hilo)),
   ];
 }

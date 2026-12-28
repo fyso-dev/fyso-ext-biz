@@ -16,7 +16,7 @@ const {panelHandler} = require('../../extensions/biz/gateway.cjs');
 const LEASE = 15 * 60 * 1000;
 
 async function collaborationBiz(t, {people = {ana: 'Ana', bruno: 'Bruno', carla: 'Carla'}} = {}) {
-  const biz = {threads: new Map(), registered: new Map(), calls: [], streams: new Set(), mode: 'up', streamMode: 'up', connections: 0, held: null, informs: true};
+  const biz = {threads: new Map(), registered: new Set(), calls: [], streams: new Set(), mode: 'up', streamMode: 'up', connections: 0, held: null, informs: true};
   const head = (h, yo) => ({id: h.id, titulo: h.titulo, sala: h.sala, responsable: h.responsable, cerrado: h.cerrado, personas: h.personas, version: h.version, ultimo: h.eventos.length, actualizado: new Date().toISOString(),
     ...(biz.informs && {leido: h.leido[yo] ?? 0, silenciado: h.silenciado.has(yo)})});
   const aviso = (e, yo) => e.de === yo ? null : e.para === yo ? 'directo' : e.tipo === 'sistema' ? null : 'comun';
@@ -35,7 +35,7 @@ async function collaborationBiz(t, {people = {ana: 'Ana', bruno: 'Bruno', carla:
   const eventOf = id => { for (const hilo of biz.threads.values()) { const e = hilo.eventos.find(e => e.id === id); if (e) return [hilo, e]; } throw 'not_found'; };
   const memberOf = (yo, id) => { const hilo = biz.threads.get(id); if (!biz.informs || !hilo?.personas.includes(yo)) throw 'not_found'; return hilo; };
   const actions = {
-    conectar(yo, {bot}) { biz.registered.set(yo, bot); return {ok: true}; },
+    conectar(yo) { biz.registered.add(yo); return {ok: true}; },
     hilos(yo, {ids}) { return {hilos: ids.map(id => biz.threads.get(id)).filter(h => h?.personas.includes(yo)).map(h => ({...head(h, yo), eventos: h.eventos.map(e => biz.informs ? {...e, aviso: aviso(e, yo)} : e)}))}; },
     hilo(yo, d) {
       if (!d.para?.length) throw 'invalid_input';
@@ -52,13 +52,13 @@ async function collaborationBiz(t, {people = {ana: 'Ana', bruno: 'Bruno', carla:
       if (d.responde_a) {
         const [, asked] = eventOf(d.responde_a);
         if (!d.bot) throw 'invalid_input';
-        if (asked.para !== yo || !['ok', 'tomado'].includes(asked.estado)) throw 'pedido_no_disponible';
+        if (asked.de !== yo || !['ok', 'tomado'].includes(asked.estado)) throw 'pedido_no_disponible';
         asked.estado = 'hecho';
       } else { const question = hilo.eventos.find(e => e.tipo === 'pregunta' && e.para === yo && e.estado === 'espera'); if (question) question.estado = 'ok'; }
       biz.add(hilo, yo, 'mensaje', {id: d.id, texto: d.texto, responde_a: d.responde_a ?? null, bot: d.responde_a ? d.bot : null});
       return {ok: true};
     },
-    'pedido-bot'(yo, d) { biz.add(biz.threads.get(d.hilo), yo, 'pedido_bot', {id: d.id, texto: d.texto, para: d.para, estado: d.para === yo ? 'ok' : 'espera'}); return {ok: true}; },
+    'pedido-bot'(yo, d) { biz.add(biz.threads.get(d.hilo), yo, 'pedido_bot', {id: d.id, texto: d.texto, estado: 'ok'}); return {ok: true}; },
     resolver(yo, d) {
       const [hilo, e] = eventOf(d.evento);
       if (e.para !== yo || e.estado !== 'espera') throw 'pedido_no_disponible';
@@ -68,14 +68,14 @@ async function collaborationBiz(t, {people = {ana: 'Ana', bruno: 'Bruno', carla:
     },
     tomar(yo, d) {
       const [hilo, e] = eventOf(d.evento);
-      if (e.para !== yo || !['ok', 'tomado'].includes(e.estado) || (e.estado === 'tomado' && e.entorno !== d.entorno && Date.now() - e.at < LEASE)) return {tomado: false};
+      if (e.tipo !== 'pedido_bot' || e.de !== yo || !['ok', 'tomado'].includes(e.estado) || (e.estado === 'tomado' && e.entorno !== d.entorno && Date.now() - e.at < LEASE)) return {tomado: false};
       Object.assign(e, {estado: 'tomado', entorno: d.entorno, at: Date.now()}); hilo.version++;
       return {tomado: true};
     },
     fallar(yo, d) {
       const [hilo, e] = eventOf(d.evento);
-      if (e.para !== yo || !['ok', 'tomado'].includes(e.estado) || (e.estado === 'tomado' && e.entorno !== d.entorno && Date.now() - e.at < LEASE)) throw 'pedido_no_disponible';
-      e.estado = 'fallido'; biz.add(hilo, yo, 'sistema', {texto: 'pedido_fallido', para: e.de});
+      if (e.tipo !== 'pedido_bot' || e.de !== yo || !['ok', 'tomado'].includes(e.estado) || (e.estado === 'tomado' && e.entorno !== d.entorno && Date.now() - e.at < LEASE)) throw 'pedido_no_disponible';
+      e.estado = 'fallido'; biz.add(hilo, yo, 'sistema', {texto: 'pedido_fallido'});
       return {ok: true};
     },
     decision(yo, d) { const [hilo, e] = eventOf(d.evento); e.decision = d.si; hilo.version++; return {ok: true}; },
@@ -99,7 +99,7 @@ async function collaborationBiz(t, {people = {ana: 'Ana', bruno: 'Bruno', carla:
       res.writeHead(200, {'Content-Type': 'text/event-stream; charset=utf-8'}); res.write('event: cambio\ndata: {}\n\n');
       biz.streams.add(res); res.on('close', () => biz.streams.delete(res)); return;
     }
-    if (route === 'estado') return reply(200, {yo: {id: yo, nombre: people[yo]}, personas: Object.entries(people).map(([id, nombre]) => ({id, nombre, conectada: biz.registered.has(id), bot: biz.registered.get(id) ?? false})), hilos: mine(yo).map(h => head(h, yo))});
+    if (route === 'estado') return reply(200, {yo: {id: yo, nombre: people[yo]}, personas: Object.entries(people).map(([id, nombre]) => ({id, nombre, conectada: biz.registered.has(id)})), hilos: mine(yo).map(h => head(h, yo))});
     if (biz.held?.route === route) await biz.held.until;
     try { const result = actions[route](yo, body); if (!['hilos', 'leer', 'silenciar'].includes(route)) biz.signal(); reply(200, result); } catch (code) {
       if (typeof code !== 'string') throw code;
@@ -165,12 +165,11 @@ async function environment(t, biz, person = 'ana', {omb = fakeOmb(), data = fs.m
   await until(() => biz.registered.has(person) || !e.grant || biz.mode !== 'up', 'registration');
   return e;
 }
-/** A request to Ana's bot that she allowed in `e` (her own needs no permission), with the bot she chose. */
-async function asked(e, biz, hilo, {de = 'bruno', bot} = {}) {
-  const own = de === e.person, request = own ? {id: randomUUID()} : biz.add(hilo, de, 'pedido_bot', {texto: '¿Qué opción conviene?', para: e.person, estado: 'espera'});
-  if (!own) { biz.signal(); await until(async () => (await e.get(`?hilo=${hilo.id}`)).hilos?.some(h => h.eventos.some(x => x.id === request.id)), 'the request'); }
-  assert.deepEqual(await e.post(own ? {accion: 'pedido-bot', id: request.id, hilo: hilo.id, para: e.person, texto: 'Resumí', bot} : {accion: 'resolver', evento: request.id, ok: true, bot}), {ok: true});
-  return own ? hilo.eventos.find(x => x.id === request.id) : request;
+/** What the person of `e` asks one of their own bots in a thread. */
+async function asked(e, hilo, bot) {
+  const id = randomUUID();
+  assert.deepEqual(await e.post({accion: 'pedido-bot', id, hilo: hilo.id, texto: 'Resumí', bot}), {ok: true});
+  return hilo.eventos.find(x => x.id === id);
 }
 
 /** The bots' tools as the MCP process of a conversation has them. */

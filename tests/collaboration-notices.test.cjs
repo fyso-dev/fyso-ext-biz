@@ -2,12 +2,12 @@
 const {test} = require('node:test');
 const assert = require('node:assert/strict');
 const {randomUUID} = require('node:crypto');
-const {collaborationBiz, fakeOmb, environment, asked, until, tools} = require('./helpers/fake-collaboration.cjs');
+const {collaborationBiz, fakeOmb, environment, until, tools} = require('./helpers/fake-collaboration.cjs');
 const {notices} = require('../extensions/biz/collaboration-notices.cjs');
 const {threads} = require('../extensions/biz/collaboration-threads.cjs');
 const {listenPrivate, listenLoopback} = require('../extensions/biz/gateway.cjs');
 
-const nothing = {borradores: [], respuestas: [], preparadas: []};
+const nothing = {borradores: [], preparadas: []};
 let seq = 0;
 const event = (tipo, aviso, more = {}) => ({seq: ++seq, id: `e${seq}`, de: 'bruno', tipo, para: aviso === 'directo' ? 'ana' : null, texto: 'reservado', estado: null, aviso, ...more});
 const thread = (eventos, more = {}) => ({id: 'h', titulo: 'Precio', sala: true, cerrado: false, leido: 0, silenciado: false, eventos, ...more});
@@ -29,13 +29,13 @@ test('what is common goes together by thread, and what is addressed to the perso
 });
 
 test('each kind of direct event has its own name', () => {
-  const kinds = [event('pregunta', 'directo'), event('posta', 'directo'), event('pedido_bot', 'directo'), event('sistema', 'directo', {texto: 'sumada'}),
-    ...['posta_aceptada', 'posta_devuelta', 'pregunta_rechazada', 'pedido_rechazado', 'pedido_fallido', 'algo_nuevo'].map(texto => event('sistema', 'directo', {texto}))];
-  assert.deepEqual(from([thread(kinds)]).avisos.map(a => a.tipo), ['consulta', 'posta', 'pedido', 'sumada', ...Array(6).fill('resultado')]);
+  const kinds = [event('pregunta', 'directo'), event('posta', 'directo'), event('sistema', 'directo', {texto: 'sumada'}),
+    ...['posta_aceptada', 'posta_devuelta', 'pregunta_rechazada', 'algo_nuevo'].map(texto => event('sistema', 'directo', {texto}))];
+  assert.deepEqual(from([thread(kinds)]).avisos.map(a => a.tipo), ['consulta', 'posta', 'sumada', ...Array(4).fill('resultado')]);
 });
 
 test('a muted thread still counts, and notifies only what is addressed to the person', () => {
-  const direct = event('pedido_bot', 'directo'), muted = thread([event('mensaje', 'comun'), direct], {silenciado: true});
+  const direct = event('pregunta', 'directo'), muted = thread([event('mensaje', 'comun'), direct], {silenciado: true});
   assert.deepEqual([from([muted]).pendientes, from([muted]).avisos.map(a => a.clave)], [2, [direct.id]]);
 });
 
@@ -51,16 +51,15 @@ test('what waits for the person counts once, read or not, until it is decided or
 test('what an agent left to review counts while the page still offers it', () => {
   const question = event('pregunta', 'directo', {estado: 'espera'}), hilo = thread([question], {leido: question.seq});
   const local = {borradores: [{id: 'd1', titulo: 'Un borrador', bot: 'Ventas'}, {id: 'd2', titulo: 'Otro', bot: undefined}],
-    respuestas: [{evento: 'p1', hilo: 'h', estado: 'lista', en: '1', bot: 'Ventas'}, {evento: 'p2', hilo: 'h', estado: 'trabajando', en: '1', bot: 'Ventas'}],
     preparadas: [{hilo: 'h', estado: 'lista', en: '2', bot: 'Legales'}]};
   const {pendientes, avisos} = from([hilo], local);
-  assert.equal(pendientes, 5);
+  assert.equal(pendientes, 4);
   assert.deepEqual(avisos.map(a => Object.values(a)), [
     ['borrador:d1', 'd1', 'revisar', null, 'Un borrador', 'Ventas', 1], ['borrador:d2', 'd2', 'revisar', null, 'Otro', null, 1],
-    ['respuesta:p1', '1', 'revisar', 'h', 'Precio', 'Ventas', 1], ['preparada:h', '2', 'revisar', 'h', 'Precio', 'Legales', 1]]);
+    ['preparada:h', '2', 'revisar', 'h', 'Precio', 'Legales', 1]]);
   // Answered from another environment, closed, or gone: nothing left to do with them here.
   const later = {...local, borradores: []};
-  assert.equal(from([{...hilo, eventos: [{...question, estado: 'ok'}]}], later).avisos.length, 1);
+  assert.equal(from([{...hilo, eventos: [{...question, estado: 'ok'}]}], later).avisos.length, 0);
   assert.equal(from([{...hilo, cerrado: true}], later).pendientes, 0);
   assert.equal(from([], later).pendientes, 0);
 });
@@ -105,21 +104,19 @@ test('a thread gives no new notice when nothing new came, and a newer mark when 
   assert.deepEqual([(await avisos(e)).avisos[0].clave, (await avisos(e)).avisos[0].marca], [one.clave, next.id]);
 });
 
-test('drafts, answers to review and prepared answers count with the bot that left them', async t => {
+test('drafts and prepared answers count with the bot that left them', async t => {
   const biz = await collaborationBiz(t), hilo = biz.thread('bruno', ['bruno', 'ana']), e = await environment(t, biz);
   await tools(e, {bot: 'b1', task: 'k'}).prepare({tipo: 'consulta', para: 'Bruno', titulo: 'Borrador', texto: 'reservado', resumen: 'reservado'});
   await tools(e).prepare({tipo: 'consulta', para: 'Bruno', titulo: 'Sin agente', texto: 'q', resumen: 'r'});
+  await until(async () => (await avisos(e)).avisos.some(a => a.persona));
   assert.deepEqual((await avisos(e)).avisos.map(a => [a.tipo, a.hilo, a.titulo, a.persona]).sort((a, b) => a[2].localeCompare(b[2])), [['revisar', null, 'Borrador', 'Bot de Ana'], ['revisar', null, 'Sin agente', null]]);
-  const request = await asked(e, biz, hilo);
-  const review = await until(async () => (await avisos(e)).avisos.find(a => a.clave === `respuesta:${request.id}`));
-  assert.deepEqual([review.tipo, review.hilo, review.persona, review.cuantos], ['revisar', hilo.id, 'Bot de Ana', 1]);
   const question = biz.add(hilo, 'bruno', 'pregunta', {para: 'ana', estado: 'espera'}); biz.signal();
   await until(async () => (await avisos(e)).avisos.some(a => a.clave === question.id));
   await e.post({accion: 'preparar', hilo: hilo.id});
   const prepared = await until(async () => (await avisos(e)).avisos.find(a => a.clave === `preparada:${hilo.id}`));
   assert.equal(prepared.persona, 'Bot de Ana');
-  // Two drafts, the answer to review, the prepared one, the unread request and the question that waits.
-  assert.equal(await pendientes(e), 6);
+  // Two drafts, the prepared answer and the question that waits.
+  assert.equal(await pendientes(e), 4);
   assert.doesNotMatch(JSON.stringify(await avisos(e)), /reservado|La opción B/);
 });
 

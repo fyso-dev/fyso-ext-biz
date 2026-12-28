@@ -7,7 +7,7 @@ import { List } from './List';
 import { addressed, type Draft, type Kind, type Page } from './model';
 import { ThreadView } from './ThreadView';
 
-const ERRORS = ['invalid_input', 'not_found', 'sin_bot', 'no_sos_responsable', 'posta_pendiente', 'hilo_cerrado', 'hilo_lleno', 'persona_desconocida', 'pedido_no_disponible',
+const ERRORS = ['invalid_input', 'not_found', 'no_sos_responsable', 'posta_pendiente', 'hilo_cerrado', 'hilo_lleno', 'persona_desconocida', 'pedido_no_disponible',
   'demasiado_rapido', 'environment_of_another', 'not_connected', 'unsupported', 'unavailable', 'reauthorize_required', 'forbidden', 'bot_unavailable', 'elegir_bot', 'project_frozen'];
 const message = (code:string) => `colab.errors.${ERRORS.includes(code) ? code : 'operation_failed'}`;
 const NOTICE = 8000;

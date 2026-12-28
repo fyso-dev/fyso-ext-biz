@@ -4,7 +4,7 @@ const {origin, store} = require('./auth.cjs');
 const biz = require('./biz.cjs');
 
 /** What Biz answers when it understood the request and says no. Trying the same again changes nothing, except `RETRYABLE`. */
-const REFUSALS = new Set(['invalid_input', 'not_found', 'sin_bot', 'no_sos_responsable', 'posta_pendiente', 'hilo_cerrado', 'hilo_lleno',
+const REFUSALS = new Set(['invalid_input', 'not_found', 'no_sos_responsable', 'posta_pendiente', 'hilo_cerrado', 'hilo_lleno',
   'persona_desconocida', 'pedido_no_disponible', 'demasiado_rapido']);
 const CONNECTION = new Set(['reauthorize_required', 'forbidden']);
 const OPEN_TIMEOUT = 15000, IDLE_TIMEOUT = 90000, REQUEST_TIMEOUT = 20000, MAX_LINE = 16384, GRANT_CHECK = 5000;

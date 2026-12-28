@@ -17,7 +17,7 @@ const draftArgs = {tipo: 'consulta', para: 'Bruno', titulo: 'Precio nuevo', text
 
 test('the person and their bot are registered once, and only that person sees the threads', async t => {
   const biz = await collaborationBiz(t), e = await environment(t, biz);
-  assert.deepEqual(biz.routes('conectar'), [{bot: true}]);
+  assert.deepEqual(biz.routes('conectar'), [{}]);
   biz.thread('bruno', ['bruno', 'ana']); biz.thread('bruno', ['bruno', 'carla']); biz.signal();
   await until(async () => (await e.get()).hilos.length === 1);
   assert.equal((await e.get()).yo.id, 'ana');
@@ -238,47 +238,35 @@ test('a draft with no conversation to return to is sent all the same and answere
   assert.ok(e.stored('entorno.json').id);
 });
 
-test('somebody else\'s request is answered only after the owner reviews it', async t => {
-  const biz = await collaborationBiz(t), hilo = biz.thread('bruno', ['bruno', 'ana']), e = await environment(t, biz);
-  const request = await asked(e, biz, hilo);
-  const review = await until(async () => (await e.get()).respuestas.find(r => r.estado === 'lista'));
-  assert.deepEqual(review, {evento: request.id, hilo: hilo.id, estado: 'lista', bot: 'Bot de Ana', texto: 'La opción B.'});
-  assert.equal(request.estado, 'tomado');
-  assert.deepEqual(biz.routes('mensaje'), []);
-  await e.restart();
-  assert.equal((await until(async () => (await e.get()).respuestas))[0].texto, 'La opción B.');
-  assert.deepEqual(await e.post({accion: 'publicar', evento: request.id, texto: '  '}), {error: 'invalid_input'});
-  assert.deepEqual(await e.post({accion: 'publicar', evento: request.id, texto: 'La B, con descuento.'}), {ok: true});
-  const [message] = biz.routes('mensaje');
-  assert.deepEqual([message.responde_a, message.texto], [request.id, 'La B, con descuento.']);
-  assert.equal(hilo.eventos.at(-1).bot, 'Bot de Ana');
-  assert.deepEqual((await e.get()).respuestas, []);
-  assert.deepEqual(await e.post({accion: 'publicar', evento: request.id, texto: 'otra'}), {error: 'pedido_no_disponible'});
-  assert.equal(e.omb.runs.length, 1);
-});
-
-test('a discarded answer tells the thread there is none and never leaves this environment', async t => {
-  const biz = await collaborationBiz(t), hilo = biz.thread('bruno', ['bruno', 'ana']), e = await environment(t, biz), request = await asked(e, biz, hilo);
-  await until(async () => (await e.get()).respuestas[0]?.estado === 'lista');
-  assert.deepEqual(await e.post({accion: 'no-publicar', evento: request.id}), {ok: true});
-  assert.equal(request.estado, 'fallido');
-  assert.deepEqual(biz.routes('mensaje'), []);
-  assert.ok(!fs.readFileSync(path.join(folder(e.env), 'respuestas.json'), 'utf8').includes('opción'));
-});
-
-test('the owner\'s own mention is published directly, signed through the request', async t => {
-  const biz = await collaborationBiz(t), hilo = biz.thread('ana', ['bruno', 'ana']), e = await environment(t, biz), id = randomUUID();
-  await e.post({accion: 'pedido-bot', id, hilo: hilo.id, para: 'ana', texto: 'Resumí'});
+test('a person asks their own bot, and what it says is published, signed through the request', async t => {
+  const biz = await collaborationBiz(t), hilo = biz.thread('ana', ['bruno', 'ana']), e = await environment(t, biz), request = await asked(e, hilo);
   await until(() => biz.routes('mensaje').length === 1);
-  assert.equal(biz.routes('mensaje')[0].responde_a, id);
+  assert.equal(biz.routes('mensaje')[0].responde_a, request.id);
+  assert.deepEqual([hilo.eventos.at(-1).bot, hilo.eventos.at(-1).texto], ['Bot de Ana', 'La opción B.']);
   await until(async () => !(await e.get()).respuestas.length);
   assert.equal(e.omb.runs.length, 1);
   assert.match(e.omb.runs[0].prompt, /se publica tal cual/);
 });
 
+test('nobody asks anything of somebody else\'s bot', async t => {
+  const biz = await collaborationBiz(t), hilo = biz.thread('bruno', ['bruno', 'ana']), e = await environment(t, biz), id = randomUUID();
+  // Naming another person asks one's own.
+  await e.post({accion: 'pedido-bot', id, hilo: hilo.id, para: 'bruno', texto: 'x'});
+  assert.deepEqual(biz.routes('pedido-bot'), [{id, hilo: hilo.id, texto: 'x'}]);
+  await until(() => hilo.eventos.some(x => x.responde_a === id));
+  // Neither does one of Bruno's, whomever it names, start Ana's bot.
+  const theirs = biz.add(hilo, 'bruno', 'pedido_bot', {texto: 'x', para: 'ana', estado: 'ok'}); biz.signal();
+  await until(async () => (await e.get()).hilos[0].ultimo === hilo.eventos.length);
+  await new Promise(resolve => setTimeout(resolve, 40));
+  assert.equal(e.omb.runs.length, 1);
+  assert.deepEqual(await e.post({accion: 'retomar', evento: theirs.id}), {error: 'pedido_no_disponible'});
+  assert.equal(theirs.estado, 'ok');
+  assert.deepEqual(await e.post({accion: 'pedido-bot', id: 'x', hilo: hilo.id, texto: 'x'}), {error: 'invalid_input'});
+});
+
 test('a run cut by a restart is not repeated: the thread hears there is no answer', async t => {
   const biz = await collaborationBiz(t), hilo = biz.thread('bruno', ['bruno', 'ana']), omb = fakeOmb({answer: () => new Promise(() => {})}), e = await environment(t, biz, 'ana', {omb});
-  const request = await asked(e, biz, hilo);
+  const request = await asked(e, hilo);
   await until(() => omb.runs.length === 1);
   assert.equal((await e.get()).respuestas[0].estado, 'trabajando');
   await e.restart();
@@ -289,12 +277,12 @@ test('a run cut by a restart is not repeated: the thread hears there is no answe
 
 test('a bot that fails is said once, and an answer Biz could not take is sent again without running twice', async t => {
   const biz = await collaborationBiz(t), hilo = biz.thread('ana', ['bruno', 'ana']), omb = fakeOmb({answer: () => { throw Error('boom'); }}), e = await environment(t, biz, 'ana', {omb});
-  const failed = await asked(e, biz, hilo);
+  const failed = await asked(e, hilo);
   await until(() => failed.estado === 'fallido');
   assert.equal(biz.routes('fallar').length, 1);
   omb.answer = 'Listo.';
   let release; biz.held = {route: 'mensaje', until: new Promise(resolve => { release = resolve; })};
-  const own = await asked(e, biz, hilo, {de: 'ana'});
+  const own = await asked(e, hilo);
   await until(() => biz.routes('mensaje').length === 1);
   assert.equal(e.stored('respuestas.json')[own.id].estado, 'publicando');
   await e.restart(); release(); biz.held = null;
@@ -304,50 +292,42 @@ test('a bot that fails is said once, and an answer Biz could not take is sent ag
   assert.equal(hilo.eventos.filter(x => x.tipo === 'mensaje').length, 1);
 });
 
-test('the environment where the request was allowed answers, and another one takes over only what was left', async t => {
+test('the environment where the bot was mentioned answers, and another one takes over only what was left', async t => {
   const biz = await collaborationBiz(t), hilo = biz.thread('bruno', ['bruno', 'ana']), laptop = {id: 'b9', name: 'Ventas'};
-  const one = await environment(t, biz), two = await environment(t, biz, 'ana', {omb: fakeOmb({bots: [laptop, {id: 'b8', name: 'Legales'}]})});
-  const request = await asked(one, biz, hilo);
-  await until(async () => (await one.get()).respuestas[0]?.estado === 'lista');
+  const one = await environment(t, biz, 'ana', {omb: fakeOmb({answer: () => new Promise(() => {})})}), two = await environment(t, biz, 'ana', {omb: fakeOmb({bots: [laptop, {id: 'b8', name: 'Legales'}]})});
+  const request = await asked(one, hilo);
+  await until(async () => request.estado === 'tomado' && one.omb.runs.length === 1);
+  await until(async () => (await two.get()).hilos[0].eventos.some(e => e.id === request.id));
   await new Promise(resolve => setTimeout(resolve, 60));
-  assert.deepEqual([one.omb.runs.length, two.omb.runs.length], [1, 0]);
+  assert.equal(two.omb.runs.length, 0);
   assert.deepEqual((await two.get()).respuestas, []);
   assert.deepEqual(await two.post({accion: 'retomar', evento: request.id}), {error: 'elegir_bot'});
   assert.deepEqual(await two.post({accion: 'retomar', evento: request.id, bot: 'b9'}), {error: 'pedido_no_disponible'});
   request.at -= 16 * 60 * 1000;
   assert.deepEqual(await two.post({accion: 'retomar', evento: request.id, bot: 'b9'}), {ok: true});
-  await until(async () => (await two.get()).respuestas[0]?.estado === 'lista');
-  assert.equal(two.omb.runs[0].bot, 'b9');
-  assert.deepEqual(await two.post({accion: 'publicar', evento: request.id, texto: 'Desde acá'}), {ok: true});
-  assert.equal(hilo.eventos.at(-1).bot, 'Ventas');
-  const left = biz.add(hilo, 'bruno', 'pedido_bot', {texto: 'x', para: 'ana', estado: 'tomado', entorno: 'gone', at: Date.now()}); biz.signal();
+  await until(() => request.estado === 'hecho');
+  assert.deepEqual([two.omb.runs[0].bot, hilo.eventos.at(-1).bot], ['b9', 'Ventas']);
+  const left = biz.add(hilo, 'ana', 'pedido_bot', {texto: 'x', estado: 'tomado', entorno: 'gone', at: Date.now()}); biz.signal();
   await until(async () => (await one.get()).hilos[0].eventos.some(e => e.id === left.id));
   assert.deepEqual(await one.post({accion: 'soltar', evento: left.id}), {error: 'pedido_no_disponible'});
   left.at -= 16 * 60 * 1000;
   assert.deepEqual(await one.post({accion: 'soltar', evento: left.id}), {ok: true});
   assert.equal(left.estado, 'fallido');
-  await until(async () => !(await one.get()).respuestas.length);
   assert.equal(hilo.eventos.filter(x => x.tipo === 'mensaje').length, 1);
 });
 
 test('with several bots the person chooses one each time, and it is the one that works and signs', async t => {
   const omb = fakeOmb({bots: [{id: 'v', name: 'Ventas'}, {id: 'd', name: 'Desarrollo'}]});
   const biz = await collaborationBiz(t), hilo = biz.thread('bruno', ['bruno', 'ana']), e = await environment(t, biz, 'ana', {omb});
-  const request = biz.add(hilo, 'bruno', 'pedido_bot', {texto: 'x', para: 'ana', estado: 'espera'}); biz.signal();
-  const before = await until(async () => { const p = await e.get(); return p.hilos[0]?.eventos.length === 1 && p.bots.length && p; });
+  const before = await until(async () => { const p = await e.get(); return p.hilos.length && p.bots.length && p; });
   assert.deepEqual([before.bots, before.usados], [[{id: 'v', nombre: 'Ventas'}, {id: 'd', nombre: 'Desarrollo'}], {}]);
-  for (const bot of [undefined, 'otro']) assert.deepEqual(await e.post({accion: 'resolver', evento: request.id, ok: true, bot}), {error: 'elegir_bot'});
-  assert.equal(request.estado, 'espera');
-  assert.deepEqual(await e.post({accion: 'resolver', evento: request.id, ok: true, bot: 'd'}), {ok: true});
-  const review = await until(async () => (await e.get()).respuestas.find(r => r.estado === 'lista'));
-  assert.equal(review.bot, 'Desarrollo');
-  assert.deepEqual((await e.get()).usados, {[hilo.id]: 'd'});
-  await e.post({accion: 'publicar', evento: request.id, texto: 'ok'});
-  assert.equal(hilo.eventos.at(-1).bot, 'Desarrollo');
+  for (const bot of [undefined, 'otro']) assert.deepEqual(await e.post({accion: 'pedido-bot', id: randomUUID(), hilo: hilo.id, texto: 'x', bot}), {error: 'elegir_bot'});
+  assert.deepEqual(biz.routes('pedido-bot'), []);
   // Two at a time in one thread, each with its own.
-  const [one, two] = [await asked(e, biz, hilo, {de: 'ana', bot: 'v'}), await asked(e, biz, hilo, {de: 'ana', bot: 'd'})];
+  const [one, two] = [await asked(e, hilo, 'v'), await asked(e, hilo, 'd')];
   await until(() => one.estado === 'hecho' && two.estado === 'hecho');
   assert.deepEqual([one, two].map(x => hilo.eventos.find(m => m.responde_a === x.id).bot), ['Ventas', 'Desarrollo']);
+  assert.deepEqual((await e.get()).usados, {[hilo.id]: 'd'});
   const pass = biz.add(hilo, 'bruno', 'posta', {texto: 'Hecho', para: 'ana', estado: 'espera'}); biz.signal();
   await until(async () => (await e.get()).hilos[0].eventos.some(x => x.id === pass.id));
   assert.deepEqual(await e.post({accion: 'resolver', evento: pass.id, ok: true}), {error: 'elegir_bot'});
@@ -355,41 +335,41 @@ test('with several bots the person chooses one each time, and it is the one that
   assert.deepEqual(await e.post({accion: 'preparar', hilo: hilo.id}), {error: 'elegir_bot'});
   await e.post({accion: 'preparar', hilo: hilo.id, bot: 'v'});
   assert.equal((await e.post({accion: 'resolver', evento: pass.id, ok: true, bot: 'v'})).ok, true);
-  assert.deepEqual(omb.runs.map(r => r.bot), ['d', 'v', 'd', 'v', 'v']);
+  assert.deepEqual(omb.runs.map(r => r.bot).sort(), ['d', 'v', 'v', 'v']);
   // What Biz hears before an answer never names them.
-  assert.deepEqual(biz.routes('conectar'), [{bot: true}]);
-  assert.doesNotMatch(JSON.stringify([biz.routes('resolver'), biz.routes('pedido-bot'), biz.routes('tomar')]), /"bot"/);
+  assert.doesNotMatch(JSON.stringify([biz.routes('conectar'), biz.routes('resolver'), biz.routes('pedido-bot'), biz.routes('tomar')]), /"bot"/);
 });
 
-test('a request allowed just before a restart is still answered, by the bot chosen for it', async t => {
+test('a request made just before a restart is still answered, by the bot chosen for it', async t => {
   const omb = fakeOmb({bots: [{id: 'v', name: 'Ventas'}, {id: 'd', name: 'Desarrollo'}]});
   const biz = await collaborationBiz(t), hilo = biz.thread('bruno', ['bruno', 'ana']), e = await environment(t, biz, 'ana', {omb});
   // Biz never answers the first gateway, which is gone by then.
   biz.held = {route: 'tomar', until: new Promise(() => {})};
-  await asked(e, biz, hilo, {bot: 'd'});
+  await asked(e, hilo, 'd');
   await until(() => biz.routes('tomar').length === 1);
   biz.held = null; await e.restart();
-  await until(async () => (await e.get()).respuestas?.[0]?.estado === 'lista');
-  assert.deepEqual(omb.runs.map(r => r.bot), ['d']);
+  await until(() => biz.routes('mensaje').length === 1);
+  assert.deepEqual([omb.runs.map(r => r.bot), hilo.eventos.at(-1).bot], [['d'], 'Desarrollo']);
 });
 
 test('a closed thread is left alone, and a few bots at most work at once', async t => {
-  const biz = await collaborationBiz(t), closed = biz.thread('bruno', ['bruno', 'ana'], {cerrado: true});
+  const biz = await collaborationBiz(t), closed = biz.thread('bruno', ['bruno', 'ana']);
   let active = 0, most = 0, go;
   const all = new Promise(resolve => { go = resolve; });
   const omb = fakeOmb({answer: async () => { active++; most = Math.max(most, active); await all; await new Promise(resolve => setTimeout(resolve, 5)); active--; return 'ok'; }});
   const e = await environment(t, biz, 'ana', {omb});
-  const left = biz.add(closed, 'bruno', 'pedido_bot', {texto: 'x', para: 'ana', estado: 'espera'}); closed.cerrado = false; biz.signal();
-  await until(async () => (await e.get()).hilos.some(h => h.id === closed.id && h.eventos.length));
-  // It closes while the permission is on its way.
-  let release; biz.held = {route: 'resolver', until: new Promise(resolve => { release = resolve; })};
-  const allowing = e.post({accion: 'resolver', evento: left.id, ok: true});
-  await until(() => biz.routes('resolver').length === 1);
-  closed.cerrado = true; release(); biz.held = null; await allowing;
-  for (let i = 0; i < 5; i++) await asked(e, biz, biz.thread('bruno', ['bruno', 'ana']));
+  await until(async () => (await e.get()).hilos.some(h => h.id === closed.id));
+  // It closes while the request is on its way.
+  let release; biz.held = {route: 'pedido-bot', until: new Promise(resolve => { release = resolve; })};
+  const asking = asked(e, closed);
+  await until(() => biz.routes('pedido-bot').length === 1);
+  closed.cerrado = true; release(); biz.held = null;
+  const left = await asking, threads = Array.from({length: 5}, () => biz.thread('bruno', ['bruno', 'ana'])); biz.signal();
+  await until(async () => (await e.get()).hilos.length === 6);
+  for (const hilo of threads) await asked(e, hilo);
   assert.equal((await e.get()).respuestas.length, 5);
   go();
-  await until(async () => (await e.get()).respuestas.filter(r => r.estado === 'lista').length === 5);
+  await until(() => biz.routes('mensaje').length === 5);
   assert.equal(most, 2);
   assert.equal(left.estado, 'ok');
 });
@@ -397,13 +377,12 @@ test('a closed thread is left alone, and a few bots at most work at once', async
 test('a frozen project neither writes nor lets its bot work', async t => {
   let frozen = false;
   const biz = await collaborationBiz(t), hilo = biz.thread('bruno', ['bruno', 'ana']), e = await environment(t, biz, 'ana', {frozen: () => frozen});
-  const request = biz.add(hilo, 'bruno', 'pedido_bot', {texto: 'x', para: 'ana', estado: 'espera'}); biz.signal();
-  await until(async () => (await e.get()).hilos[0].eventos.length === 1);
-  let release; biz.held = {route: 'resolver', until: new Promise(resolve => { release = resolve; })};
-  const allowing = e.post({accion: 'resolver', evento: request.id, ok: true});
-  await until(() => biz.routes('resolver').length === 1);
-  frozen = true; release(); biz.held = null; await allowing;
-  assert.equal(request.estado, 'ok');
+  await until(async () => (await e.get()).hilos.length === 1);
+  let release; biz.held = {route: 'pedido-bot', until: new Promise(resolve => { release = resolve; })};
+  const asking = asked(e, hilo);
+  await until(() => biz.routes('pedido-bot').length === 1);
+  frozen = true; release(); biz.held = null;
+  assert.equal((await asking).estado, 'ok');
   assert.deepEqual(await e.post({accion: 'mensaje', id: randomUUID(), hilo: hilo.id, texto: 'x'}), {error: 'project_frozen'});
   assert.equal(e.omb.runs.length, 0);
   assert.deepEqual(biz.routes('tomar'), []);
@@ -480,7 +459,7 @@ test('what was read as one person is never shown or written as the next one', as
 test('an answer the bot finished for the previous person is dropped', async t => {
   let finish;
   const biz = await collaborationBiz(t), hilo = biz.thread('bruno', ['bruno', 'ana']), omb = fakeOmb({answer: () => new Promise(resolve => { finish = resolve; })}), e = await environment(t, biz, 'ana', {omb});
-  await asked(e, biz, hilo);
+  await asked(e, hilo);
   await until(() => finish);
   e.grant = {oauth: true, token: 'carla'};
   await until(async () => (await e.get('', 'carla')).yo?.id === 'carla');
@@ -495,14 +474,14 @@ test('freezing the project stops a job at its next step', async t => {
   let frozen = false, finish;
   const biz = await collaborationBiz(t), hilo = biz.thread('ana', ['bruno', 'ana']), omb = fakeOmb({answer: () => new Promise(resolve => { finish = resolve; })}), e = await environment(t, biz, 'ana', {omb, frozen: () => frozen});
   let release; biz.held = {route: 'tomar', until: new Promise(resolve => { release = resolve; })};
-  const cut = await asked(e, biz, hilo, {de: 'ana'});
+  const cut = await asked(e, hilo);
   await until(() => biz.routes('tomar').length === 1);
   frozen = true; release(); biz.held = null;
   await new Promise(resolve => setTimeout(resolve, 40));
   assert.equal(omb.runs.length, 0);
   frozen = false; biz.signal();
   await until(() => cut.estado === 'fallido');
-  const done = await asked(e, biz, hilo, {de: 'ana'});
+  const done = await asked(e, hilo);
   await until(() => finish);
   frozen = true; finish('Listo.');
   await until(() => e.stored('respuestas.json')[done.id]?.estado === 'publicando');
@@ -515,7 +494,7 @@ test('freezing the project stops a job at its next step', async t => {
 test('a job that failed and has nothing left to do does not keep the gateway awake', async t => {
   const {worker} = require('../extensions/biz/collaboration-worker.cjs');
   let looks = 0;
-  const event = {id: randomUUID(), tipo: 'pedido_bot', para: 'ana', de: 'ana', estado: 'ok', seq: 1}, snapshot = {yo: {id: 'ana'}, personas: [], hilos: [{id: 'h', eventos: [event]}]};
+  const event = {id: randomUUID(), tipo: 'pedido_bot', de: 'ana', estado: 'ok', seq: 1}, snapshot = {yo: {id: 'ana'}, personas: [], hilos: [{id: 'h', eventos: [event]}]};
   const records = new Map();
   const w = worker({retry: 5, log() {}, frozen: () => { looks++; return false; }, bots: {list: async () => []}, write: async route => { if (route === 'tomar') throw Error('unavailable'); return {}; },
     store: {environment: 'x', origins: new Map(), chosen: new Map([[event.id, {hilo: 'h', bot: {id: 'b', name: 'B'}}]]), answers: {get: id => records.get(id), set: (id, v) => v ? records.set(id, v) : records.delete(id), entries: () => [...records], full: () => false}}});
@@ -582,31 +561,29 @@ test('a mentioned bot keeps one conversation per thread, and starts another when
   const biz = await collaborationBiz(t), hilo = biz.thread('ana', ['bruno', 'ana']), e = await environment(t, biz);
   biz.add(hilo, 'bruno', 'mensaje', {texto: 'Costó 10'});
   const done = count => until(() => biz.routes('mensaje').length === count);
-  await asked(e, biz, hilo, {de: 'ana'}); await done(1);
+  await asked(e, hilo); await done(1);
   biz.add(hilo, 'bruno', 'mensaje', {texto: 'Ahora 12'}); biz.signal();
-  await asked(e, biz, hilo, {de: 'ana'}); await done(2);
+  await asked(e, hilo); await done(2);
   assert.deepEqual(e.omb.runs.map(run => run.task), [undefined, 't1']);
   assert.match(e.omb.runs[0].prompt, /Costó 10/);
   assert.match(e.omb.runs[1].prompt, /Ahora 12/); assert.doesNotMatch(e.omb.runs[1].prompt, /Costó 10/);
   // None of those conversations is offered to follow a thread in.
   assert.deepEqual((await e.get()).conversaciones, []);
 
-  const review = async body => { const request = await asked(e, biz, hilo); await until(async () => (await e.get()).respuestas[0]?.estado === 'lista'); await e.post({evento: request.id, ...body}); };
-  await review({accion: 'publicar', texto: 'La opción B.'});
-  await review({accion: 'no-publicar'});
-  await review({accion: 'publicar', texto: 'Corregida'});
-  await asked(e, biz, hilo, {de: 'ana'}); await done(5);
-  assert.deepEqual(e.omb.runs.slice(2).map(run => run.task), ['t1', 't1', undefined, undefined]);
+  // After a run that failed, the next one starts clean.
+  e.omb.answer = () => { throw Error('boom'); }; await asked(e, hilo); await until(() => biz.routes('fallar').length === 1);
+  e.omb.answer = 'Listo.'; await asked(e, hilo); await done(3);
+  assert.deepEqual(e.omb.runs.slice(2).map(run => run.task), ['t1', undefined]);
   // One the person deleted in OpenMausBot is not written to.
   e.omb.tasks.length = 0;
-  await asked(e, biz, hilo, {de: 'ana'}); await done(6);
+  await asked(e, hilo); await done(4);
   assert.equal(e.omb.runs.at(-1).task, undefined);
 });
 
 test('two mentions of one bot in a thread wait for each other', async t => {
   const biz = await collaborationBiz(t), hilo = biz.thread('ana', ['bruno', 'ana']), free = [], omb = fakeOmb({answer: () => new Promise(resolve => free.push(() => resolve('Sí')))});
   const e = await environment(t, biz, 'ana', {omb});
-  await asked(e, biz, hilo, {de: 'ana'}); await asked(e, biz, hilo, {de: 'ana'});
+  await asked(e, hilo); await asked(e, hilo);
   await until(() => free.length === 1); await new Promise(resolve => setTimeout(resolve, 40));
   assert.equal(omb.runs.length, 1);
   free[0](); await until(() => free.length === 2); free[1]();
@@ -649,7 +626,7 @@ test('while a bot answers for everybody in a thread, no other thread can be read
   const biz = await collaborationBiz(t), omb = fakeOmb({answer: () => new Promise(() => {})}), e = await environment(t, biz, 'ana', {omb});
   const open = await shared(e, biz, {titulo: 'Abierto'}, ['mensaje', {texto: 'hola'}]), secret = await shared(e, biz, {titulo: 'Sueldos'}, ['mensaje', {texto: 'reservado'}]);
   await e.post({accion: 'unir', hilo: secret.id, bot: 'b1', task: 'k1'});
-  await asked(e, biz, open, {de: 'ana'});
+  await asked(e, open);
   await until(() => omb.runs.length === 2);
   for (const other of [null, {bot: 'b1', task: 't2'}, {bot: 'b9', task: 'x'}]) {
     const {read} = tools(e, other), listed = (await read({})).text;
@@ -747,7 +724,7 @@ test('drafts are private, bounded and checked', () => {
   if (process.platform !== 'win32') for (const name of fs.readdirSync(drafts)) assert.equal(fs.statSync(path.join(drafts, name)).mode & 0o777, 0o600);
 });
 
-test('one bot needs no choosing, several do, and none is said as none', async t => {
+test('one bot needs no choosing, several do, and none is said as none', async () => {
   const omb = fakeOmb({bots: [{id: 'x', name: 'Uno\nDos'}]}), env = {FYSO_OMB_PORT: '6111'}, own = () => bots({env, exec: omb.exec});
   assert.deepEqual(await own().pick(), {id: 'x', name: 'Uno Dos'});
   omb.bots = [...omb.bots, {id: 'y', name: 'Tres'}];
@@ -764,9 +741,6 @@ test('one bot needs no choosing, several do, and none is said as none', async t 
   await assert.rejects(own().pick(), {message: 'bot_unavailable'});
   omb.bots = null;
   await assert.rejects(own().list(), {message: 'bot_unavailable'});
-  const biz = await collaborationBiz(t);
-  await environment(t, biz, 'ana', {omb: fakeOmb({bots: []})});
-  assert.deepEqual(biz.routes('conectar'), [{bot: false}]);
 });
 
 test('the CLI always gets this project\'s port, and never runs without one', async t => {

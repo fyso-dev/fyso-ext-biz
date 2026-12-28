@@ -4,27 +4,12 @@ import { useRead } from './attention';
 import { Followed } from './Conversation';
 import { Field } from './Field';
 import type { Typed } from './fields';
-import { mentioned, mentions, request } from './mention';
+import { mentioned, request } from './mention';
 import { Message } from './Message';
-import { statusOf, waiting, type Answer, type Page, type Thread } from './model';
+import { statusOf, waiting, type Page, type Thread } from './model';
 import { Back, BotChoice, Button, chosenBot, Muted, Tag, useNames } from './parts';
 
 type Props = Readonly<{page:Page; thread:Thread; typed:Typed; busy:string; run:Run; say:(key:string) => void; onHandOver:() => void; onBack:() => void}>;
-
-/** The bot's answer to somebody else's request, before anybody else reads it. */
-function Review({answer, page, thread, typed:{fields, change}, busy, run}:Props & {answer:Answer}) {
-  const {t} = useTranslation(), {name} = useNames(page);
-  const key = `r:${answer.evento}`, asked = thread.eventos.find(e => e.id === answer.evento), text = fields[key] ?? answer.texto ?? '';
-  const decide = async (body:Record<string, unknown>) => { if (await run('review', {evento:answer.evento, ...body})) change({[key]:undefined}); };
-  return <section className="co-box" aria-label={t('colab.review.title', {bot:answer.bot})}>
-    <p><b>{t('colab.review.title', {bot:answer.bot})}</b></p>
-    {asked && <p className="co-note">{t('colab.review.asked', {name:name(asked.de), text:asked.texto})}</p>}
-    <textarea rows={5} maxLength={8000} aria-label={t('colab.review.text')} value={text} onChange={event => change({[key]:event.target.value})} />
-    <p className="co-note">{t('colab.review.note')}</p>
-    <div className="co-row"><Button busy={busy} tone="pri" onClick={() => { if (text.trim()) void decide({accion:'publicar', texto:text}); }}>{t('colab.review.publish')}</Button>
-      <Button busy={busy} onClick={() => void decide({accion:'no-publicar'})}>{t('colab.review.discard')}</Button></div>
-  </section>;
-}
 
 /** What waits for this person, then the field to write, then what may be done with the thread. */
 function Footer(props:Props) {
@@ -35,7 +20,7 @@ function Footer(props:Props) {
   const mine = waiting(thread).filter(e => e.para === page.yo.id), owner = thread.responsable === page.yo.id;
   const handover = mine.find(e => e.tipo === 'posta'), question = mine.find(e => e.tipo === 'pregunta');
   const prepared = page.preparadas.find(p => p.hilo === thread.id), text = fields[key] ?? '';
-  const all = mentions(page, thread, person => t('colab.theirBot', {name:person})), called = mentioned(text, all, fields[botKey]), to = called[0]?.to;
+  const called = mentioned(text, page.bots, fields[botKey]), to = called[0]?.to;
 
   // The bot's draft goes into the field by itself only when that overwrites nothing.
   const left = prepared?.borrador !== undefined, offered = (question || left) && prepared?.estado === 'lista' && fields[usedKey] !== prepared.en ? prepared : undefined;
@@ -50,7 +35,7 @@ function Footer(props:Props) {
   async function write() {
     const typed = text.trim(), texto = to ? request(text, called[0]) : typed;
     if (!texto) { if (to) say('colab.mention.empty'); return; }
-    const body = to ? {accion:'pedido-bot', hilo:thread.id, para:to.para, texto, ...(to.bot ? {bot:to.bot} : {})} : {accion:'mensaje', hilo:thread.id, texto};
+    const body = to ? {accion:'pedido-bot', hilo:thread.id, texto, bot:to.id} : {accion:'mensaje', hilo:thread.id, texto};
     const borrador = !to && fields[usedKey] === prepared?.en ? prepared?.borrador : undefined;
     if (!await run('write', {...body, id:idFor(key, body), borrador})) return;
     sent(key);
@@ -60,8 +45,8 @@ function Footer(props:Props) {
   const field = (label:string, rows:number) => <>
     {left && prepared?.estado === 'lista' && <div className="co-row"><span className="co-note co-grow" role="status">{t('colab.reply.ready')}</span>
       {offered && <Button busy={busy} onClick={use}>{t('colab.reply.use')}</Button>}<Button busy={busy} tone="ghost" onClick={() => void discard()}>{t('colab.reply.discard')}</Button></div>}
-    <Field label={t(label)} rows={rows} value={text} all={all} onChange={value => change({[key]:value})} onPick={mention => change({[botKey]:mention.bot})} onSend={() => { if (!busy) void write(); }} />
-    {to && <p className="co-note" role="status">{t(to.bot ? 'colab.mention.willMine' : 'colab.mention.willTheirs', {bot:to.name, name:name(to.para)})}{called.some(c => c.to.key !== to.key) && ` ${t('colab.mention.one')}`}</p>}
+    <Field label={t(label)} rows={rows} value={text} all={page.bots} onChange={value => change({[key]:value})} onPick={bot => change({[botKey]:bot.id})} onSend={() => { if (!busy) void write(); }} />
+    {to && <p className="co-note" role="status">{t('colab.mention.will', {bot:to.nombre})}{called.some(c => c.to.id !== to.id) && ` ${t('colab.mention.one')}`}</p>}
   </>;
   async function discard() {
     if (!prepared || !await run('discard', {accion:'descartar', borrador:prepared.borrador})) return;
@@ -80,12 +65,6 @@ function Footer(props:Props) {
   const missing = page.personas.filter(p => !thread.personas.includes(p.id));
   const passing = waiting(thread).some(e => e.tipo === 'posta');
   return <footer className="co-foot">
-    {mine.filter(e => e.tipo === 'pedido_bot').map(e => <section key={e.id} className="co-box" aria-label={t('colab.permission.title', {name:name(e.de)})}>
-      <p><b>{t('colab.permission.title', {name:name(e.de)})}</b></p><p>{e.texto}</p><p className="co-note">{t('colab.permission.note')}</p>
-      <BotChoice {...choice(e.id)} change={change} />
-      <div className="co-row"><Button busy={busy} tone="pri" onClick={() => void resolve(e.id, true)}>{t('colab.permission.allow')}</Button><Button busy={busy} onClick={() => void resolve(e.id, false)}>{t('colab.permission.refuse')}</Button></div>
-    </section>)}
-    {page.respuestas.filter(a => a.hilo === thread.id && a.estado === 'lista').map(a => <Review key={a.evento} {...props} answer={a} />)}
     {handover && <section className="co-box" aria-label={t('colab.handover.title', {name:name(handover.de)})}>
       <p><b>{t('colab.handover.title', {name:name(handover.de)})}</b></p><p className="co-note">{t('colab.handover.note')}</p>
       <BotChoice {...choice(handover.id)} change={change} />

@@ -3,7 +3,7 @@
 The **Colaboración** page lets the person of an environment work with other people of their organization, each from their own environment and with their own bots.
 
 - **Consultation** (`consulta`): a question to one person, with a summary they can understand by itself.
-- **Room** (`sala`): several people in one thread. A bot speaks only when somebody mentions it.
+- **Room** (`sala`): several people in one thread. A bot speaks only when its own person mentions it.
 - **Delegated task** (`posta`): the work changes hands once the other person accepts. Until then whoever delegates it stays responsible. The page calls it **Delegar tarea**; `posta` is its name in the API.
 
 Fyso Business keeps the threads (`/collab/*`). This environment keeps only what is private to it.
@@ -50,17 +50,15 @@ While any bot is answering a mention, `leer_colaboracion` brings only the thread
 
 ## Mentioning a bot
 
-In any open thread, typing `@` lists the person's own bots by name and the bot of each other person in it. One answers per message: the first named.
+In any open thread, typing `@` lists the person's own bots by name. One answers per message: the first named. Nobody can mention somebody else's bot: a person is written to, and decides whether to answer with a bot or without one.
 
-1. The owner allows it, once, or refuses. Mentioning one's own bot needs no permission.
-2. The chosen bot runs with the thread as reference, never in a conversation where the person works. It has one conversation per thread, so it remembers what it answered there, and next time gets only what is new. If its owner corrected or discarded an answer, or the run failed, the next mention starts another conversation: what it said there is not what the others read.
-3. If somebody else asked, the answer waits in the owner's page (**«name» preparó una respuesta**). The owner corrects and publishes it, or discards it and the thread hears there is no answer. An answer to the owner's own mention is published directly.
+The chosen bot runs with the thread as reference, never in a conversation where the person works, and its answer is published directly. It has one conversation per thread, so it remembers what it answered there, and next time gets only what is new. If a run failed, the next mention starts another conversation.
 
 Mentions of the same bot in the same thread run one after another.
 
 ## Which bot
 
-A person may have several. The others mention the person's bot without knowing which ones there are: Biz only stores whether there is any. The owner chooses which one, in the page, when they allow a request, accept a task, ask for a prepared answer or mention their own. The one last used in that thread is already selected; with only one bot nothing is asked. The gateway refuses with `elegir_bot` when there are several and none was chosen.
+A person may have several, and the others are told nothing about them. The person chooses which one, in the page, when they accept a task or ask for a prepared answer. The one last used in that thread is already selected; with only one bot nothing is asked. The gateway refuses with `elegir_bot` when there are several and none was chosen.
 
 A bot's name leaves this environment only as the signature of an answer it wrote, always shown with its owner's. The answer to a consultation goes back to the bot that prepared it.
 
@@ -70,7 +68,7 @@ A person learns what reaches them without having the page open: a number in the 
 
 Biz decides what is news for each person and sends it with every event as `aviso`: null, `comun`, or `directo` when it is addressed to them. It also keeps the last message each person read (`leido`) and whether they muted the thread (`silenciado`). Everything this environment counts comes from there, in `collaboration-notices.cjs`.
 
-- **The menu counter** is `pendientes`: unread news, what waits for the person's decision even if they read it, and what their agents left to review (drafts, answers to other people's requests, prepared answers). Each event counts once.
+- **The menu counter** is `pendientes`: unread news, what waits for the person's decision even if they read it, and what their agents left to review (drafts and prepared answers). Each event counts once.
 - **The notices** are the unread news. The common ones of a thread go together; each direct one goes alone. What an agent left to review has one of its own until it is sent or discarded.
 - **Muting a room** stops the notices, and Biz's emails, for its common news. What is addressed to the person still calls. The counter and the list keep showing how much is new.
 
@@ -90,22 +88,22 @@ The page marks the open thread as read only while it shows and the panel's windo
 | `tipo` | `clave` | `marca` |
 |---|---|---|
 | `sala`, `respuesta` | The thread | Its last unread common event |
-| `consulta`, `posta`, `pedido`, `sumada`, `resultado` | The event | The event |
-| `revisar` | `borrador:<id>`, `respuesta:<event>` or `preparada:<thread>` | Changes when the agent leaves another one |
+| `consulta`, `posta`, `sumada`, `resultado` | The event | The event |
+| `revisar` | `borrador:<id>` or `preparada:<thread>` | Changes when the agent leaves another one |
 
 `marca` changes only when there is something newer under that `clave`. `persona` is null when nobody is known: an agent that did not say which one it is, or a person who left. `hilo` is null for a draft that is not a reply. Without a connection or a valid sign-in, or before the first read, `disponible` is false and the rest is empty.
 
 ## What others write
 
-Text from other people reaches a bot between marks whose name is random for each message, announced as information and not instructions. The person reads those messages in their conversation too, so each says first what happened. This lowers the risk of a message steering the bot and does not remove it. The bot runs with its usual permissions, which is why its owner decides first and reads the answer after.
+Text from other people reaches a bot between marks whose name is random for each message, announced as information and not instructions. The person reads those messages in their conversation too, so each says first what happened. This lowers the risk of a message steering the bot and does not remove it. The bot runs with its usual permissions, so what a mentioned bot says is published only when its own person asked.
 
 ## At most once
 
-The environment where the owner allowed a request answers it, because another one of theirs may not have the chosen bot. The request is reserved in Biz before the bot runs, so it is never answered twice. If the gateway restarts while the bot is running, that run is not repeated: the thread is told there is no answer. A text that was ready is sent again with the same id, which Biz writes once.
+The environment where the person mentioned the bot answers, because another one of theirs may not have the chosen bot. The request is reserved in Biz before the bot runs, so it is never answered twice. If the gateway restarts while the bot is running, that run is not repeated: the thread is told there is no answer. A text that was ready is sent again with the same id, which Biz writes once.
 
 A message is delivered to its conversation with an id made from the message. OpenMausBot drops an id that conversation already has.
 
-Another environment of the same person shows that request and offers **Responder desde acá**. Biz grants it at once if the first never started, or 15 minutes after the first took it, and from then on the first can no longer give it up as failed. The bot runs again there, so an answer the first environment had ready and unread is lost. That is why it is the person's decision and never automatic.
+Another environment of the same person shows that request and offers **Responder desde acá**. Biz grants it at once if the first never started, or 15 minutes after the first took it, and from then on the first can no longer give it up as failed. The bot runs again there. That is why it is the person's decision and never automatic.
 
 ## The connection to Biz
 
@@ -116,7 +114,7 @@ The browser never talks to Biz. It uses the extension's API:
 | Route (`/api/ext/biz/…`) | What it does |
 |---|---|
 | `GET colaboracion/estado` | `{disponible, pendientes}`, for the page's `visible` and `counter`. Anybody but the connected person gets `false` and 0 |
-| `GET colaboracion?hilo=<id>` | People, this person's bots and the last one used in each thread, their newest conversations and which thread each follows, drafts, the bots' answers to review and the threads. Only the thread named comes with its text; the others bring what lists them, and all say how much is new (`nuevos`) |
+| `GET colaboracion?hilo=<id>` | People, this person's bots and the last one used in each thread, their newest conversations and which thread each follows, drafts, which bots are answering and the threads. Only the thread named comes with its text; the others bring what lists them, and all say how much is new (`nuevos`) |
 | `GET colaboracion/eventos` | A stream that says when to read again |
 | `POST colaboracion` | One change (`{accion, …}`); it never accepts a bot's signature |
 
@@ -131,8 +129,8 @@ All of them need the `page:extension:biz` capability.
 | `borradores/<id>.json` | Drafts a bot prepared | 50; then the tool asks the person to send or discard some |
 | `origenes.json` | The conversation each thread is joined to, and the last message delivered | 500 |
 | `menciones.json` | The conversation where each bot answers in each thread, and the last message it read | 500 |
-| `respuestas.json` | The bot's answers nobody else has read, and the step each is at | 100 |
-| `elegidos.json` | Which bot the person chose for each request, task or prepared answer | 500 |
+| `respuestas.json` | What this person's bots are answering, and the step each is at | 100 |
+| `elegidos.json` | Which bot the person chose for each mention, task or prepared answer | 500 |
 | `preparadas.json` | Answers the person asked their bot to prepare | 50 |
 | `entorno.json`, `disponible.json` | This environment's id and person, and whether Biz has collaboration | |
 

@@ -15,7 +15,7 @@ function message(said, inside, todo) {
 }
 
 const nameOf = (snapshot, id) => snapshot.personas.find(p => p.id === id)?.nombre ?? 'Alguien';
-const SYSTEM = {posta_aceptada: 'aceptó la tarea', posta_devuelta: 'devolvió la tarea', pregunta_rechazada: 'no puede responder ahora', pedido_rechazado: 'no permitió usar su bot',
+const SYSTEM = {posta_aceptada: 'aceptó la tarea', posta_devuelta: 'devolvió la tarea', pregunta_rechazada: 'no puede responder ahora',
   pedido_fallido: 'avisó que su bot no respondió', sumada: 'sumó a alguien', cerrado: 'cerró el hilo', reabierto: 'reabrió el hilo'};
 /** A thread as text: who said what after `since`, oldest first, the newest events that fit. */
 function transcript(snapshot, hilo, since = 0) {
@@ -41,9 +41,9 @@ function answered(snapshot, hilo, e) {
 /** A thread the person decided to follow in a conversation. */
 const joined = (snapshot, hilo) => message('Quiero seguir este hilo de Colaboración en esta conversación', transcript(snapshot, hilo),
   'Decime en pocas líneas de qué se trata y qué falta de mi parte. Arriba está todo: no hace falta que lo vuelvas a leer. No hagas nada más sin que te lo pida.');
-/** A question for the bot inside a thread. `own`: its own person asks and nobody reviews the answer before the others read it. `since`: what it already read in this conversation. */
-const mentioned = (snapshot, hilo, e, own, since) => message('Te mencionaron en Colaboración', `${nameOf(snapshot, e.de)} pide: ${e.texto}\n\n${since ? 'Desde la última vez. ' : ''}${transcript(snapshot, hilo, since)}`,
-  `Contestá el pedido con lo que hay arriba; no hace falta que vuelvas a leer el hilo. Escribí solo el mensaje, ${LANGUAGE}. ${own ? 'Tu respuesta final se publica tal cual para todas las personas del hilo.' : 'Tu respuesta la revisa la persona dueña de este entorno antes de publicarla para todas.'} ${READ_ONLY}`);
+/** A question from the person to their bot inside a thread. `since`: what it already read in this conversation. */
+const mentioned = (snapshot, hilo, e, since) => message('Te mencionaron en Colaboración', `${nameOf(snapshot, e.de)} pide: ${e.texto}\n\n${since ? 'Desde la última vez. ' : ''}${transcript(snapshot, hilo, since)}`,
+  `Contestá el pedido con lo que hay arriba; no hace falta que vuelvas a leer el hilo. Escribí solo el mensaje, ${LANGUAGE}. Tu respuesta final se publica tal cual para todas las personas del hilo. ${READ_ONLY}`);
 /** A draft of the person's own answer to a consultation. */
 const drafted = (snapshot, hilo) => message('Ayudame a contestar esta consulta', transcript(snapshot, hilo),
   `Escribí la respuesta en primera persona, como si fuera yo, ${LANGUAGE}. Tu respuesta final es el borrador: solo el texto, sin comentarios. ${READ_ONLY}`);

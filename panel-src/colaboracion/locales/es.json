@@ -33,8 +33,6 @@
       "closed": "Cerrado",
       "mine_posta": "Te delegan una tarea",
       "mine_pregunta": "Espera tu respuesta",
-      "mine_pedido_bot": "Piden usar tu bot",
-      "review": "Tu bot espera tu revisión",
       "waiting": "Esperando a {{name}}",
       "room": "Sala",
       "declined": "No puede ahora",
@@ -62,7 +60,7 @@
       "topic": "Tema",
       "people": "Quiénes participan",
       "first": "Primer mensaje",
-      "room": "Cada persona llega con su bot. Un bot habla solo cuando lo mencionan.",
+      "room": "Cada persona puede usar sus agentes. Un agente habla solo cuando su dueño lo menciona.",
       "work": "Trabajo",
       "done": "Qué está hecho",
       "left": "Qué falta",
@@ -91,10 +89,6 @@
         "you": "Avisaste que ahora no podés.",
         "other": "{{name}} no puede responder ahora."
       },
-      "pedido_rechazado": {
-        "you": "No permitiste usar tu bot.",
-        "other": "{{name}} no permitió usar su bot."
-      },
       "pedido_fallido": {
         "you": "Tu bot no respondió el pedido.",
         "other": "El bot de {{name}} no respondió el pedido."
@@ -118,26 +112,10 @@
       }
     },
     "request": {
-      "permission": "Falta que {{name}} lo permita.",
       "working": "{{bot}} está leyendo el hilo…",
-      "reviewing": "{{bot}} está preparando la respuesta. {{name}} la revisa antes de publicarla.",
       "elsewhere": "Este pedido quedó en otro de tus entornos.",
       "retake": "Responder desde acá",
       "drop": "No responder"
-    },
-    "permission": {
-      "title": "{{name}} le pide algo a tu bot",
-      "note": "Tu bot respondería una vez, con tus accesos. Vas a leer la respuesta antes de publicarla.",
-      "allow": "Permitir esta vez",
-      "refuse": "No permitir"
-    },
-    "review": {
-      "title": "{{bot}} preparó una respuesta",
-      "asked": "{{name}} pidió: {{text}}",
-      "text": "Respuesta de tu bot",
-      "note": "Nadie más la leyó. Podés corregirla antes de publicarla.",
-      "publish": "Publicar",
-      "discard": "Descartar"
     },
     "handover": {
       "title": "{{name}} te delega esta tarea",
@@ -157,8 +135,7 @@
       "decline": "Ahora no puedo"
     },
     "myBot": "Mi bot",
-    "yourBot": "Tu bot",
-    "message": "Escribí un mensaje. Con @ le preguntás a un agente",
+    "message": "Escribí un mensaje. Con @ le preguntás a uno de tus agentes",
     "write": "Enviar",
     "add": "Sumar a alguien",
     "makeRoom": "Hacerla sala y sumar a alguien",
@@ -176,7 +153,6 @@
     "errors": {
       "invalid_input": "Completá todos los campos.",
       "not_found": "Ese hilo ya no está disponible.",
-      "sin_bot": "Esa persona todavía no tiene un bot conectado.",
       "no_sos_responsable": "Eso solo lo puede hacer la persona responsable.",
       "posta_pendiente": "Esta tarea ya está delegada y espera respuesta.",
       "hilo_cerrado": "El hilo está cerrado.",
@@ -212,10 +188,7 @@
     },
     "mention": {
       "list": "Agentes para mencionar",
-      "mine": "tu agente",
-      "theirs": "esa persona lo permite cada vez",
-      "willMine": "Responde {{bot}}. Lo que diga lo leen todas las personas del hilo.",
-      "willTheirs": "Se lo pedís a {{bot}}. {{name}} tiene que permitirlo.",
+      "will": "Responde {{bot}}. Lo que diga lo leen todas las personas del hilo.",
       "one": "Responde uno por mensaje: el primero.",
       "empty": "Escribí qué le pedís.",
       "ask": "Preguntar"

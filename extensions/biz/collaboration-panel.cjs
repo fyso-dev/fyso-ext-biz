@@ -13,7 +13,7 @@ const MAX_BODY = 100 * 1024, MAX_STREAMS = 20;
 const STREAM_FOR = 15 * 60 * 1000, HEARTBEAT = 25 * 1000, DRAFTS_EVERY = 2000;
 /** What the page may write to Biz as the person, field by field: signing as a bot is not one of them. */
 const WRITES = {
-  hilo: ['id', 'tipo', 'para', 'titulo', 'texto', 'resumen'], mensaje: ['id', 'hilo', 'texto'], 'pedido-bot': ['id', 'hilo', 'para', 'texto'],
+  hilo: ['id', 'tipo', 'para', 'titulo', 'texto', 'resumen'], mensaje: ['id', 'hilo', 'texto'], 'pedido-bot': ['id', 'hilo', 'texto'],
   posta: ['id', 'hilo', 'para', 'texto', 'resumen'], resolver: ['evento', 'ok'], decision: ['evento', 'si'], sumar: ['hilo', 'persona'],
   cerrar: ['hilo'], reabrir: ['hilo'], borrar: ['hilo'], leer: ['hilo', 'hasta'], silenciar: ['hilo', 'si'],
 };
@@ -79,7 +79,7 @@ function panel({env, threads, store, bots, worker, write, frozen = () => false})
   }
   /** By thread, the conversation it is joined to. */
   const joined = hilos => Object.fromEntries(hilos.flatMap(({id}) => { const at = store.origins.get(id); return at ? [[id, {bot: at.bot, task: at.task}]] : []; }));
-  /** The bot of each request this person allowed or made, by name. */
+  /** The bot this person mentioned in each request, by name. */
   const chosenFor = hilo => Object.fromEntries((hilo?.eventos ?? []).flatMap(e => { const chosen = e.tipo === 'pedido_bot' && store.chosen.get(e.id); return chosen ? [[e.id, chosen.bot.name]] : []; }));
   /** What waits to be used as the person's next message: the answer they asked for, or a reply a bot drafted from its conversation. */
   const replies = drafts => [...store.prepared.entries().map(([hilo, {estado, texto, en}]) => ({hilo, estado, texto, en})),
@@ -92,7 +92,7 @@ function panel({env, threads, store, bots, worker, write, frozen = () => false})
     // The last threads read, while Biz does not answer.
     ...(threads.failure && {aviso: threads.failure}),
     borradores: drafts.filter(d => d.tipo !== 'respuesta').map(({origen, ...draft}) => ({...draft, conversacion: conversation(origen)})),
-    respuestas: store.answers.entries().map(([evento, {hilo, estado, texto, bot}]) => ({evento, hilo, estado, bot: bot.name, ...(estado === 'lista' && {texto})})),
+    respuestas: store.answers.entries().map(([evento, {hilo, estado, bot}]) => ({evento, hilo, estado, bot: bot.name})),
     preparadas: replies(drafts)});
 
   /** What calls for the person, from the last threads read: whoever asks again and again never makes Biz be read. */
@@ -101,7 +101,6 @@ function panel({env, threads, store, bots, worker, write, frozen = () => false})
     if (!snapshot || threads.stale()) return NOTHING;
     return {disponible: true, yo: snapshot.yo.id, ...notices(snapshot, {
       borradores: store.drafts().map(({id, titulo, hilo, origen}) => ({id, titulo, hilo, bot: bots.known.find(b => b.id === origen?.bot)?.name})),
-      respuestas: store.answers.entries().map(([evento, {hilo, estado, bot, en}]) => ({evento, hilo, estado, en, bot: bot.name})),
       preparadas: store.prepared.entries().map(([hilo, {estado, en}]) => ({hilo, estado, en, bot: store.chosen.get(hilo)?.bot.name}))})};
   }
 
@@ -129,11 +128,6 @@ function panel({env, threads, store, bots, worker, write, frozen = () => false})
   const actions = {
     descartar(snapshot, {borrador}) { store.dropDraft(borrador); return {ok: true}; },
     async preparar(snapshot, {hilo, bot}) { const thread = threadOf(snapshot, hilo); prepare(snapshot, thread, await choose(hilo, hilo, bot)); return {ok: true}; },
-    async publicar(snapshot, {evento, texto}) {
-      if (typeof texto !== 'string' || !texto.trim() || texto.length > 8000) throw Error('invalid_input');
-      await worker.review(evento, texto.trim()); return {ok: true};
-    },
-    async 'no-publicar'(snapshot, {evento}) { await worker.review(evento, null); return {ok: true}; },
     /** A request another environment of this person took: nobody will answer it. */
     async soltar(snapshot, {evento}) { return write('fallar', {evento, entorno: store.environment}); },
     async retomar(snapshot, {evento, bot}) {
@@ -142,9 +136,10 @@ function panel({env, threads, store, bots, worker, write, frozen = () => false})
       store.chosen.set(evento, {hilo: eventOf(snapshot, evento).hilo.id, bot: chosen});
       return {ok: true};
     },
-    /** Mentioning one's own bot is also allowing it. */
+    /** One of this person's own bots: nobody can ask anything of somebody else's. */
     async 'pedido-bot'(snapshot, data) {
-      if (data.para === snapshot.yo.id && UUID.test(data.id ?? '')) await choose(data.id, threadOf(snapshot, data.hilo).id, data.bot);
+      if (!UUID.test(data.id ?? '')) throw Error('invalid_input');
+      await choose(data.id, threadOf(snapshot, data.hilo).id, data.bot);
       return send('pedido-bot', data);
     },
     async hilo(snapshot, data) {
@@ -181,7 +176,6 @@ function panel({env, threads, store, bots, worker, write, frozen = () => false})
     async separar(snapshot, {hilo}) { store.origins.set(threadOf(snapshot, hilo).id, null); return {ok: true}; },
     async resolver(snapshot, data) {
       const {hilo, event} = eventOf(snapshot, data.evento), yes = data.ok === true;
-      if (yes && event?.tipo === 'pedido_bot' && event.para === snapshot.yo.id) await choose(event.id, hilo.id, data.bot);
       // A hand-over is accepted even while the bots do not answer, but never by one the person did not choose.
       const next = yes && event?.tipo === 'posta' ? await choose(event.id, hilo.id, data.bot).catch(error => { if (error.message === 'elegir_bot') throw error; }) : undefined;
       const result = await send('resolver', data);
@@ -216,7 +210,7 @@ function panel({env, threads, store, bots, worker, write, frozen = () => false})
     if (frozen()) throw Error('project_frozen');
     const result = await (Object.hasOwn(actions, accion) ? actions[accion](snapshot, data) : send(accion, data));
     // What was written is there when the page reads next.
-    if (Object.hasOwn(WRITES, accion) || ['publicar', 'no-publicar', 'retomar', 'soltar'].includes(accion)) await threads.refresh();
+    if (Object.hasOwn(WRITES, accion) || ['retomar', 'soltar'].includes(accion)) await threads.refresh();
     nudge();
     return result;
   }

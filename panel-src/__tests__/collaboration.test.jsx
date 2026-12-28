@@ -7,7 +7,7 @@ import es from '../colaboracion/locales/es.json';
 import en from '../colaboracion/locales/en.json';
 
 const URL = '/api/ext/biz/colaboracion', text = es.colab;
-const people = [{ id: 'ana', nombre: 'Ana', conectada: true, bot: true }, { id: 'bruno', nombre: 'Bruno Díaz', conectada: true, bot: true }, { id: 'carla', nombre: 'Carla', conectada: false, bot: false }];
+const people = [{ id: 'ana', nombre: 'Ana', conectada: true }, { id: 'bruno', nombre: 'Bruno Díaz', conectada: true }, { id: 'carla', nombre: 'Carla', conectada: false }];
 const LINKED = '11111111-1111-4111-8111-111111111111', GONE = '22222222-2222-4222-8222-222222222222', PAGE = '#/extensions/biz/colaboracion';
 let seq = 0, sources, focused, counted;
 const event = (tipo, de, more = {}) => ({ seq: ++seq, id: `e${seq}`, de, tipo, texto: `${tipo} ${seq}`, resumen: null, bot: null, para: null, estado: null, responde_a: null, decision: false, en: '2026-01-01T00:00:00Z', ...more });
@@ -277,18 +277,21 @@ test('another person in the same tab finds nothing of what the previous one type
   expect(screen.getByLabelText(text.message).value).toBe('');
 });
 
-test('mentioning a bot sends it a request, and a decision is marked', async () => {
+test('only one\'s own bot can be mentioned, which sends it a request, and a decision is marked', async () => {
   const said = event('mensaje', 'bruno');
   serve(page([thread('t1', [said])]));
   render(<Collaboration />);
   await open('t1');
-  write('@bru'); fireEvent.click(screen.getByLabelText(text.message)); fireEvent.mouseDown(screen.getByRole('option', { name: /@Bot de Bruno Díaz/ }));
-  expect(screen.getByLabelText(text.message).value).toBe('@Bot de Bruno Díaz ');
-  expect(screen.getByText(/Bruno Díaz tiene que permitirlo/)).toBeTruthy();
+  // Bruno is here with his own agent, and it is not offered nor heard.
+  write('@bru'); expect(screen.queryAllByRole('option')).toEqual([]);
+  write('@Bot de Bruno Díaz ¿Riesgos?'); expect(screen.queryByRole('button', { name: text.mention.ask })).toBe(null);
+  write('@bot'); fireEvent.click(screen.getByLabelText(text.message)); fireEvent.mouseDown(screen.getByRole('option', { name: '@Bot de Ana' }));
+  expect(screen.getByLabelText(text.message).value).toBe('@Bot de Ana ');
+  expect(screen.getByText(/Responde Bot de Ana/)).toBeTruthy();
   press(text.mention.ask);
   expect(await screen.findByText(text.mention.empty)).toBeTruthy(); expect(posts()).toHaveLength(0);
-  write('@Bot de Bruno Díaz ¿Riesgos?'); press(text.mention.ask);
-  await waitFor(() => expect(posts()[0]).toMatchObject({ accion: 'pedido-bot', hilo: 't1', para: 'bruno', texto: '¿Riesgos?' }));
+  write('@Bot de Ana ¿Riesgos?'); press(text.mention.ask);
+  await waitFor(() => expect(posts()[0]).toEqual({ accion: 'pedido-bot', id: expect.any(String), hilo: 't1', bot: 'b1', texto: '¿Riesgos?' }));
   await screen.findByLabelText(text.message);
   press(text.mark);
   await waitFor(() => expect(posts()[1]).toEqual({ accion: 'decision', evento: said.id, si: true }));
@@ -302,7 +305,7 @@ test('an @ lists the agents by any word of their name, from the keyboard, and on
   const box = screen.getByRole('combobox', { name: text.answer.field }), put = value => fireEvent.change(box, { target: { value, selectionStart: value.length } });
   const names = () => screen.queryAllByRole('option').filter(o => o.closest('[role=listbox]')).map(o => o.querySelector('b').textContent);
   put('mail@ma'); expect(names()).toEqual([]);
-  put('Hola @'); expect(names()).toEqual(['@MausBot', '@Asistente de Ventas', '@Bot de Bruno Díaz']);
+  put('Hola @'); expect(names()).toEqual(['@MausBot', '@Asistente de Ventas']);
   put('@VENT'); expect(names()).toEqual(['@Asistente de Ventas']);
   fireEvent.keyDown(box, { key: 'Escape' }); expect(names()).toEqual([]);
   put('@'); fireEvent.keyDown(box, { key: 'ArrowDown' });
@@ -311,7 +314,7 @@ test('an @ lists the agents by any word of their name, from the keyboard, and on
   expect(box.value).toBe('@Asistente de Ventas ');
   put('@Asistente de Ventas ¿hay stock? @MausBot'); expect(screen.getByText(new RegExp(text.mention.one))).toBeTruthy();
   put('@Asistente de Ventas ¿hay stock?'); press(text.mention.ask);
-  await waitFor(() => expect(posts()[0]).toMatchObject({ accion: 'pedido-bot', para: 'ana', bot: 'v', texto: '¿hay stock?' }));
+  await waitFor(() => expect(posts()[0]).toMatchObject({ accion: 'pedido-bot', bot: 'v', texto: '¿hay stock?' }));
   await waitFor(() => expect(box.value).toBe(''));
   // Without a mention it is the answer.
   put('Sí, a ana@acme.com'); press(text.answer.send);
@@ -390,72 +393,45 @@ test('a reply an agent left goes into an empty field, is sent as such, and can b
   await waitFor(() => expect(again.value).toBe(''));
 });
 
-test('the owner reads, corrects and publishes what their bot prepared; others only know it is under review', async () => {
-  const request = event('pedido_bot', 'bruno', { para: 'ana', estado: 'tomado', texto: '¿Cuál?' });
-  const mine = page([thread('t1', [request])], { respuestas: [{ evento: request.id, hilo: 't1', bot: 'Bot de Ana', estado: 'lista', texto: 'La B' }] });
-  serve(mine);
-  const view = render(<Collaboration />);
-  expect((await screen.findByText('Hilo t1')).closest('button').textContent).toContain(text.status.review);
-  await open('t1');
-  const box = screen.getByLabelText(text.review.text);
-  expect(box.value).toBe('La B');
-  type(text.review.text, 'La B, con descuento');
-  await nudge();
-  expect(screen.getByLabelText(text.review.text).value).toBe('La B, con descuento');
-  serve(page([thread('t1', [{ ...request, estado: 'hecho' }])]));
-  press(text.review.publish);
-  await waitFor(() => expect(screen.queryByLabelText(text.review.text)).toBe(null));
-  expect(posts()).toEqual([{ evento: request.id, accion: 'publicar', texto: 'La B, con descuento' }]);
-  view.unmount();
-  serve({ ...mine, yo: { id: 'bruno', nombre: 'Bruno Díaz' }, respuestas: [] });
+test('a request to a bot says who works on it, and one another environment has can be answered from here or dropped', async () => {
+  const here = event('pedido_bot', 'ana', { estado: 'tomado' }), away = event('pedido_bot', 'ana', { estado: 'tomado' }), theirs = event('pedido_bot', 'bruno', { estado: 'ok' });
+  serve(page([thread('t1', [here, away, theirs, event('pedido_bot', 'bruno', { estado: 'hecho' })])], { pedidos: { [here.id]: 'Ventas' }, respuestas: [{ evento: here.id, hilo: 't1', bot: 'Ventas', estado: 'trabajando' }] }));
   render(<Collaboration />);
   await open('t1');
-  expect(await screen.findByText('Bot de Ana está preparando la respuesta. Ana la revisa antes de publicarla.')).toBeTruthy();
-});
-
-test('an answer can be discarded, and a request another environment took can be answered from here or dropped', async () => {
-  const one = event('pedido_bot', 'bruno', { para: 'ana', estado: 'tomado' }), two = event('pedido_bot', 'bruno', { para: 'ana', estado: 'tomado' });
-  serve(page([thread('t1', [one, two])], { respuestas: [{ evento: one.id, hilo: 't1', bot: 'Bot de Ana', estado: 'lista', texto: 'La B' }] }));
-  render(<Collaboration />);
-  await open('t1');
-  const free = () => waitFor(() => expect(screen.getByRole('button', { name: text.review.discard }).getAttribute('aria-disabled')).toBe(null));
-  press(text.review.discard); await free();
+  expect([...document.querySelectorAll('.co-message b')].map(b => b.textContent.trim())).toEqual(['@Ventas', `@${text.myBot}`, '@Bot de Bruno Díaz', '@Bot de Bruno Díaz']);
+  expect(screen.getAllByText(/está leyendo el hilo/).map(note => note.textContent)).toEqual(['Ventas está leyendo el hilo…', 'Bot de Bruno Díaz está leyendo el hilo…']);
   expect(screen.getAllByText(text.request.elsewhere)).toHaveLength(1);
+  const free = () => waitFor(() => expect(screen.getByRole('button', { name: text.request.drop }).getAttribute('aria-disabled')).toBe(null));
   press(text.request.retake); await free();
   press(text.request.drop); await free();
-  expect(posts()).toEqual([{ evento: one.id, accion: 'no-publicar' }, { accion: 'retomar', evento: two.id }, { accion: 'soltar', evento: two.id }]);
+  expect(posts()).toEqual([{ accion: 'retomar', evento: away.id }, { accion: 'soltar', evento: away.id }]);
 });
 
-test('permission for the bot and a hand-over are decided apart', async () => {
-  const ask = event('pedido_bot', 'bruno', { para: 'ana', estado: 'espera' }), pass = event('posta', 'bruno', { para: 'ana', estado: 'espera', resumen: 'Falta esto' });
-  serve(page([thread('t1', [ask, pass], { responsable: 'bruno' })]));
+test('a delegated task is accepted even when the bot could not open a conversation', async () => {
+  const pass = event('posta', 'bruno', { para: 'ana', estado: 'espera', resumen: 'Falta esto' });
+  serve(page([thread('t1', [pass], { responsable: 'bruno' })]));
   render(<Collaboration />);
   await open('t1');
-  press(text.permission.allow);
-  await waitFor(() => expect(posts()).toHaveLength(1));
   route('POST', URL, { ok: true, conversacion: null });
-  await waitFor(() => expect(screen.getByRole('button', { name: text.handover.accept }).getAttribute('aria-disabled')).toBe(null));
   press(text.handover.accept);
   expect(await screen.findByText(text.acceptedNoBot)).toBeTruthy();
-  expect(posts()).toEqual([{ accion: 'resolver', evento: ask.id, ok: true }, { accion: 'resolver', evento: pass.id, ok: true }]);
+  expect(posts()).toEqual([{ accion: 'resolver', evento: pass.id, ok: true }]);
 });
 
 test('who has several bots chooses one, starting from the last used in the thread; who has one is not asked', async () => {
-  const ask = event('pedido_bot', 'bruno', { para: 'ana', estado: 'espera' }), pass = event('posta', 'bruno', { para: 'ana', estado: 'espera' }), left = event('pedido_bot', 'bruno', { para: 'ana', estado: 'ok' });
-  const bots = [{ id: 'v', nombre: 'Ventas' }, { id: 'd', nombre: 'Desarrollo' }], hilo = thread('t1', [left, ask, pass]);
+  const pass = event('posta', 'bruno', { para: 'ana', estado: 'espera' }), left = event('pedido_bot', 'ana', { estado: 'ok' });
+  const bots = [{ id: 'v', nombre: 'Ventas' }, { id: 'd', nombre: 'Desarrollo' }], hilo = thread('t1', [left, pass]);
   serve(page([hilo], { bots, usados: { t1: 'd' } }));
   render(<Collaboration />);
   await open('t1');
-  expect(document.querySelectorAll('.co-message b')[0].textContent).toBe(`@${text.yourBot} `);
-  const [first, permission, handover] = screen.getAllByLabelText(text.which);
-  expect([first.value, permission.value, handover.value]).toEqual(['d', 'd', 'd']);
-  fireEvent.change(permission, { target: { value: 'v' } });
-  expect(handover.value).toBe('d');
+  const [first, handover] = screen.getAllByLabelText(text.which);
+  expect([first.value, handover.value]).toEqual(['d', 'd']);
+  fireEvent.change(handover, { target: { value: 'v' } });
+  expect(first.value).toBe('d');
   const free = () => waitFor(() => expect(screen.getByRole('button', { name: text.handover.accept }).getAttribute('aria-disabled')).toBe(null));
-  press(text.permission.allow); await free();
   press(text.handover.accept); await free();
   press(text.request.retake); await free();
-  expect(posts()).toEqual([{ accion: 'resolver', evento: ask.id, ok: true, bot: 'v' }, { accion: 'resolver', evento: pass.id, ok: true, bot: 'd' }, { accion: 'retomar', evento: left.id, bot: 'd' }]);
+  expect(posts()).toEqual([{ accion: 'resolver', evento: pass.id, ok: true, bot: 'v' }, { accion: 'retomar', evento: left.id, bot: 'd' }]);
   cleanup(); sessionStorage.clear();
   // Nothing used yet, or a bot that is gone: nothing is chosen for the person.
   serve(page([thread('t2', [event('mensaje', 'bruno')])], { bots, usados: { t2: 'gone' } }));
@@ -463,7 +439,7 @@ test('who has several bots chooses one, starting from the last used in the threa
   await open('t2');
   expect(screen.queryByLabelText(text.which)).toBe(null);
   write('@Ventas: resumí'); press(text.mention.ask);
-  await waitFor(() => expect(posts().at(-1)).toMatchObject({ accion: 'pedido-bot', para: 'ana', bot: 'v', texto: 'resumí' }));
+  await waitFor(() => expect(posts().at(-1)).toMatchObject({ accion: 'pedido-bot', bot: 'v', texto: 'resumí' }));
   cleanup(); sessionStorage.clear();
   serve(page([thread('t1', [event('pregunta', 'bruno', { para: 'ana', estado: 'espera' })], { sala: false })], { bots }));
   render(<Collaboration />);
@@ -578,12 +554,12 @@ test('a refused stream is opened again, and a frozen project says why', async ()
 });
 
 test('every code Biz sends has its words in both languages', () => {
-  const codes = ['posta_aceptada', 'posta_devuelta', 'pregunta_rechazada', 'pedido_rechazado', 'pedido_fallido', 'sumada', 'cerrado', 'reabierto', 'otro'];
-  const refusals = ['invalid_input', 'not_found', 'sin_bot', 'no_sos_responsable', 'posta_pendiente', 'hilo_cerrado', 'hilo_lleno', 'persona_desconocida', 'pedido_no_disponible', 'demasiado_rapido', 'unavailable', 'forbidden', 'reauthorize_required', 'elegir_bot'];
+  const codes = ['posta_aceptada', 'posta_devuelta', 'pregunta_rechazada', 'pedido_fallido', 'sumada', 'cerrado', 'reabierto', 'otro'];
+  const refusals = ['invalid_input', 'not_found', 'no_sos_responsable', 'posta_pendiente', 'hilo_cerrado', 'hilo_lleno', 'persona_desconocida', 'pedido_no_disponible', 'demasiado_rapido', 'unavailable', 'forbidden', 'reauthorize_required', 'elegir_bot'];
   for (const { colab } of [es, en]) {
     for (const code of codes) expect(Object.keys(colab.system[code])).toEqual(code === 'sumada' ? ['you', 'me', 'other'] : ['you', 'other']);
     for (const code of refusals) expect(colab.errors[code]).toBeTruthy();
-    for (const key of ['closed', 'mine_posta', 'mine_pregunta', 'mine_pedido_bot', 'review', 'waiting', 'room', 'declined', 'answered', 'going']) expect(colab.status[key]).toBeTruthy();
+    for (const key of ['closed', 'mine_posta', 'mine_pregunta', 'waiting', 'room', 'declined', 'answered', 'going']) expect(colab.status[key]).toBeTruthy();
   }
 });
 
@@ -603,7 +579,7 @@ test('a bot signs with its name, and with its person only when the name does not
 });
 
 test('one name is one person, and a thread says where it stands', () => {
-  const all = page([], { personas: [...people, { id: 'b2', nombre: 'Bruno Paz', conectada: true, bot: false }] });
+  const all = page([], { personas: [...people, { id: 'b2', nombre: 'Bruno Paz', conectada: true }] });
   expect([named(all, 'bruno'), named(all, 'BRUNO DIAZ'), named(all, 'Paz'), named(all, 'Ana'), named(all, '')]).toEqual(['', 'bruno', 'b2', '', '']);
   const status = (tipo, estado, para = 'bruno') => statusOf(page(), thread('t', [event(tipo, 'ana', { estado, para })], { sala: false })).key;
   expect([status('pregunta', 'espera'), status('pregunta', 'espera', 'ana'), status('pregunta', 'ok'), status('pregunta', 'no'), status('posta', 'ok')]).toEqual(['waiting', 'mine_pregunta', 'answered', 'declined', 'going']);

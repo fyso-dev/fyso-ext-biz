@@ -1,5 +1,5 @@
 // What the collaboration keeps in this environment only, under `.data/ext/biz/colaboracion` (0600): drafts a bot prepared,
-// the conversation each thread is joined to, the one where each bot answers in it, which bot the person chose for what, and the answers of this person's bot nobody else has seen yet.
+// the conversation each thread is joined to, the one where each bot answers in it, which bot the person chose for what, and what this person's bots are answering.
 //
 // One writer per file: a bot's MCP process creates a draft, each in a file of its own, and only the gateway writes the rest
 // (and deletes drafts).

@@ -33,8 +33,6 @@
       "closed": "Closed",
       "mine_posta": "A task delegated to you",
       "mine_pregunta": "Waiting for your answer",
-      "mine_pedido_bot": "Asking for your bot",
-      "review": "Your bot awaits your review",
       "waiting": "Waiting for {{name}}",
       "room": "Room",
       "declined": "Cannot answer now",
@@ -62,7 +60,7 @@
       "topic": "Topic",
       "people": "Who takes part",
       "first": "First message",
-      "room": "Each person comes with their bot. A bot speaks only when mentioned.",
+      "room": "Each person may use their own agents. An agent speaks only when its owner mentions it.",
       "work": "Work",
       "done": "What is done",
       "left": "What is left",
@@ -91,10 +89,6 @@
         "you": "You said you cannot answer now.",
         "other": "{{name}} cannot answer now."
       },
-      "pedido_rechazado": {
-        "you": "You did not allow using your bot.",
-        "other": "{{name}} did not allow using their bot."
-      },
       "pedido_fallido": {
         "you": "Your bot did not answer the request.",
         "other": "{{name}}'s bot did not answer the request."
@@ -118,26 +112,10 @@
       }
     },
     "request": {
-      "permission": "{{name}} has to allow it.",
       "working": "{{bot}} is reading the thread…",
-      "reviewing": "{{bot}} is preparing the answer. {{name}} reviews it before publishing.",
       "elsewhere": "This request is in another of your environments.",
       "retake": "Answer from here",
       "drop": "Do not answer"
-    },
-    "permission": {
-      "title": "{{name}} asks your bot for something",
-      "note": "Your bot would answer once, with your access. You will read the answer before it is published.",
-      "allow": "Allow this time",
-      "refuse": "Do not allow"
-    },
-    "review": {
-      "title": "{{bot}} prepared an answer",
-      "asked": "{{name}} asked: {{text}}",
-      "text": "Your bot's answer",
-      "note": "Nobody else has read it. You can correct it before publishing.",
-      "publish": "Publish",
-      "discard": "Discard"
     },
     "handover": {
       "title": "{{name}} delegates this task to you",
@@ -157,8 +135,7 @@
       "decline": "I cannot now"
     },
     "myBot": "My bot",
-    "yourBot": "Your bot",
-    "message": "Write a message. Use @ to ask an agent",
+    "message": "Write a message. Use @ to ask one of your agents",
     "write": "Send",
     "add": "Add someone",
     "makeRoom": "Make it a room and add someone",
@@ -176,7 +153,6 @@
     "errors": {
       "invalid_input": "Fill in every field.",
       "not_found": "That thread is no longer available.",
-      "sin_bot": "That person has no bot connected yet.",
       "no_sos_responsable": "Only the person responsible can do that.",
       "posta_pendiente": "This task is already delegated and waits for an answer.",
       "hilo_cerrado": "The thread is closed.",
@@ -212,10 +188,7 @@
     },
     "mention": {
       "list": "Agents to mention",
-      "mine": "your agent",
-      "theirs": "that person allows it each time",
-      "willMine": "{{bot}} answers. Everybody in the thread reads what it says.",
-      "willTheirs": "You ask {{bot}}. {{name}} has to allow it.",
+      "will": "{{bot}} answers. Everybody in the thread reads what it says.",
       "one": "One answers per message: the first.",
       "empty": "Write what you ask it.",
       "ask": "Ask"
