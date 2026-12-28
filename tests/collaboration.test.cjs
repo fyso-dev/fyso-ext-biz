@@ -4,8 +4,7 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs'), os = require('node:os'), path = require('node:path');
 const http = require('node:http');
 const {randomUUID} = require('node:crypto');
-const {collaborationBiz, fakeOmb} = require('./helpers/fake-collaboration.cjs');
-const {collaboration} = require('../extensions/biz/collaboration.cjs');
+const {collaborationBiz, fakeOmb, environment, asked, until} = require('./helpers/fake-collaboration.cjs');
 const {client} = require('../extensions/biz/collaboration-client.cjs');
 const {listener, backoff, STABLE, NO_GRANT, OLDER_BIZ} = require('../extensions/biz/collaboration-listener.cjs');
 const {bots} = require('../extensions/biz/collaboration-bot.cjs');
@@ -13,44 +12,7 @@ const {threads} = require('../extensions/biz/collaboration-threads.cjs');
 const {offer} = require('../extensions/biz/collaboration-tool.cjs');
 const {saveDraft, availability, folder, MAX_DRAFTS} = require('../extensions/biz/collaboration-store.cjs');
 const prompts = require('../extensions/biz/collaboration-prompts.cjs');
-const {panelHandler} = require('../extensions/biz/gateway.cjs');
 
-async function until(check, what = 'condition') {
-  for (let i = 0; i < 400; i++) { const value = await check(); if (value) return value; await new Promise(resolve => setTimeout(resolve, 10)); }
-  assert.fail(`timed out waiting for ${what}`);
-}
-
-/** One environment of `person`. `restart()` is the same folder with a new gateway. */
-async function environment(t, biz, person = 'ana', {omb = fakeOmb(), data = fs.mkdtempSync(path.join(os.tmpdir(), 'biz-colab-')), frozen, logs = [], env: extra} = {}) {
-  const env = {FYSO_DATA: data, FYSO_BIZ_URL: biz.url, FYSO_BIZ_ACCESS_ORGANIZATION: 'acme', FYSO_OMB_PORT: '6111', ...extra};
-  const e = {env, omb, logs, person, grant: {oauth: true, token: person}};
-  const credential = async () => { if (!e.grant) throw Error('not_connected'); return e.grant; };
-  const open = () => {
-    const c = collaboration({env, biz: client({env, credential, connection: () => e.grant?.token ?? null, check: 20}), bots: bots({env, exec: omb.exec}),
-      frozen: () => frozen?.() ?? false, log: line => logs.push(line), retry: 20, listen: {sleep: (ms, signal) => new Promise(resolve => { const timer = setTimeout(resolve, 10); signal.addEventListener('abort', () => { clearTimeout(timer); resolve(); }, {once: true}); })}});
-    const server = http.createServer(panelHandler({collaboration: c, profiles: {handle: async () => false}, api: (_req, res) => res.writeHead(404).end()}));
-    e.close = () => { c.stop(); server.closeAllConnections(); server.close(); };
-    return new Promise(resolve => server.listen(0, '127.0.0.1', () => { e.url = `http://127.0.0.1:${server.address().port}`; e.c = c; c.start(); resolve(); }));
-  };
-  const headers = as => ({'Content-Type': 'application/json', 'Remote-User': as, 'Remote-Groups': 'acme'});
-  const ask = e.ask = (route, init) => fetch(`${e.url}/colaboracion${route}`, init);
-  e.get = async (route = '', as = person) => (await ask(route, {headers: headers(as)})).json();
-  e.post = async (body, as = person) => (await ask('', {method: 'POST', headers: headers(as), body: typeof body === 'string' ? body : JSON.stringify(body)})).json();
-  e.stream = (as = person) => ask('/eventos', {headers: headers(as)});
-  e.restart = async () => { e.close(); await open(); };
-  e.stored = name => JSON.parse(fs.readFileSync(path.join(folder(env), name), 'utf8'));
-  t.after(() => e.close());
-  await open();
-  await until(() => biz.registered.has(person) || !e.grant || biz.mode !== 'up', 'registration');
-  return e;
-}
-/** A request to Ana's bot that she allowed in `e` (her own needs no permission), with the bot she chose. */
-async function asked(e, biz, hilo, {de = 'bruno', bot} = {}) {
-  const own = de === e.person, request = own ? {id: randomUUID()} : biz.add(hilo, de, 'pedido_bot', {texto: '¿Qué opción conviene?', para: e.person, estado: 'espera'});
-  if (!own) { biz.signal(); await until(async () => (await e.get(`?hilo=${hilo.id}`)).hilos?.some(h => h.eventos.some(x => x.id === request.id)), 'the request'); }
-  assert.deepEqual(await e.post(own ? {accion: 'pedido-bot', id: request.id, hilo: hilo.id, para: e.person, texto: 'Resumí', bot} : {accion: 'resolver', evento: request.id, ok: true, bot}), {ok: true});
-  return own ? hilo.eventos.find(x => x.id === request.id) : request;
-}
 const draftArgs = {tipo: 'consulta', para: 'Bruno', titulo: 'Precio nuevo', texto: '¿A o B?', resumen: 'Dos opciones.'};
 
 test('the person and their bot are registered once, and only that person sees the threads', async t => {
@@ -59,8 +21,8 @@ test('the person and their bot are registered once, and only that person sees th
   biz.thread('bruno', ['bruno', 'ana']); biz.thread('bruno', ['bruno', 'carla']); biz.signal();
   await until(async () => (await e.get()).hilos.length === 1);
   assert.equal((await e.get()).yo.id, 'ana');
-  assert.deepEqual(await e.get('/estado'), {disponible: true});
-  assert.deepEqual(await e.get('/estado', 'bruno'), {disponible: false});
+  assert.deepEqual(await e.get('/estado'), {disponible: true, pendientes: 0});
+  assert.deepEqual(await e.get('/estado', 'bruno'), {disponible: false, pendientes: 0});
   assert.deepEqual(await e.get('', 'bruno'), {error: 'environment_of_another'});
   assert.deepEqual(await e.post({accion: 'cerrar', hilo: randomUUID()}, 'bruno'), {error: 'environment_of_another'});
   assert.deepEqual(await (await e.stream('bruno')).json(), {error: 'environment_of_another'});
@@ -147,7 +109,7 @@ test('an older Biz has no page and no tool, and gets them once it is updated', a
     const biz = await collaborationBiz(t); biz.mode = mode;
     const e = await environment(t, biz);
     await until(() => biz.connections > 1);
-    assert.deepEqual(await e.get('/estado'), {disponible: false});
+    assert.deepEqual(await e.get('/estado'), {disponible: false, pendientes: 0});
     assert.deepEqual(await e.get(), {error: 'unsupported'});
     assert.equal(offer(e.env), null);
     biz.mode = 'up';
@@ -163,7 +125,7 @@ test('while Biz does not answer the page keeps the last threads and the tool sta
   biz.mode = 503; biz.code = 'unavailable'; biz.cut();
   const page = await until(async () => { const p = await e.get(); return p.aviso && p; });
   assert.equal(page.aviso, 'unavailable'); assert.equal(page.hilos.length, 1);
-  assert.deepEqual(await e.get('/estado'), {disponible: true});
+  assert.deepEqual(await e.get('/estado'), {disponible: true, pendientes: 0});
   biz.mode = 401; biz.code = 'reauthorize_required';
   await until(async () => (await e.get()).aviso === 'reauthorize_required');
   await e.restart();

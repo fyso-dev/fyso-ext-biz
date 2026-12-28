@@ -1,14 +1,24 @@
 'use strict';
 // A Biz with only `/collab/*`, in memory and behind real HTTP, as the extension sees it, plus an OpenMausBot that records
-// what it was asked. Whoever calls is the person named by the token (`Bearer <person id>`).
+// what it was asked. Whoever calls is the person named by the token (`Bearer <person id>`). `biz.informs = false` is a Biz
+// from before `leido`, `silenciado` and `aviso`.
+const assert = require('node:assert/strict');
+const fs = require('node:fs'), os = require('node:os'), path = require('node:path');
 const http = require('node:http');
 const {randomUUID} = require('node:crypto');
+const {collaboration} = require('../../extensions/biz/collaboration.cjs');
+const {client} = require('../../extensions/biz/collaboration-client.cjs');
+const {bots} = require('../../extensions/biz/collaboration-bot.cjs');
+const {folder} = require('../../extensions/biz/collaboration-store.cjs');
+const {panelHandler} = require('../../extensions/biz/gateway.cjs');
 
 const LEASE = 15 * 60 * 1000;
 
 async function collaborationBiz(t, {people = {ana: 'Ana', bruno: 'Bruno', carla: 'Carla'}} = {}) {
-  const biz = {threads: new Map(), registered: new Map(), calls: [], streams: new Set(), mode: 'up', streamMode: 'up', connections: 0, held: null};
-  const head = h => ({id: h.id, titulo: h.titulo, sala: h.sala, responsable: h.responsable, cerrado: h.cerrado, personas: h.personas, version: h.version, ultimo: h.eventos.length, actualizado: new Date().toISOString()});
+  const biz = {threads: new Map(), registered: new Map(), calls: [], streams: new Set(), mode: 'up', streamMode: 'up', connections: 0, held: null, informs: true};
+  const head = (h, yo) => ({id: h.id, titulo: h.titulo, sala: h.sala, responsable: h.responsable, cerrado: h.cerrado, personas: h.personas, version: h.version, ultimo: h.eventos.length, actualizado: new Date().toISOString(),
+    ...(biz.informs && {leido: h.leido[yo] ?? 0, silenciado: h.silenciado.has(yo)})});
+  const aviso = (e, yo) => e.de === yo ? null : e.para === yo ? 'directo' : e.tipo === 'sistema' ? null : 'comun';
   const mine = yo => [...biz.threads.values()].filter(h => h.personas.includes(yo));
   biz.signal = () => { for (const res of biz.streams) res.write('event: cambio\ndata: {}\n\n'); };
   biz.add = (hilo, de, tipo, more = {}) => {
@@ -17,14 +27,15 @@ async function collaborationBiz(t, {people = {ana: 'Ana', bruno: 'Bruno', carla:
     return event;
   };
   biz.thread = (de, personas, more = {}) => {
-    const hilo = {id: randomUUID(), titulo: 'Precio nuevo', sala: true, responsable: de, cerrado: false, personas, version: 1, eventos: [], ...more};
+    const hilo = {id: randomUUID(), titulo: 'Precio nuevo', sala: true, responsable: de, cerrado: false, personas, version: 1, eventos: [], leido: {}, silenciado: new Set(), ...more};
     biz.threads.set(hilo.id, hilo);
     return hilo;
   };
   const eventOf = id => { for (const hilo of biz.threads.values()) { const e = hilo.eventos.find(e => e.id === id); if (e) return [hilo, e]; } throw 'not_found'; };
+  const memberOf = (yo, id) => { const hilo = biz.threads.get(id); if (!biz.informs || !hilo?.personas.includes(yo)) throw 'not_found'; return hilo; };
   const actions = {
     conectar(yo, {bot}) { biz.registered.set(yo, bot); return {ok: true}; },
-    hilos(yo, {ids}) { return {hilos: ids.map(id => biz.threads.get(id)).filter(h => h?.personas.includes(yo)).map(h => ({...head(h), eventos: h.eventos}))}; },
+    hilos(yo, {ids}) { return {hilos: ids.map(id => biz.threads.get(id)).filter(h => h?.personas.includes(yo)).map(h => ({...head(h, yo), eventos: h.eventos.map(e => biz.informs ? {...e, aviso: aviso(e, yo)} : e)}))}; },
     hilo(yo, d) {
       if (!d.para?.length) throw 'invalid_input';
       if (biz.threads.has(d.id)) return {id: d.id};
@@ -63,12 +74,14 @@ async function collaborationBiz(t, {people = {ana: 'Ana', bruno: 'Bruno', carla:
     fallar(yo, d) {
       const [hilo, e] = eventOf(d.evento);
       if (e.para !== yo || !['ok', 'tomado'].includes(e.estado) || (e.estado === 'tomado' && e.entorno !== d.entorno && Date.now() - e.at < LEASE)) throw 'pedido_no_disponible';
-      e.estado = 'fallido'; biz.add(hilo, yo, 'sistema', {texto: 'pedido_fallido'});
+      e.estado = 'fallido'; biz.add(hilo, yo, 'sistema', {texto: 'pedido_fallido', para: e.de});
       return {ok: true};
     },
     decision(yo, d) { const [hilo, e] = eventOf(d.evento); e.decision = d.si; hilo.version++; return {ok: true}; },
-    sumar(yo, d) { const h = biz.threads.get(d.hilo); h.personas.push(d.persona); h.sala = true; biz.add(h, yo, 'sistema', {texto: 'sumada', para: d.persona}); return {ok: true}; },
+    sumar(yo, d) { const h = biz.threads.get(d.hilo); h.leido[d.persona] = h.eventos.length; h.personas.push(d.persona); h.sala = true; biz.add(h, yo, 'sistema', {texto: 'sumada', para: d.persona}); return {ok: true}; },
     cerrar(yo, d) { const h = biz.threads.get(d.hilo); if (h.responsable !== yo) throw 'no_sos_responsable'; h.cerrado = true; h.version++; return {ok: true}; },
+    leer(yo, d) { const h = memberOf(yo, d.hilo); h.leido[yo] = Math.max(h.leido[yo] ?? 0, Math.min(d.hasta, h.eventos.length)); return {ok: true}; },
+    silenciar(yo, d) { memberOf(yo, d.hilo).silenciado[d.si ? 'add' : 'delete'](yo); return {ok: true}; },
     borrar(yo, d) { biz.threads.delete(d.hilo); return {ok: true}; },
   };
   const server = http.createServer(async (req, res) => {
@@ -85,9 +98,9 @@ async function collaborationBiz(t, {people = {ana: 'Ana', bruno: 'Bruno', carla:
       res.writeHead(200, {'Content-Type': 'text/event-stream; charset=utf-8'}); res.write('event: cambio\ndata: {}\n\n');
       biz.streams.add(res); res.on('close', () => biz.streams.delete(res)); return;
     }
-    if (route === 'estado') return reply(200, {yo: {id: yo, nombre: people[yo]}, personas: Object.entries(people).map(([id, nombre]) => ({id, nombre, conectada: biz.registered.has(id), bot: biz.registered.get(id) ?? false})), hilos: mine(yo).map(head)});
+    if (route === 'estado') return reply(200, {yo: {id: yo, nombre: people[yo]}, personas: Object.entries(people).map(([id, nombre]) => ({id, nombre, conectada: biz.registered.has(id), bot: biz.registered.get(id) ?? false})), hilos: mine(yo).map(h => head(h, yo))});
     if (biz.held?.route === route) await biz.held.until;
-    try { const result = actions[route](yo, body); if (route !== 'hilos') biz.signal(); reply(200, result); } catch (code) {
+    try { const result = actions[route](yo, body); if (!['hilos', 'leer', 'silenciar'].includes(route)) biz.signal(); reply(200, result); } catch (code) {
       if (typeof code !== 'string') throw code;
       reply(code === 'not_found' ? 404 : code === 'invalid_input' ? 400 : 409, {error: code});
     }
@@ -118,4 +131,42 @@ function fakeOmb({bots = [{id: 'b1', name: 'Bot de Ana'}], answer = 'La opción 
   return omb;
 }
 
-module.exports = {collaborationBiz, fakeOmb};
+async function until(check, what = 'condition') {
+  for (let i = 0; i < 400; i++) { const value = await check(); if (value) return value; await new Promise(resolve => setTimeout(resolve, 10)); }
+  assert.fail(`timed out waiting for ${what}`);
+}
+
+/** One environment of `person`. `restart()` is the same folder with a new gateway. */
+async function environment(t, biz, person = 'ana', {omb = fakeOmb(), data = fs.mkdtempSync(path.join(os.tmpdir(), 'biz-colab-')), frozen, logs = [], env: extra} = {}) {
+  const env = {FYSO_DATA: data, FYSO_BIZ_URL: biz.url, FYSO_BIZ_ACCESS_ORGANIZATION: 'acme', FYSO_OMB_PORT: '6111', ...extra};
+  const e = {env, omb, logs, person, grant: {oauth: true, token: person}};
+  const credential = async () => { if (!e.grant) throw Error('not_connected'); return e.grant; };
+  const open = () => {
+    const c = collaboration({env, biz: client({env, credential, connection: () => e.grant?.token ?? null, check: 20}), bots: bots({env, exec: omb.exec}),
+      frozen: () => frozen?.() ?? false, log: line => logs.push(line), retry: 20, listen: {sleep: (ms, signal) => new Promise(resolve => { const timer = setTimeout(resolve, 10); signal.addEventListener('abort', () => { clearTimeout(timer); resolve(); }, {once: true}); })}});
+    e.handler = panelHandler({collaboration: c, profiles: {handle: async () => false}, api: (_req, res) => res.writeHead(404).end()});
+    const server = http.createServer(e.handler);
+    e.close = () => { c.stop(); server.closeAllConnections(); server.close(); };
+    return new Promise(resolve => server.listen(0, '127.0.0.1', () => { e.url = `http://127.0.0.1:${server.address().port}`; e.c = c; c.start(); resolve(); }));
+  };
+  const headers = as => ({'Content-Type': 'application/json', 'Remote-User': as, 'Remote-Groups': 'acme'});
+  const ask = e.ask = (route, init) => fetch(`${e.url}/colaboracion${route}`, init);
+  e.get = async (route = '', as = person) => (await ask(route, {headers: headers(as)})).json();
+  e.post = async (body, as = person) => (await ask('', {method: 'POST', headers: headers(as), body: typeof body === 'string' ? body : JSON.stringify(body)})).json();
+  e.stream = (as = person) => ask('/eventos', {headers: headers(as)});
+  e.restart = async () => { e.close(); await open(); };
+  e.stored = name => JSON.parse(fs.readFileSync(path.join(folder(env), name), 'utf8'));
+  t.after(() => e.close());
+  await open();
+  await until(() => biz.registered.has(person) || !e.grant || biz.mode !== 'up', 'registration');
+  return e;
+}
+/** A request to Ana's bot that she allowed in `e` (her own needs no permission), with the bot she chose. */
+async function asked(e, biz, hilo, {de = 'bruno', bot} = {}) {
+  const own = de === e.person, request = own ? {id: randomUUID()} : biz.add(hilo, de, 'pedido_bot', {texto: '¿Qué opción conviene?', para: e.person, estado: 'espera'});
+  if (!own) { biz.signal(); await until(async () => (await e.get(`?hilo=${hilo.id}`)).hilos?.some(h => h.eventos.some(x => x.id === request.id)), 'the request'); }
+  assert.deepEqual(await e.post(own ? {accion: 'pedido-bot', id: request.id, hilo: hilo.id, para: e.person, texto: 'Resumí', bot} : {accion: 'resolver', evento: request.id, ok: true, bot}), {ok: true});
+  return own ? hilo.eventos.find(x => x.id === request.id) : request;
+}
+
+module.exports = {collaborationBiz, fakeOmb, environment, asked, until};

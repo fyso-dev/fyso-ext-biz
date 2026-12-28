@@ -85,8 +85,15 @@ const networkAllowlist = {
     "fetch(`${base}/callback${back.search}`, {redirect: 'manual', headers: {cookie: start.headers.get('set-cookie').split(';')[0]}})",
   ],
   // The panel API of the test's own gateway, on loopback.
-  'collaboration.test.cjs': [
+  'helpers/fake-collaboration.cjs': [
     "fetch(`${e.url}/colaboracion${route}`, init)",
+  ],
+  'collaboration-notices.test.cjs': [
+    // the same API on the two listeners a caller of this machine has: loopback with its token, and a socket in a temp dir
+    'fetch(at)',
+    "fetch(at, {headers: {'X-Fyso-Ext-Token': token}})",
+    "fetch(at, {headers: {'X-Fyso-Ext-Token': token, 'X-Forwarded-For': '127.0.0.1'}})",
+    "http.get({socketPath, path: '/colaboracion/avisos', agent: false}, res =>",
   ],
   'client-entry.test.cjs': [
     // the extension's own HTTP handler on 127.0.0.1 (an ephemeral port): the requests the gateway sends it

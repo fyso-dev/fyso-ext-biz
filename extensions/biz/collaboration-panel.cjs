@@ -1,9 +1,11 @@
 // The panel API of the collaboration: `/colaboracion` on the extension's private socket. The browser never talks to Biz,
-// and only the person this environment is connected as gets anything.
+// and only the person this environment is connected as gets anything. `/colaboracion/avisos` is the exception: it is for the
+// desktop app of this machine's owner and never answers what came through the web gateway.
 const {randomUUID} = require('node:crypto');
 const {bizManaged, bizIdentity} = require('./web-identity.cjs');
 const {REFUSALS} = require('./collaboration-client.cjs');
 const {UUID, availability} = require('./collaboration-store.cjs');
+const {notices, unread} = require('./collaboration-notices.cjs');
 const prompts = require('./collaboration-prompts.cjs');
 
 const MAX_BODY = 100 * 1024, MAX_STREAMS = 20;
@@ -12,7 +14,7 @@ const STREAM_FOR = 15 * 60 * 1000, HEARTBEAT = 25 * 1000, DRAFTS_EVERY = 2000;
 const WRITES = {
   hilo: ['id', 'tipo', 'para', 'titulo', 'texto', 'resumen'], mensaje: ['id', 'hilo', 'texto'], 'pedido-bot': ['id', 'hilo', 'para', 'texto'],
   posta: ['id', 'hilo', 'para', 'texto', 'resumen'], resolver: ['evento', 'ok'], decision: ['evento', 'si'], sumar: ['hilo', 'persona'],
-  cerrar: ['hilo'], reabrir: ['hilo'], borrar: ['hilo'],
+  cerrar: ['hilo'], reabrir: ['hilo'], borrar: ['hilo'], leer: ['hilo', 'hasta'], silenciar: ['hilo', 'si'],
 };
 const SAID = new Set([...REFUSALS, 'environment_of_another', 'not_connected', 'unsupported', 'unavailable', 'reauthorize_required', 'forbidden', 'bot_unavailable', 'elegir_bot', 'project_frozen']);
 const said = error => SAID.has(error.message) ? error.message : 'operation_failed';
@@ -66,12 +68,22 @@ function panel({env, threads, store, bots, worker, write, frozen = () => false})
   }
   /** What the page shows, with the content of the one thread it has open. */
   const page = (snapshot, abierto) => ({...snapshot, abierto, bots: listed(), usados: lastUsed(snapshot.hilos),
-    hilos: snapshot.hilos.map(h => h.id === abierto ? h : outline(h, snapshot.yo.id)),
+    hilos: snapshot.hilos.map(h => ({...(h.id === abierto ? h : outline(h, snapshot.yo.id)), nuevos: unread(h).length})),
     // The last threads read, while Biz does not answer.
     ...(threads.failure && {aviso: threads.failure}),
     borradores: store.drafts().map(({origen, ...draft}) => ({...draft, vuelve: Boolean(origen)})),
     respuestas: store.answers.entries().map(([evento, {hilo, estado, texto, bot}]) => ({evento, hilo, estado, bot: bot.name, ...(estado === 'lista' && {texto})})),
     preparadas: store.prepared.entries().map(([hilo, {estado, texto, en}]) => ({hilo, estado, texto, en}))});
+
+  /** What calls for the person, from the last threads read: whoever asks again and again never makes Biz be read. */
+  function calls() {
+    const {snapshot} = threads;
+    if (!snapshot || threads.stale()) return {disponible: false, yo: null, pendientes: 0, avisos: []};
+    return {disponible: true, yo: snapshot.yo.id, ...notices(snapshot, {
+      borradores: store.drafts().map(({id, titulo, origen}) => ({id, titulo, bot: bots.known.find(b => b.id === origen?.bot)?.name})),
+      respuestas: store.answers.entries().map(([evento, {hilo, estado, bot, en}]) => ({evento, hilo, estado, en, bot: bot.name})),
+      preparadas: store.prepared.entries().map(([hilo, {estado, en}]) => ({hilo, estado, en, bot: store.chosen.get(hilo)?.bot.name}))})};
+  }
 
   /** The bot writes the person's answer; it waits here until they use it, however long the page stays closed. */
   function prepare(snapshot, hilo, bot) {
@@ -184,8 +196,14 @@ function panel({env, threads, store, bots, worker, write, frozen = () => false})
     const {pathname, searchParams} = new URL(req.url, 'http://local'), route = `${req.method} ${pathname}`;
     const reply = value => res.writeHead(200, {'Content-Type': 'application/json', 'Cache-Control': 'no-store'}).end(JSON.stringify(value));
     if (route === 'GET /colaboracion/estado') {
-      const {disponible, yo} = availability(env);
-      reply({disponible: disponible && mine(req, yo)}); return true;
+      const {disponible, yo} = availability(env), shown = disponible && mine(req, yo);
+      reply({disponible: shown, pendientes: shown ? calls().pendientes : 0}); return true;
+    }
+    if (route === 'GET /colaboracion/avisos') {
+      // The gateway says for whom it asks; only a caller on this machine's private socket or loopback does not.
+      if (req.headers['x-forwarded-for'] !== undefined) res.writeHead(404, {'Cache-Control': 'no-store'}).end();
+      else reply(calls());
+      return true;
     }
     if (!['GET /colaboracion', 'POST /colaboracion', 'GET /colaboracion/eventos'].includes(route)) return false;
     try {

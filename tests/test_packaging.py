@@ -38,8 +38,9 @@ class Packaging(unittest.TestCase):
             self.assertTrue((project / 'extensions/biz/bot.cjs').is_file())
             page = (project / 'extensions/biz/pages/colaboracion.yaml').read_text()
             self.assertIn('visible: {api: colaboracion/estado, field: disponible}', page)
+            self.assertIn('counter: {api: colaboracion/estado, field: pendientes, attention: true}', page)
             self.assertIn('beside: agent', page)
-            for name in ('collaboration.cjs', 'collaboration-bot.cjs', 'collaboration-client.cjs', 'collaboration-listener.cjs', 'collaboration-panel.cjs', 'collaboration-prompts.cjs',
+            for name in ('collaboration.cjs', 'collaboration-bot.cjs', 'collaboration-client.cjs', 'collaboration-listener.cjs', 'collaboration-notices.cjs', 'collaboration-panel.cjs', 'collaboration-prompts.cjs',
                          'collaboration-store.cjs', 'collaboration-threads.cjs', 'collaboration-tool.cjs', 'collaboration-worker.cjs',
                          'panel/colaboracion.html', 'panel/colaboracion.js', 'panel/colaboracion.css'):
                 self.assertTrue((project / 'extensions/biz' / name).is_file(), name)
