@@ -36,6 +36,13 @@ class Packaging(unittest.TestCase):
             self.assertTrue((project / 'extensions/biz/panel/main.js').is_file())
             self.assertTrue((project / 'extensions/biz/pages/overview.yaml').is_file())
             self.assertTrue((project / 'extensions/biz/bot.cjs').is_file())
+            page = (project / 'extensions/biz/pages/colaboracion.yaml').read_text()
+            self.assertIn('visible: {api: colaboracion/estado, field: disponible}', page)
+            self.assertIn('beside: agent', page)
+            for name in ('collaboration.cjs', 'collaboration-bot.cjs', 'collaboration-client.cjs', 'collaboration-listener.cjs', 'collaboration-panel.cjs', 'collaboration-prompts.cjs',
+                         'collaboration-store.cjs', 'collaboration-threads.cjs', 'collaboration-tool.cjs', 'collaboration-worker.cjs',
+                         'panel/colaboracion.html', 'panel/colaboracion.js', 'panel/colaboracion.css'):
+                self.assertTrue((project / 'extensions/biz' / name).is_file(), name)
             self.assertTrue((project / 'extensions/biz/process.yaml').is_file())
             for name in ('authorize.caddy', 'bearer.caddy', 'native-sign-in.caddy', 'panel-access.caddy', 'mcp-authorize', 'pages/workflows.yaml', 'pages/feedback.yaml'):
                 self.assertFalse((project / 'extensions/biz' / name).exists(), name)

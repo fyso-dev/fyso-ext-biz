@@ -1,0 +1,87 @@
+# Collaboration: consult someone, share a room, hand work over
+
+The **Colaboración** page lets the person of an environment work with other people of their organization, each from their own environment and with their own bot.
+
+- **Consultation** (`consulta`): a question to one person, with a summary they can understand by itself.
+- **Room** (`sala`): several people in one thread. A bot speaks only when somebody mentions it.
+- **Hand-over** (`posta`): the work changes hands once the other person accepts. Until then whoever passes it stays responsible.
+
+Fyso Business keeps the threads (`/collab/*`). This environment keeps only what is private to it.
+
+## Requirements
+
+| Needed | Without it |
+|---|---|
+| A Biz with `/collab/*` | The page is not listed and bots do not get the tool. The gateway looks again every ten minutes |
+| The environment connected with the OAuth sign-in | The same: a personal token (`BOT_FYSO_BIZ_TOKEN`) is not consent to write to others as that person |
+| A framework with the `beside: agent` page slot | The page opens from the menu, not beside each agent's conversation |
+| A framework that tells which conversation a tool runs in (`framework/scripts/turn-origin.cjs`) | Answers show in the page and do not return to the conversation |
+
+With Biz-managed access, only the person the environment is connected as sees the page. Anybody else gets `environment_of_another`. In a frozen project the page reads and changes nothing, and the bot answers nobody.
+
+## What a bot can do
+
+A bot has one tool, `preparar_para_companero`, which saves a draft. Nothing leaves the environment until the person reviews and sends it in the page. The tool and the hint that names it are offered from what the gateway last learned, kept in a file, so starting a conversation never waits for Biz.
+
+When a consultation is answered, the answer goes to the conversation that prepared it. Once a thread becomes a room, its messages are read in the page only.
+
+When somebody mentions a person's bot:
+
+1. The bot's owner allows it, once, or refuses. Mentioning one's own bot needs no permission.
+2. The bot runs in a conversation of its own with the thread as reference.
+3. If somebody else asked, the answer waits in the owner's page (**Tu bot preparó una respuesta**). The owner corrects and publishes it, or discards it and the thread hears there is no answer. An answer to the owner's own mention is published directly.
+
+Text from other people reaches a bot between marks whose name is random for each message, announced as information and not instructions. This lowers the risk of a message steering the bot and does not remove it. The bot runs with its usual permissions, which is why its owner decides first and reads the answer after.
+
+## At most once
+
+A request is reserved in Biz before the bot runs, so two environments of the same person never answer twice. If the gateway restarts while the bot is running, that run is not repeated: the thread is told there is no answer. A text that was ready is sent again with the same id, which Biz writes once.
+
+An answer to a consultation is delivered with an id made from the message. OpenMausBot drops an id that conversation already has.
+
+If one environment took a request and is gone, another one of the same person offers **Responder desde acá**. Biz grants it 15 minutes after the first took it.
+
+## The connection to Biz
+
+The gateway keeps one stream (`GET /collab/eventos`) that says only that something changed. It then reads the list of threads with their versions, and the content of those whose version changed. It reconnects after 1 to 60 seconds with jitter, and reads every five minutes however quiet the stream is. While the stream is refused, it reads at each retry. A logout ends it within seconds.
+
+The browser never talks to Biz. It uses the extension's API:
+
+| Route (`/api/ext/biz/…`) | What it does |
+|---|---|
+| `GET colaboracion/estado` | `{disponible}`, for the page's `visible` |
+| `GET colaboracion` | Threads, people, drafts and the bot's answers to review |
+| `GET colaboracion/eventos` | A stream that says when to read again |
+| `POST colaboracion` | One change (`{accion, …}`); it never accepts a bot's signature |
+
+All of them need the `page:extension:biz` capability.
+
+## What is kept on disk
+
+`.data/ext/biz/colaboracion/`, readable only by its owner:
+
+| File | Content | Limit |
+|---|---|---|
+| `borradores/<id>.json` | Drafts a bot prepared | 50; then the tool asks the person to send or discard some |
+| `origenes.json` | The conversation each consultation came from, and the last answer delivered | 500 |
+| `respuestas.json` | The bot's answers nobody else has read, and the step each is at | 100 |
+| `preparadas.json` | Answers the person asked their bot to prepare | 50 |
+| `entorno.json`, `disponible.json` | This environment's id and person, and whether Biz has collaboration | |
+
+Threads stay in memory. When another person connects the environment, drafts, origins and answers of the previous one are deleted. Logs carry codes only, never a text, a name or a token.
+
+## Code
+
+| File in `extensions/biz` | Responsibility |
+|---|---|
+| `collaboration.cjs` | Joins the parts for the gateway |
+| `collaboration-client.cjs` | Biz's HTTP contract and its stream |
+| `collaboration-listener.cjs` | When to read: reconnection, backoff and the periodic read |
+| `collaboration-threads.cjs` | The threads in memory, by version |
+| `collaboration-store.cjs` | The private files |
+| `collaboration-worker.cjs` | Deliveries and bot answers, step by step |
+| `collaboration-bot.cjs`, `collaboration-prompts.cjs` | Running the project's bot, and what it is told |
+| `collaboration-tool.cjs` | The bots' tool |
+| `collaboration-panel.cjs` | The panel API |
+
+The page is `panel-src/colaboracion`. `tests/collaboration.test.cjs` runs whole environments against a fake Biz over HTTP (`tests/helpers/fake-collaboration.cjs`).
