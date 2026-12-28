@@ -9,7 +9,8 @@ export type Draft = { id:string; tipo:'consulta'|'posta'; para:string; titulo:st
 /** The person's bot at work on a request of a thread. `lista`: only they have read `texto`. */
 export type Answer = { evento:string; hilo:string; estado:'tomando'|'trabajando'|'lista'|'publicando'|'fallida'; texto?:string };
 export type Prepared = { hilo:string; estado:'preparando'|'lista'|'fallida'; texto?:string; en:string };
-export type Page = { yo:{id:string; nombre:string}; personas:Person[]; hilos:Thread[]; aviso?:string; borradores:Draft[]; respuestas:Answer[]; preparadas:Prepared[] };
+/** Every thread has what lists it; only `abierto`, the one asked for, has all its events with their text. */
+export type Page = { abierto:string|null; yo:{id:string; nombre:string}; personas:Person[]; hilos:Thread[]; aviso?:string; borradores:Draft[]; respuestas:Answer[]; preparadas:Prepared[] };
 export type Kind = 'consulta'|'sala'|'posta';
 
 export const waiting = (hilo:Thread) => hilo.cerrado ? [] : hilo.eventos.filter(e => e.estado === 'espera');

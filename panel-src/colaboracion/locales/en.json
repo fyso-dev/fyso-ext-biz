@@ -172,7 +172,7 @@
       "hilo_cerrado": "The thread is closed.",
       "hilo_lleno": "The thread reached its limit. Open a new one to continue.",
       "persona_desconocida": "Choose who to send it to.",
-      "pedido_no_disponible": "That request no longer waits for an answer from here.",
+      "pedido_no_disponible": "That request cannot be answered from here right now.",
       "demasiado_rapido": "Too many changes in a row. Wait a minute and try again.",
       "environment_of_another": "This environment is connected as another person.",
       "not_connected": "This environment is not connected to Fyso Business yet.",

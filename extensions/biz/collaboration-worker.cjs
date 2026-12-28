@@ -23,6 +23,8 @@ function worker({store, bots, write, changed = () => {}, frozen = () => false, l
   let latest = null, registered = '', timer = null, stopped = false;
 
   function put(id, record) { store.answers.set(id, record); changed(); }
+  /** The next step of a job, unless another person connected this environment and it is gone. */
+  function move(id, record) { if (store.answers.get(id)) put(id, record); }
   function drop(id) { handled.add(id); put(id, null); }
 
   /** Run one job per key, a few at a time; a failed one waits longer each time. */
@@ -39,7 +41,8 @@ function worker({store, bots, write, changed = () => {}, frozen = () => false, l
   }
   function schedule() {
     clearTimeout(timer);
-    const next = Math.min(...[...waits.values()].map(w => w.until));
+    // One already due is running, waits for a free place, or has nothing left to do.
+    const next = Math.min(...[...waits.values()].map(w => w.until).filter(until => until > Date.now()));
     if (!stopped && Number.isFinite(next)) { timer = setTimeout(start, Math.max(10, next - Date.now())); timer.unref(); }
   }
 
@@ -51,18 +54,23 @@ function worker({store, bots, write, changed = () => {}, frozen = () => false, l
     registered = key;
   }
 
+  /** Asked before every step: a job outlives the moment it started in. */
+  const allowed = snapshot => !frozen() && latest?.yo.id === snapshot.yo.id;
+
   const answersTo = (hilo, origin, yo) => hilo.eventos.filter(e => e.tipo === 'mensaje' && e.de !== yo && !e.bot && e.seq > origin.seq);
   /** Take the answers of a consultation to the conversation that asked, in order. */
   async function deliver(snapshot, hilo) {
     for (const e of answersTo(hilo, store.origins.get(hilo.id), snapshot.yo.id)) {
       const origin = store.origins.get(hilo.id);
+      if (!origin || !allowed(snapshot)) return;
       try { await bots.tell(origin, {prompt: prompts.answered(snapshot, hilo, e), sendId: `colab_${e.id}`}); } catch (error) {
         // While OpenMausBot is down nothing counts. If it is up, the conversation may be gone: the answer stays in the panel.
         await bots.mine({fresh: true});
+        if (!store.origins.get(hilo.id)) return;
         const tries = (origin.tries ?? 0) + 1;
         if (tries < TRIES) { store.origins.set(hilo.id, {...origin, tries}); throw error; }
       }
-      store.origins.set(hilo.id, {bot: origin.bot, task: origin.task, seq: e.seq});
+      if (store.origins.get(hilo.id)) store.origins.set(hilo.id, {bot: origin.bot, task: origin.task, seq: e.seq});
     }
   }
 
@@ -70,7 +78,7 @@ function worker({store, bots, write, changed = () => {}, frozen = () => false, l
     async tomando({e}) {
       const {tomado} = await write('tomar', {evento: e.id, entorno: store.environment});
       if (!tomado) return drop(e.id);
-      put(e.id, {estado: 'trabajando', hilo: e.hilo});
+      move(e.id, {estado: 'trabajando', hilo: e.hilo});
       return true;
     },
     async trabajando({snapshot, hilo, e, own, started}) {
@@ -78,10 +86,10 @@ function worker({store, bots, write, changed = () => {}, frozen = () => false, l
       if (started) {
         try { text = await bots.ask({kind: 'Colaboración', title: hilo.titulo, prompt: prompts.mentioned(snapshot, hilo, e, own), sendId: `colab_${e.id}`}); } catch { /* no answer */ }
       }
-      put(e.id, text === null ? {estado: 'fallida', hilo: e.hilo} : {estado: own ? 'publicando' : 'lista', hilo: e.hilo, texto: text});
+      move(e.id, text === null ? {estado: 'fallida', hilo: e.hilo} : {estado: own ? 'publicando' : 'lista', hilo: e.hilo, texto: text});
     },
     async publicando({e, record}) { await write('mensaje', {id: derived('respuesta', e.id), hilo: e.hilo, texto: record.texto, responde_a: e.id}); drop(e.id); },
-    async fallida({e}) { await write('fallar', {evento: e.id}); drop(e.id); },
+    async fallida({e}) { await write('fallar', {evento: e.id, entorno: store.environment}); drop(e.id); },
   };
   async function answer(snapshot, hilo, event) {
     const e = {...event, hilo: hilo.id}, own = e.de === snapshot.yo.id;
@@ -89,6 +97,7 @@ function worker({store, bots, write, changed = () => {}, frozen = () => false, l
     // Only a run this very job is about to start is one to start: any other `trabajando` was cut by a restart.
     let started = false;
     for (let record; (record = store.answers.get(e.id)) && steps[record.estado];) {
+      if (!allowed(snapshot)) return;
       try { started = await steps[record.estado]({snapshot, hilo, e, own, record, started}) === true; } catch (error) {
         if (!final(error)) throw error;
         drop(e.id);
@@ -130,7 +139,7 @@ function worker({store, bots, write, changed = () => {}, frozen = () => false, l
       const record = store.answers.get(id);
       if (record?.estado !== 'lista') throw Error('pedido_no_disponible');
       try {
-        if (text === null) await write('fallar', {evento: id});
+        if (text === null) await write('fallar', {evento: id, entorno: store.environment});
         else await write('mensaje', {id: derived('respuesta', id), hilo: record.hilo, texto: text, responde_a: id});
       } catch (error) {
         if (error.message === 'pedido_no_disponible') drop(id);

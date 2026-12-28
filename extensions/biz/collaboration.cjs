@@ -15,8 +15,10 @@ function collaboration({env = process.env, biz = client({env}), bots = botsOf({e
   const store = storeOf(env);
   // A preparation a restart cut.
   for (const [hilo, {estado}] of store.prepared.entries()) if (estado === 'preparando') store.prepared.set(hilo, {estado: 'fallida'});
-  const {read, write, follow} = biz;
-  const threads = threadsOf({read, write,
+  const {read, follow} = biz;
+  /** Everything is written for whoever the threads were read as. */
+  const write = (route, payload) => biz.write(route, payload, threads.connection);
+  const threads = threadsOf({read, write: biz.write, connected: biz.connected,
     updated(snapshot, news) {
       store.belongsTo(snapshot.yo.id);
       store.setAvailable(snapshot.yo.id);

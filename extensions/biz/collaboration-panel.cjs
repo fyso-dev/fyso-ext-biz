@@ -35,9 +35,9 @@ function panel({env, threads, store, bots, worker, write, frozen = () => false})
 
   const mine = (req, yo) => !bizManaged(env) || (Boolean(yo) && bizIdentity(env, req.headers)?.subject === yo);
   async function current(req) {
-    if (!threads.snapshot) await threads.refresh();
+    if (!threads.snapshot || threads.stale()) await threads.refresh();
     const {snapshot} = threads;
-    if (!snapshot) throw Error(threads.failure ?? 'unavailable');
+    if (!snapshot || threads.stale()) throw Error(threads.failure ?? 'unavailable');
     if (!mine(req, snapshot.yo.id)) throw Error('environment_of_another');
     return snapshot;
   }
@@ -47,7 +47,14 @@ function panel({env, threads, store, bots, worker, write, frozen = () => false})
     return hilo;
   };
 
-  const page = snapshot => ({...snapshot,
+  /** Enough of a thread to list it: who wrote last and what waits for somebody, without what was said. */
+  function outline(hilo, yo) {
+    const {eventos} = hilo, kept = new Set([eventos[0], eventos.findLast(e => e.de !== yo), eventos.at(-1)]);
+    return {...hilo, eventos: eventos.filter(e => kept.has(e) || e.estado === 'espera').map(e => ({...e, texto: '', resumen: null}))};
+  }
+  /** What the page shows, with the content of the one thread it has open. */
+  const page = (snapshot, abierto) => ({...snapshot, abierto,
+    hilos: snapshot.hilos.map(h => h.id === abierto ? h : outline(h, snapshot.yo.id)),
     // The last threads read, while Biz does not answer.
     ...(threads.failure && {aviso: threads.failure}),
     borradores: store.drafts().map(({origen, ...draft}) => ({...draft, vuelve: Boolean(origen)})),
@@ -73,7 +80,7 @@ function panel({env, threads, store, bots, worker, write, frozen = () => false})
     },
     async 'no-publicar'(snapshot, {evento}) { await worker.review(evento, null); return {ok: true}; },
     /** A request another environment of this person took: nobody will answer it. */
-    async soltar(snapshot, {evento}) { return write('fallar', {evento}); },
+    async soltar(snapshot, {evento}) { return write('fallar', {evento, entorno: store.environment}); },
     async retomar(snapshot, {evento}) { await worker.retake(evento); return {ok: true}; },
     async hilo(snapshot, data) {
       const draft = data.borrador && store.drafts().find(d => d.id === data.borrador);
@@ -121,6 +128,7 @@ function panel({env, threads, store, bots, worker, write, frozen = () => false})
 
   async function events(req, res) {
     await current(req);
+    if (res.destroyed) return;
     if (streams.size >= MAX_STREAMS) return res.writeHead(503, {'Cache-Control': 'no-store'}).end();
     res.writeHead(200, {'Content-Type': 'text/event-stream; charset=utf-8', 'Cache-Control': 'no-store, no-transform', 'X-Accel-Buffering': 'no'});
     res.write('event: cambio\ndata: {}\n\n');
@@ -137,7 +145,7 @@ function panel({env, threads, store, bots, worker, write, frozen = () => false})
 
   /** Answer a request of this API; false when the path is another one's. */
   async function handle(req, res) {
-    const {pathname} = new URL(req.url, 'http://local'), route = `${req.method} ${pathname}`;
+    const {pathname, searchParams} = new URL(req.url, 'http://local'), route = `${req.method} ${pathname}`;
     const reply = value => res.writeHead(200, {'Content-Type': 'application/json', 'Cache-Control': 'no-store'}).end(JSON.stringify(value));
     if (route === 'GET /colaboracion/estado') {
       const {disponible, yo} = availability(env);
@@ -146,7 +154,7 @@ function panel({env, threads, store, bots, worker, write, frozen = () => false})
     if (!['GET /colaboracion', 'POST /colaboracion', 'GET /colaboracion/eventos'].includes(route)) return false;
     try {
       if (route === 'GET /colaboracion/eventos') await events(req, res);
-      else reply(req.method === 'GET' ? page(await current(req)) : await act(req));
+      else reply(req.method === 'GET' ? page(await current(req), searchParams.get('hilo')) : await act(req));
     } catch (error) { reply({error: said(error)}); }
     return true;
   }

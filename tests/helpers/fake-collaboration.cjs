@@ -61,7 +61,7 @@ async function collaborationBiz(t, {people = {ana: 'Ana', bruno: 'Bruno', carla:
     },
     fallar(yo, d) {
       const [hilo, e] = eventOf(d.evento);
-      if (e.para !== yo || !['ok', 'tomado'].includes(e.estado)) throw 'pedido_no_disponible';
+      if (e.para !== yo || !['ok', 'tomado'].includes(e.estado) || (e.estado === 'tomado' && e.entorno !== d.entorno && Date.now() - e.at < LEASE)) throw 'pedido_no_disponible';
       e.estado = 'fallido'; biz.add(hilo, yo, 'sistema', {texto: 'pedido_fallido'});
       return {ok: true};
     },

@@ -15,9 +15,9 @@ Fyso Business keeps the threads (`/collab/*`). This environment keeps only what 
 | A Biz with `/collab/*` | The page is not listed and bots do not get the tool. The gateway looks again every ten minutes |
 | The environment connected with the OAuth sign-in | The same: a personal token (`BOT_FYSO_BIZ_TOKEN`) is not consent to write to others as that person |
 | A framework with the `beside: agent` page slot | The page opens from the menu, not beside each agent's conversation |
-| A framework that tells which conversation a tool runs in (`framework/scripts/turn-origin.cjs`) | Answers show in the page and do not return to the conversation |
+| A framework that tells which conversation a tool runs in (`framework/scripts/turn-origin.cjs`, on Linux) | Answers show in the page and do not return to the conversation |
 
-With Biz-managed access, only the person the environment is connected as sees the page. Anybody else gets `environment_of_another`. In a frozen project the page reads and changes nothing, and the bot answers nobody.
+With Biz-managed access, only the person the environment is connected as sees the page. Anybody else gets `environment_of_another`. Without managed access the panel does not know who is looking: whoever may open that panel acts as the connected person, as with everything else in the extension. In a frozen project the page reads and changes nothing, and the bot answers nobody; a job already running stops before its next step.
 
 ## What a bot can do
 
@@ -39,18 +39,18 @@ A request is reserved in Biz before the bot runs, so two environments of the sam
 
 An answer to a consultation is delivered with an id made from the message. OpenMausBot drops an id that conversation already has.
 
-If one environment took a request and is gone, another one of the same person offers **Responder desde acá**. Biz grants it 15 minutes after the first took it.
+If one environment took a request and is gone, another one of the same person offers **Responder desde acá**. Biz grants it 15 minutes after the first took it, and from then on the first can no longer give it up as failed. The bot runs again there, so an answer the first environment had ready and unread is lost. That is why it is the person's decision and never automatic.
 
 ## The connection to Biz
 
-The gateway keeps one stream (`GET /collab/eventos`) that says only that something changed. It then reads the list of threads with their versions, and the content of those whose version changed. It reconnects after 1 to 60 seconds with jitter, and reads every five minutes however quiet the stream is. While the stream is refused, it reads at each retry. A logout ends it within seconds.
+The gateway keeps one stream (`GET /collab/eventos`) that says only that something changed. It then reads the list of threads with their versions, and the content of those whose version changed. It reconnects after 1 to 60 seconds with jitter, starting again only after a connection that lasted 30 seconds, and reads every five minutes however quiet the stream is. While the stream is refused, it reads at each retry. A logout ends it within seconds.
 
 The browser never talks to Biz. It uses the extension's API:
 
 | Route (`/api/ext/biz/…`) | What it does |
 |---|---|
 | `GET colaboracion/estado` | `{disponible}`, for the page's `visible` |
-| `GET colaboracion` | Threads, people, drafts and the bot's answers to review |
+| `GET colaboracion?hilo=<id>` | People, drafts, the bot's answers to review and the threads. Only the thread named comes with its text; the others bring what lists them |
 | `GET colaboracion/eventos` | A stream that says when to read again |
 | `POST colaboracion` | One change (`{accion, …}`); it never accepts a bot's signature |
 
@@ -68,7 +68,7 @@ All of them need the `page:extension:biz` capability.
 | `preparadas.json` | Answers the person asked their bot to prepare | 50 |
 | `entorno.json`, `disponible.json` | This environment's id and person, and whether Biz has collaboration | |
 
-Threads stay in memory. When another person connects the environment, drafts, origins and answers of the previous one are deleted. Logs carry codes only, never a text, a name or a token.
+Threads stay in memory. When another person connects the environment, drafts, origins and answers of the previous one are deleted, and so is what they typed in that browser tab. A read, a write or a bot run belongs to the connection it started under: one decided for the previous person is dropped, never sent as the next. Logs carry codes only, never a text, a name or a token.
 
 ## Code
 

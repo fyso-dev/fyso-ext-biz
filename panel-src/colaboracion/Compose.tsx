@@ -1,6 +1,6 @@
 import { useState, useTranslation } from '@fyso/panel';
 import type { Run } from './api';
-import { idFor, sent, type Change, type Fields } from './fields';
+import type { Typed } from './fields';
 import type { Kind, Page, Person, Thread } from './model';
 import { Back, Button } from './parts';
 
@@ -8,9 +8,11 @@ export type Form = { tipo:Kind; borrador?:string; pedido?:string; hilo?:string }
 const MAX_ROOM = 20;
 
 /** Consult someone, open a room or hand work over; the last one also from a thread. */
-export function Compose({page, form, thread, fields, change, busy, run, onBack, onSent, onDone}:Readonly<{page:Page; form:Form; thread?:Thread; fields:Fields; change:Change; busy:string; run:Run;
+export function Compose({page, form, thread, typed, busy, run, onBack, onSent, onDone}:Readonly<{page:Page; form:Form; thread?:Thread; typed:Typed; busy:string; run:Run;
   onBack:() => void; onSent:(id:string) => void; onDone:() => void}>) {
-  const {t} = useTranslation();
+  const {t} = useTranslation(), {fields, idFor, sent} = typed;
+  // What is being sent stays as it was sent.
+  const change:Typed['change'] = (...changes) => { if (!busy) typed.change(...changes); };
   const [missing, setMissing] = useState('');
   const {tipo} = form, value = (key:string) => fields[`f:${key}`] ?? '';
   const others = page.personas.filter(p => p.id !== page.yo.id && (!thread || thread.personas.includes(p.id)));
@@ -31,8 +33,8 @@ export function Compose({page, form, thread, fields, change, busy, run, onBack, 
   async function discard() { if (await run('discard', {accion:'descartar', borrador:form.borrador})) onDone(); }
 
   const text = (key:string, name:string, rows:number, max = 8000) => <label>{t(name)}
-    <textarea rows={rows} maxLength={max} value={value(key)} onChange={event => change({[`f:${key}`]:event.target.value})} /></label>;
-  const line = (name:string) => <label>{t(name)}<input type="text" maxLength={120} value={value('titulo')} onChange={event => change({'f:titulo':event.target.value})} /></label>;
+    <textarea rows={rows} maxLength={max} readOnly={Boolean(busy)} value={value(key)} onChange={event => change({[`f:${key}`]:event.target.value})} /></label>;
+  const line = (name:string) => <label>{t(name)}<input type="text" maxLength={120} readOnly={Boolean(busy)} value={value('titulo')} onChange={event => change({'f:titulo':event.target.value})} /></label>;
   const person = (name:string) => <label>{t(name)}
     <select value={chosen[0] ?? ''} onChange={event => change({'f:para':event.target.value})}>
       <option value="">{t('colab.form.choose')}</option>

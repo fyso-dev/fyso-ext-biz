@@ -1,14 +1,14 @@
 import { useEffect, useRef, useState, useTranslation } from '@fyso/panel';
 import type { Run } from './api';
-import { idFor, sent, type Change, type Fields } from './fields';
+import type { Typed } from './fields';
 import { Message } from './Message';
 import { statusOf, waiting, type Answer, type Page, type Thread } from './model';
 import { Back, Button, Tag, useNames } from './parts';
 
-type Props = Readonly<{page:Page; thread:Thread; fields:Fields; change:Change; busy:string; run:Run; say:(key:string) => void; onHandOver:() => void; onBack:() => void}>;
+type Props = Readonly<{page:Page; thread:Thread; typed:Typed; busy:string; run:Run; say:(key:string) => void; onHandOver:() => void; onBack:() => void}>;
 
 /** The bot's answer to somebody else's request, before anybody else reads it. */
-function Review({answer, page, thread, fields, change, busy, run}:Props & {answer:Answer}) {
+function Review({answer, page, thread, typed:{fields, change}, busy, run}:Props & {answer:Answer}) {
   const {t} = useTranslation(), {name} = useNames(page);
   const key = `r:${answer.evento}`, asked = thread.eventos.find(e => e.id === answer.evento), text = fields[key] ?? answer.texto ?? '';
   const decide = async (body:Record<string, unknown>) => { if (await run('review', {evento:answer.evento, ...body})) change({[key]:undefined}); };
@@ -24,7 +24,7 @@ function Review({answer, page, thread, fields, change, busy, run}:Props & {answe
 
 /** What waits for this person, then the field to write, then what may be done with the thread. */
 function Footer(props:Props) {
-  const {page, thread, fields, change, busy, run, say, onHandOver, onBack} = props;
+  const {page, thread, typed:{fields, change, idFor, sent, now}, busy, run, say, onHandOver, onBack} = props;
   const {t} = useTranslation(), {name} = useNames(page);
   const [adding, setAdding] = useState(false), [deleting, setDeleting] = useState(false);
   const key = `m:${thread.id}`, botKey = `b:${thread.id}`, usedKey = `p:${thread.id}`;
@@ -45,7 +45,10 @@ function Footer(props:Props) {
     const texto = text.trim();
     if (!texto) return;
     const body = bot ? {accion:'pedido-bot', hilo:thread.id, para:bot, texto} : {accion:'mensaje', hilo:thread.id, texto};
-    if (await run('write', {...body, id:idFor(key, body)})) { sent(key); change({[key]:undefined, [botKey]:undefined, [usedKey]:undefined}); }
+    if (!await run('write', {...body, id:idFor(key, body)})) return;
+    sent(key);
+    // What was typed meanwhile is the next message.
+    change({[botKey]:undefined, ...(now(key).trim() === texto && {[key]:undefined, [usedKey]:undefined})});
   }
   const field = (label:string, rows:number) => <textarea className="co-grow" rows={rows} maxLength={8000} aria-label={t(label)} placeholder={t(label)} value={text}
     onChange={event => change({[key]:event.target.value})} onKeyDown={event => { if (event.key === 'Enter' && (event.ctrlKey || event.metaKey) && !busy) void write(); }} />;

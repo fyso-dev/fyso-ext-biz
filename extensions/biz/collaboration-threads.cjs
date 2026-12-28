@@ -3,12 +3,14 @@
 const BATCH = 25;
 const CODES = new Set(['not_connected', 'unsupported', 'reauthorize_required', 'forbidden', 'unavailable']);
 
-function threads({read, write, updated = () => {}, failed = () => {}}) {
+/** `connected()` tells apart the connections of this environment: what one read is never shown or used under another. */
+function threads({read, write, connected = () => null, updated = () => {}, failed = () => {}}) {
   const kept = new Map();
-  let snapshot = null, failure = null, seen = '', current = null, next = null;
+  let snapshot = null, failure = null, seen = '', current = null, next = null, whose = null;
 
   function forget() { kept.clear(); snapshot = null; seen = ''; }
   async function load() {
+    const asking = connected();
     const estado = await read('estado');
     if (typeof estado?.yo?.id !== 'string' || !Array.isArray(estado.personas) || !Array.isArray(estado.hilos)) throw Error('unavailable');
     // Another person connected this environment: nothing of the previous one stays.
@@ -17,11 +19,13 @@ function threads({read, write, updated = () => {}, failed = () => {}}) {
     for (const id of kept.keys()) if (!mine.has(id)) kept.delete(id);
     const changed = estado.hilos.filter(h => kept.get(h.id)?.version !== h.version).map(h => h.id);
     for (let i = 0; i < changed.length; i += BATCH) {
-      const ids = changed.slice(i, i + BATCH), {hilos} = await write('hilos', {ids});
+      const ids = changed.slice(i, i + BATCH), {hilos} = await write('hilos', {ids}, asking);
       // One Biz leaves out is not this person's any more.
       for (const id of ids) kept.delete(id);
       for (const hilo of hilos) kept.set(hilo.id, hilo);
     }
+    if (connected() !== asking) throw Error('unavailable');
+    whose = asking;
     return {yo: estado.yo, personas: estado.personas, hilos: estado.hilos.map(h => kept.get(h.id)).filter(Boolean)};
   }
   function fail(code) {
@@ -43,7 +47,7 @@ function threads({read, write, updated = () => {}, failed = () => {}}) {
     if (!current) return current = start();
     return next ??= current.then(() => { next = null; return current ??= start(); });
   }
-  return {refresh, fail, get snapshot() { return snapshot; }, get failure() { return failure; }};
+  return {refresh, fail, stale: () => connected() !== whose, get connection() { return whose; }, get snapshot() { return snapshot; }, get failure() { return failure; }};
 }
 
 module.exports = {threads};

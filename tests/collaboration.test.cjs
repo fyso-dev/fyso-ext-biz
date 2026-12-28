@@ -7,7 +7,7 @@ const {randomUUID} = require('node:crypto');
 const {collaborationBiz, fakeOmb} = require('./helpers/fake-collaboration.cjs');
 const {collaboration} = require('../extensions/biz/collaboration.cjs');
 const {client} = require('../extensions/biz/collaboration-client.cjs');
-const {listener, backoff, NO_GRANT, OLDER_BIZ} = require('../extensions/biz/collaboration-listener.cjs');
+const {listener, backoff, STABLE, NO_GRANT, OLDER_BIZ} = require('../extensions/biz/collaboration-listener.cjs');
 const {bots} = require('../extensions/biz/collaboration-bot.cjs');
 const {threads} = require('../extensions/biz/collaboration-threads.cjs');
 const {offer} = require('../extensions/biz/collaboration-tool.cjs');
@@ -101,16 +101,16 @@ test('the stream reconnects after a cut, and what changed meanwhile is read', as
   assert.ok(e.logs.every(line => !line.includes('Precio')));
 });
 
-test('waits grow from one second to one minute, with jitter, and start again after a connection', async () => {
-  assert.deepEqual([0, 1, 3, 6, 20].map(n => backoff(n, () => 1)), [1000, 2000, 8000, 60000, 60000]);
-  assert.deepEqual([0, 1, 3, 20].map(n => backoff(n, () => 0)), [1000, 1000, 4000, 30000]);
+test('waits grow to one minute, with jitter from the first, and start again only after a connection that lasted', async () => {
+  assert.deepEqual([0, 1, 3, 6, 20].map(n => backoff(n, () => 1)), [2000, 4000, 16000, 60000, 60000]);
+  assert.deepEqual([0, 1, 3, 20].map(n => backoff(n, () => 0)), [1000, 2000, 8000, 30000]);
   const waits = [], failures = [];
-  let turn = 0;
-  const script = ['unavailable', 'unavailable', 'unavailable', null, 'unavailable', 'not_connected', 'unsupported'];
-  const l = listener({random: () => 1, refresh: async () => {}, failed: code => failures.push(code), sleep: async ms => { waits.push(ms); if (turn === script.length) l.stop(); },
-    follow: async ({changed}) => { const code = script[turn++]; if (code) throw Error(code); changed(); }});
+  let turn = 0, clock = 0;
+  const script = ['unavailable', 'unavailable', 'brief', 'long', 'unavailable', 'not_connected', 'unsupported'];
+  const l = listener({random: () => 1, now: () => clock, refresh: async () => {}, failed: code => failures.push(code), sleep: async ms => { waits.push(ms); if (turn === script.length) l.stop(); },
+    follow: async ({changed}) => { const code = script[turn++]; if (code === 'long') clock += STABLE; if (!['brief', 'long'].includes(code)) throw Error(code); changed(); }});
   await l.run();
-  assert.deepEqual(waits, [1000, 2000, 4000, 1000, 2000, NO_GRANT, OLDER_BIZ]);
+  assert.deepEqual(waits, [2000, 4000, 8000, 2000, 4000, NO_GRANT, OLDER_BIZ]);
   assert.deepEqual(failures, ['not_connected', 'unsupported']);
 });
 
@@ -215,7 +215,7 @@ test('a draft goes out when the person sends it, and its answer reaches the conv
   assert.equal(e.omb.runs.length, 1);
   // A room is read in the panel: its messages do not interrupt the conversation.
   hilo.sala = true; biz.add(hilo, 'bruno', 'mensaje', {texto: 'Otra cosa'}); biz.signal();
-  await until(async () => (await e.get()).hilos[0].eventos.length === 3);
+  await until(async () => (await e.get(`?hilo=${id}`)).hilos[0].eventos.length === 3);
   assert.equal(e.omb.runs.length, 1);
 });
 
@@ -347,6 +347,8 @@ test('two environments of the same person: one answers, and the other can take o
   const first = other === one ? two : one;
   const left = biz.add(hilo, 'bruno', 'pedido_bot', {texto: 'x', para: 'ana', bot: 'Bot de Ana', estado: 'tomado', entorno: 'gone', at: Date.now()}); biz.signal();
   await until(async () => (await one.get()).hilos[0].eventos.some(e => e.id === left.id));
+  assert.deepEqual(await one.post({accion: 'soltar', evento: left.id}), {error: 'pedido_no_disponible'});
+  left.at -= 16 * 60 * 1000;
   assert.deepEqual(await one.post({accion: 'soltar', evento: left.id}), {ok: true});
   assert.equal(left.estado, 'fallido');
   await until(async () => !(await first.get()).respuestas.length);
@@ -411,6 +413,108 @@ test('accepting a hand-over opens a conversation with it, and is accepted even i
   assert.deepEqual(await e.post({accion: 'mensaje', id: randomUUID(), hilo: hilo.id, texto: 'x'}), {error: 'hilo_cerrado'});
   assert.deepEqual(await e.post({accion: 'borrar', hilo: hilo.id}), {ok: true});
   assert.deepEqual((await e.get()).hilos, []);
+});
+
+test('the page brings the text of the thread it has open, and only what lists the others', async t => {
+  const biz = await collaborationBiz(t), one = biz.thread('ana', ['ana', 'bruno']), two = biz.thread('ana', ['ana', 'bruno']), e = await environment(t, biz);
+  for (const hilo of [one, two]) {
+    biz.add(hilo, 'bruno', 'pregunta', {texto: 'reservado', resumen: 'reservado', para: 'ana', estado: 'espera'});
+    for (const de of ['bruno', 'bruno', 'ana', 'ana']) biz.add(hilo, de, 'mensaje', {texto: 'reservado'});
+  }
+  biz.signal();
+  const read = await until(async () => { const p = await e.get(`?hilo=${two.id}`); return p.hilos.every(h => h.eventos.length) && p; });
+  const [listed, open] = [one, two].map(({id}) => read.hilos.find(h => h.id === id).eventos);
+  assert.equal(read.abierto, two.id);
+  assert.deepEqual(open.map(x => x.texto), Array(5).fill('reservado'));
+  assert.deepEqual(listed.map(x => [x.seq, x.texto, x.resumen]), [[1, '', null], [3, '', null], [5, '', null]]);
+  assert.doesNotMatch(JSON.stringify(await e.get()), /reservado/);
+});
+
+test('what was read as one person is never shown or written as the next one', async t => {
+  const biz = await collaborationBiz(t), hilo = biz.thread('ana', ['ana', 'bruno']), e = await environment(t, biz);
+  await until(async () => (await e.get()).hilos.length === 1);
+  // Biz does not answer, so nothing newer than Ana's threads can be read.
+  biz.mode = 503; e.grant = {oauth: true, token: 'bruno'};
+  assert.deepEqual(await e.get(), {error: 'unavailable'});
+  assert.deepEqual(await e.post({accion: 'mensaje', id: randomUUID(), hilo: hilo.id, texto: 'x'}), {error: 'unavailable'});
+  biz.mode = 'up';
+  assert.deepEqual(await e.post({accion: 'mensaje', id: randomUUID(), hilo: hilo.id, texto: 'x'}), {error: 'environment_of_another'});
+  assert.deepEqual(biz.routes('mensaje'), []);
+  // The sign-in changes between the check and the request.
+  let whose = 'ana';
+  const c = client({env: {FYSO_BIZ_URL: biz.url}, connection: () => whose, credential: async () => { whose = 'bruno'; return {oauth: true, token: 'bruno'}; }});
+  await assert.rejects(c.write('cerrar', {hilo: hilo.id}, 'ana'), {message: 'unavailable'});
+  assert.deepEqual(biz.routes('cerrar'), []);
+});
+
+test('an answer the bot finished for the previous person is dropped', async t => {
+  let finish;
+  const biz = await collaborationBiz(t), hilo = biz.thread('bruno', ['bruno', 'ana']), omb = fakeOmb({answer: () => new Promise(resolve => { finish = resolve; })}), e = await environment(t, biz, 'ana', {omb});
+  asked(biz, hilo);
+  await until(() => finish);
+  e.grant = {oauth: true, token: 'carla'};
+  await until(async () => (await e.get('', 'carla')).yo?.id === 'carla');
+  finish('de Ana');
+  await new Promise(resolve => setTimeout(resolve, 40));
+  assert.deepEqual((await e.get('', 'carla')).respuestas, []);
+  assert.equal(fs.existsSync(path.join(folder(e.env), 'respuestas.json')), false);
+  assert.deepEqual([...biz.routes('mensaje'), ...biz.routes('fallar')], []);
+});
+
+test('freezing the project stops a job at its next step', async t => {
+  let frozen = false, finish;
+  const biz = await collaborationBiz(t), hilo = biz.thread('ana', ['bruno', 'ana']), omb = fakeOmb({answer: () => new Promise(resolve => { finish = resolve; })}), e = await environment(t, biz, 'ana', {omb, frozen: () => frozen});
+  let release; biz.held = {route: 'tomar', until: new Promise(resolve => { release = resolve; })};
+  const cut = asked(biz, hilo, {de: 'ana'});
+  await until(() => biz.routes('tomar').length === 1);
+  frozen = true; release(); biz.held = null;
+  await new Promise(resolve => setTimeout(resolve, 40));
+  assert.equal(omb.runs.length, 0);
+  frozen = false; biz.signal();
+  await until(() => cut.estado === 'fallido');
+  const done = asked(biz, hilo, {de: 'ana'});
+  await until(() => finish);
+  frozen = true; finish('Listo.');
+  await until(() => e.stored('respuestas.json')[done.id]?.estado === 'publicando');
+  await new Promise(resolve => setTimeout(resolve, 40));
+  assert.deepEqual(biz.routes('mensaje'), []);
+  frozen = false; biz.signal();
+  await until(() => done.estado === 'hecho');
+});
+
+test('a job that failed and has nothing left to do does not keep the gateway awake', async t => {
+  const {worker} = require('../extensions/biz/collaboration-worker.cjs');
+  let looks = 0;
+  const event = {id: randomUUID(), tipo: 'pedido_bot', para: 'ana', de: 'ana', estado: 'ok', seq: 1}, snapshot = {yo: {id: 'ana'}, personas: [], hilos: [{id: 'h', eventos: [event]}]};
+  const records = new Map();
+  const w = worker({retry: 5, log() {}, frozen: () => { looks++; return false; }, bots: {mine: async () => null}, write: async route => { if (route === 'tomar') throw Error('unavailable'); return {}; },
+    store: {environment: 'x', origins: new Map(), answers: {get: id => records.get(id), set: (id, v) => v ? records.set(id, v) : records.delete(id), entries: () => [...records], full: () => false}}});
+  t.after(() => w.stop());
+  w.look(snapshot);
+  await new Promise(resolve => setTimeout(resolve, 3));
+  w.look({...snapshot, hilos: [{...snapshot.hilos[0], cerrado: true}]});
+  await new Promise(resolve => setTimeout(resolve, 60));
+  const before = looks;
+  await new Promise(resolve => setTimeout(resolve, 150));
+  assert.equal(looks, before);
+});
+
+test('a page closed before its first read takes no place among the streams', async t => {
+  let release; const closed = [];
+  const {panel} = require('../extensions/biz/collaboration-panel.cjs');
+  const ready = new Promise(resolve => { release = resolve; }), threads = {snapshot: null, stale: () => false, refresh: async () => { await ready; threads.snapshot = {yo: {id: 'ana'}, personas: [], hilos: []}; }};
+  const p = panel({env: {}, threads, store: {draftNames: () => []}}), server = http.createServer((req, res) => p.handle(req, res));
+  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+  t.after(() => { p.stop(); server.closeAllConnections(); server.close(); });
+  const url = `http://127.0.0.1:${server.address().port}/colaboracion/eventos`;
+  for (let i = 0; i < 20; i++) { const quit = new AbortController(); closed.push(fetch(url, {signal: quit.signal}).catch(() => {})); setTimeout(() => quit.abort(), 30); }
+  await Promise.all(closed);
+  await new Promise(resolve => setTimeout(resolve, 30));
+  release();
+  await new Promise(resolve => setTimeout(resolve, 30));
+  const response = await fetch(url);
+  assert.equal(response.status, 200);
+  await response.body.cancel();
 });
 
 test('the page cannot sign as a bot, run anything else or send what is not JSON', async t => {

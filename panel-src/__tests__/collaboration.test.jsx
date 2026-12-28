@@ -12,7 +12,13 @@ let seq = 0, sources;
 const event = (tipo, de, more = {}) => ({ seq: ++seq, id: `e${seq}`, de, tipo, texto: `${tipo} ${seq}`, resumen: null, bot: null, para: null, estado: null, responde_a: null, decision: false, en: '2026-01-01T00:00:00Z', ...more });
 const thread = (id, eventos, more = {}) => ({ id, titulo: `Hilo ${id}`, sala: true, responsable: 'ana', cerrado: false, personas: ['ana', 'bruno'], version: eventos.length, ultimo: eventos.length, actualizado: '2026-01-01T00:00:00Z', eventos, ...more });
 const page = (hilos = [], more = {}) => ({ yo: { id: 'ana', nombre: 'Ana' }, personas: people, hilos, borradores: [], respuestas: [], preparadas: [], ...more });
-const serve = value => route('GET', URL, value);
+/** As the gateway does: every thread is listed without its text, and the one asked for comes whole. */
+const serve = value => {
+  const listed = value.hilos?.map(hilo => ({ ...hilo, eventos: hilo.eventos.map(e => ({ ...e, texto: '', resumen: null })) }));
+  route('GET', URL, listed ? { ...value, abierto: null, hilos: listed } : value);
+  for (const id of ['t1', 't2', 'sent']) route('GET', `${URL}?hilo=${id}`, listed ? { ...value, abierto: id, hilos: listed.map((hilo, i) => hilo.id === id ? value.hilos[i] : hilo) } : value);
+};
+const open = async id => { fireEvent.click(await screen.findByText(`Hilo ${id}`)); await screen.findByRole('heading', { name: `Hilo ${id}` }); };
 const posts = () => fakeFetch.mock.calls.filter(([, init]) => init?.method === 'POST').map(([, init]) => JSON.parse(init.body));
 /** Something changed: every open stream says so. */
 const nudge = () => act(async () => { for (const source of sources) source.listeners.cambio?.(); });
@@ -33,7 +39,7 @@ test('drafts come first, then what waits for this person, and a thread is new un
   const items = [...document.querySelectorAll('.co-item')].map(item => item.textContent);
   expect(items.map(item => /Precio|Hilo t\d/.exec(item)[0])).toEqual(['Precio', 'Hilo t2', 'Hilo t1', 'Hilo t3']);
   expect(items[1]).toContain(text.status.mine_posta); expect(items[2]).toContain(text.new); expect(items[3]).toContain(text.status.closed);
-  press(/Hilo t1/);
+  await open('t1');
   expect(document.activeElement.textContent).toBe('Hilo t1');
   press(text.back);
   expect(document.querySelectorAll('.co-item')[2].textContent).not.toContain(text.new);
@@ -46,6 +52,7 @@ test('a draft finds its person, is edited and sent as a consultation', async () 
   expect(screen.getByLabelText(text.form.to).value).toBe('bruno');
   expect(within(screen.getByLabelText(text.form.to)).getByText('Carla (todavía no se conectó)')).toBeTruthy();
   type(text.form.summary, 'Dos opciones, corregido');
+  vi.spyOn(crypto, 'randomUUID').mockReturnValueOnce('sent');
   fireEvent.submit(document.querySelector('form'));
   await waitFor(() => expect(posts()).toHaveLength(1));
   expect(posts()[0]).toMatchObject({ accion: 'hilo', tipo: 'consulta', para: ['bruno'], titulo: 'Precio', texto: '¿A o B?', resumen: 'Dos opciones, corregido', borrador: 'd1' });
@@ -67,7 +74,7 @@ test('a draft for somebody unknown asks for the person, and can be discarded', a
 test('a retry of the same text keeps its id, and other text is another message', async () => {
   serve(page([thread('t1', [event('mensaje', 'bruno')])]));
   render(<Collaboration />);
-  fireEvent.click(await screen.findByText('Hilo t1'));
+  await open('t1');
   route('POST', URL, { error: 'unavailable' });
   type(text.message, 'hola'); press(text.write);
   expect((await screen.findByRole('alert')).textContent).toBe(text.errors.unavailable);
@@ -85,7 +92,7 @@ test('what is typed and the focus survive new messages and a reload of the page'
   const first = event('mensaje', 'bruno');
   serve(page([thread('t1', [first])]));
   const view = render(<Collaboration />);
-  fireEvent.click(await screen.findByText('Hilo t1'));
+  await open('t1');
   const field = screen.getByLabelText(text.message);
   field.focus(); type(text.message, 'a medio escribir');
   serve(page([thread('t1', [first, event('mensaje', 'bruno', { texto: 'recién llegado' })])]));
@@ -97,11 +104,48 @@ test('what is typed and the focus survive new messages and a reload of the page'
   expect((await screen.findByLabelText(text.message)).value).toBe('a medio escribir');
 });
 
+test('a message whose answer was lost keeps its id after a reload, and what is typed while it is sent stays', async () => {
+  serve(page([thread('t1', [event('mensaje', 'bruno')])]));
+  const view = render(<Collaboration />);
+  await open('t1');
+  route('POST', URL, { error: 'unavailable' });
+  type(text.message, 'hola'); press(text.write);
+  await screen.findByRole('alert');
+  view.unmount(); render(<Collaboration />);
+  await screen.findByLabelText(text.message);
+  let answer; const waiting = new Promise(resolve => { answer = resolve; });
+  fakeFetch.mockImplementationOnce(() => waiting);
+  press(text.write);
+  type(text.message, 'y otra cosa');
+  await act(async () => { answer(new Response('{"ok":true}')); });
+  expect(screen.getByLabelText(text.message).value).toBe('y otra cosa');
+  await waitFor(() => expect(screen.getByRole('button', { name: text.write }).getAttribute('aria-disabled')).toBe(null));
+  route('POST', URL, { ok: true });
+  press(text.write);
+  await waitFor(() => expect(screen.getByLabelText(text.message).value).toBe(''));
+  const [first, again, next] = posts();
+  expect(again).toEqual(first); expect(next.id).not.toBe(first.id);
+});
+
+test('another person in the same tab finds nothing of what the previous one typed', async () => {
+  const mine = page([thread('t1', [event('mensaje', 'bruno')])]);
+  serve(mine);
+  render(<Collaboration />);
+  await open('t1');
+  type(text.message, 'privado de Ana');
+  serve({ ...mine, yo: { id: 'bruno', nombre: 'Bruno Díaz' } });
+  await nudge();
+  await screen.findByRole('heading', { name: text.title });
+  expect(JSON.stringify({ ...sessionStorage })).not.toContain('privado de Ana');
+  await open('t1');
+  expect(screen.getByLabelText(text.message).value).toBe('');
+});
+
 test('mentioning a bot sends it a request, and a decision is marked', async () => {
   const said = event('mensaje', 'bruno');
   serve(page([thread('t1', [said])]));
   render(<Collaboration />);
-  fireEvent.click(await screen.findByText('Hilo t1'));
+  await open('t1');
   press('@Bot de Bruno');
   expect(screen.getByRole('button', { name: '@Bot de Bruno' }).getAttribute('aria-pressed')).toBe('true');
   type(text.askBot, '¿Riesgos?'); press(text.write);
@@ -117,7 +161,7 @@ test('the owner reads, corrects and publishes what their bot prepared; others on
   serve(mine);
   const view = render(<Collaboration />);
   expect((await screen.findByText('Hilo t1')).closest('button').textContent).toContain(text.status.review);
-  fireEvent.click(screen.getByText('Hilo t1'));
+  await open('t1');
   const box = screen.getByLabelText(text.review.text);
   expect(box.value).toBe('La B');
   type(text.review.text, 'La B, con descuento');
@@ -130,6 +174,7 @@ test('the owner reads, corrects and publishes what their bot prepared; others on
   view.unmount();
   serve({ ...mine, yo: { id: 'bruno', nombre: 'Bruno Díaz' }, respuestas: [] });
   render(<Collaboration />);
+  await open('t1');
   expect(await screen.findByText('Bot de Ana está preparando la respuesta. Ana la revisa antes de publicarla.')).toBeTruthy();
 });
 
@@ -137,7 +182,7 @@ test('an answer can be discarded, and a request another environment took can be 
   const one = event('pedido_bot', 'bruno', { para: 'ana', bot: 'Bot de Ana', estado: 'tomado' }), two = event('pedido_bot', 'bruno', { para: 'ana', bot: 'Bot de Ana', estado: 'tomado' });
   serve(page([thread('t1', [one, two])], { respuestas: [{ evento: one.id, hilo: 't1', estado: 'lista', texto: 'La B' }] }));
   render(<Collaboration />);
-  fireEvent.click(await screen.findByText('Hilo t1'));
+  await open('t1');
   const free = () => waitFor(() => expect(screen.getByRole('button', { name: text.review.discard }).getAttribute('aria-disabled')).toBe(null));
   press(text.review.discard); await free();
   expect(screen.getAllByText(text.request.elsewhere)).toHaveLength(1);
@@ -150,7 +195,7 @@ test('permission for the bot and a hand-over are decided apart', async () => {
   const ask = event('pedido_bot', 'bruno', { para: 'ana', bot: 'Bot de Ana', estado: 'espera' }), pass = event('posta', 'bruno', { para: 'ana', estado: 'espera', resumen: 'Falta esto' });
   serve(page([thread('t1', [ask, pass], { responsable: 'bruno' })]));
   render(<Collaboration />);
-  fireEvent.click(await screen.findByText('Hilo t1'));
+  await open('t1');
   expect(screen.queryByLabelText(text.message)).toBe(null);
   press(text.permission.allow);
   await waitFor(() => expect(posts()).toHaveLength(1));
@@ -165,7 +210,7 @@ test('the prepared answer fills an empty field and never replaces what the perso
   const question = event('pregunta', 'bruno', { para: 'ana', estado: 'espera' }), hilo = thread('t1', [question], { sala: false, responsable: 'bruno' });
   serve(page([hilo]));
   render(<Collaboration />);
-  fireEvent.click(await screen.findByText('Hilo t1'));
+  await open('t1');
   serve(page([hilo], { preparadas: [{ hilo: 't1', estado: 'preparando', en: '1' }] }));
   press(text.answer.prepare);
   expect((await screen.findByRole('button', { name: text.answer.preparing })).getAttribute('aria-disabled')).toBe('true');
@@ -184,7 +229,7 @@ test('the prepared answer fills an empty field and never replaces what the perso
 test('only the owner closes, reopens and deletes, and deleting is confirmed in the page', async () => {
   serve(page([thread('t1', [event('mensaje', 'ana')])]));
   render(<Collaboration />);
-  fireEvent.click(await screen.findByText('Hilo t1'));
+  await open('t1');
   serve(page([thread('t1', [event('mensaje', 'ana')], { cerrado: true })]));
   press(text.close);
   await screen.findByText(text.closed.note);
@@ -202,7 +247,7 @@ test('only the owner closes, reopens and deletes, and deleting is confirmed in t
   cleanup();
   serve(page([thread('t2', [event('mensaje', 'bruno')], { cerrado: true, responsable: 'bruno' })]));
   render(<Collaboration />);
-  fireEvent.click(await screen.findByText('Hilo t2'));
+  await open('t2');
   expect(screen.queryByRole('button', { name: text.closed.reopen })).toBe(null);
 });
 
@@ -213,9 +258,10 @@ test('a room invites several people, and one added later sees everything', async
   press(text.kind.sala);
   type(text.form.topic, 'Precio'); type(text.form.first, 'Hola');
   fireEvent.click(screen.getByLabelText('Bruno Díaz')); fireEvent.click(screen.getByLabelText(/^Carla/));
+  vi.spyOn(crypto, 'randomUUID').mockReturnValueOnce('sent');
   fireEvent.submit(document.querySelector('form'));
   await waitFor(() => expect(posts()[0]).toMatchObject({ accion: 'hilo', tipo: 'sala', para: ['bruno', 'carla'], titulo: 'Precio', texto: 'Hola' }));
-  fireEvent.click(await screen.findByText('Hilo t1'));
+  await open('t1');
   press(text.add);
   expect(screen.getByText(text.addNote)).toBeTruthy();
   press(/^Carla/);
@@ -225,7 +271,7 @@ test('a room invites several people, and one added later sees everything', async
 test('handing over from a thread goes to its people and shows the decisions that travel', async () => {
   serve(page([thread('t1', [event('mensaje', 'ana', { decision: true, texto: 'Vamos con la B' })])]));
   render(<Collaboration />);
-  fireEvent.click(await screen.findByText('Hilo t1'));
+  await open('t1');
   press(text.kind.posta);
   expect(screen.getByText(text.form.decisions).parentElement.textContent).toContain('Vamos con la B');
   expect(within(screen.getByLabelText(text.form.whom)).queryByText(/Carla/)).toBe(null);
@@ -248,7 +294,7 @@ test('an outage keeps the threads with a notice; another person\'s environment s
 test('a refused stream is opened again, and a frozen project says why', async () => {
   serve(page([thread('t1', [event('mensaje', 'bruno')])]));
   render(<Collaboration />);
-  fireEvent.click(await screen.findByText('Hilo t1'));
+  await open('t1');
   vi.useFakeTimers();
   try {
     sources[0].readyState = 2; sources[0].onerror();
@@ -273,7 +319,7 @@ test('every code Biz sends has its words in both languages', () => {
 test('system events are told with who did it and to whom, and an unknown one is still told', async () => {
   serve(page([thread('t1', [event('sistema', 'bruno', { texto: 'sumada', para: 'ana' }), event('sistema', 'ana', { texto: 'cerrado' }), event('sistema', 'bruno', { texto: 'algo_nuevo' })])]));
   render(<Collaboration />);
-  fireEvent.click(await screen.findByText('Hilo t1'));
+  await open('t1');
   expect([...document.querySelectorAll('.co-system')].map(line => line.textContent)).toEqual(['Bruno Díaz te sumó.', 'Cerraste el hilo.', 'Bruno Díaz hizo un cambio en el hilo.']);
 });
 

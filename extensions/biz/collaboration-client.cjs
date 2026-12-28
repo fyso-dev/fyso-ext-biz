@@ -16,11 +16,13 @@ function client({env = process.env, transport = fetch, credential = () => biz.to
   connection = () => store({env}).startKey(), idle = IDLE_TIMEOUT, check = GRANT_CHECK} = {}) {
   /** Which connection this environment has: another value after a logout or another person's sign-in. */
   const connected = () => { try { return connection(); } catch { return undefined; } };
-  async function open(route, init, signal) {
+  /** `whose`: the connection this was decided for; another person's sign-in since then must not carry it. */
+  async function open(route, init, signal, whose) {
     let grant;
     try { grant = await credential(); } catch (error) { throw grantFailure(error); }
     // A personal token is not the person's consent to talk to others as them.
     if (!grant.oauth) throw Error('not_connected');
+    if (whose !== undefined && connected() !== whose) throw Error('unavailable');
     try {
       // `manual`: an older Biz may send an unknown path to its login page, and the token must not follow.
       return await transport(`${origin(env.FYSO_BIZ_URL || 'https://fyso.biz')}/collab/${route}`, {...init, redirect: 'manual', signal,
@@ -36,9 +38,9 @@ function client({env = process.env, transport = fetch, credential = () => biz.to
     if (reading && (response.status === 404 || (response.status >= 300 && response.status < 400))) return Error('unsupported');
     return Error(REFUSALS.has(code) ? code : 'unavailable');
   }
-  async function request(route, payload) {
+  async function request(route, payload, whose) {
     const response = await open(route, payload === undefined ? {method: 'GET'} : {method: 'POST', body: JSON.stringify(payload), headers: {'Content-Type': 'application/json'}},
-      AbortSignal.timeout(REQUEST_TIMEOUT));
+      AbortSignal.timeout(REQUEST_TIMEOUT), whose);
     if (!response.ok) throw await refused(response, payload === undefined);
     try { return await response.json(); } catch { throw Error('unavailable'); }
   }
@@ -86,7 +88,7 @@ function client({env = process.env, transport = fetch, credential = () => biz.to
       await reader?.cancel().catch(() => {});
     }
   }
-  return {read: route => request(route), write: (route, payload) => request(route, payload), follow};
+  return {read: route => request(route), write: request, follow, connected};
 }
 
 module.exports = {client, REFUSALS};

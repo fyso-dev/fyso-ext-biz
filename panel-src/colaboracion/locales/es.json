@@ -172,7 +172,7 @@
       "hilo_cerrado": "El hilo está cerrado.",
       "hilo_lleno": "El hilo llegó a su límite. Abrí uno nuevo para seguir.",
       "persona_desconocida": "Elegí a quién enviarlo.",
-      "pedido_no_disponible": "Ese pedido ya no espera respuesta desde acá.",
+      "pedido_no_disponible": "Ese pedido no se puede responder desde acá ahora.",
       "demasiado_rapido": "Son muchos cambios seguidos. Esperá un minuto y probá de nuevo.",
       "environment_of_another": "Este entorno está conectado como otra persona.",
       "not_connected": "Este entorno todavía no está conectado a Fyso Business.",
