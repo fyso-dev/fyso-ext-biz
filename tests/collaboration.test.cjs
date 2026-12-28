@@ -323,7 +323,7 @@ test('with several bots the person chooses one each time, and it is the one that
   assert.deepEqual([before.bots, before.usados], [[{id: 'v', nombre: 'Ventas'}, {id: 'd', nombre: 'Desarrollo'}], {}]);
   for (const bot of [undefined, 'otro']) assert.deepEqual(await e.post({accion: 'pedido-bot', id: randomUUID(), hilo: hilo.id, texto: 'x', bot}), {error: 'elegir_bot'});
   assert.deepEqual(biz.routes('pedido-bot'), []);
-  // Two at a time in one thread, each with its own.
+  // Two in one thread, each with its own.
   const [one, two] = [await asked(e, hilo, 'v'), await asked(e, hilo, 'd')];
   await until(() => one.estado === 'hecho' && two.estado === 'hecho');
   assert.deepEqual([one, two].map(x => hilo.eventos.find(m => m.responde_a === x.id).bot), ['Ventas', 'Desarrollo']);
@@ -352,7 +352,7 @@ test('a request made just before a restart is still answered, by the bot chosen 
   assert.deepEqual([omb.runs.map(r => r.bot), hilo.eventos.at(-1).bot], [['d'], 'Desarrollo']);
 });
 
-test('a closed thread is left alone, and a few bots at most work at once', async t => {
+test('a closed thread is left alone, and one bot at a time answers', async t => {
   const biz = await collaborationBiz(t), closed = biz.thread('bruno', ['bruno', 'ana']);
   let active = 0, most = 0, go;
   const all = new Promise(resolve => { go = resolve; });
@@ -370,7 +370,7 @@ test('a closed thread is left alone, and a few bots at most work at once', async
   assert.equal((await e.get()).respuestas.length, 5);
   go();
   await until(() => biz.routes('mensaje').length === 5);
-  assert.equal(most, 2);
+  assert.equal(most, 1);
   assert.equal(left.estado, 'ok');
 });
 
@@ -634,6 +634,26 @@ test('while a bot answers for everybody in a thread, no other thread can be read
     assert.match((await read({hilo: secret.id})).text, /^only_this_thread: /);
   }
   assert.match((await tools(e, {bot: 'b1', task: 'k1'}).read({hilo: secret.id})).text, /reservado/);
+});
+
+test('no thread is joined to the conversation where a bot answers mentions, whenever its draft is sent', async t => {
+  let finish;
+  const biz = await collaborationBiz(t), omb = fakeOmb({answer: () => new Promise(resolve => { finish = resolve; })}), e = await environment(t, biz, 'ana', {omb}), room = await shared(e, biz, {titulo: 'Sala'}, ['mensaje', {texto: 'hola'}]);
+  const from = {bot: 'b1', task: 't1'}, send = async () => {
+    const draft = await until(async () => (await e.get()).borradores[0]), id = randomUUID();
+    await e.post({accion: 'hilo', id, tipo: 'consulta', para: ['carla'], titulo: 'P', texto: 'q', resumen: 'r', borrador: draft.id});
+    return [draft, id];
+  };
+  await asked(e, room); await until(() => finish);
+  await tools(e, from).prepare(draftArgs);
+  // Sent while the first run is on: nothing says yet that this conversation is one of those.
+  const [, during] = await send();
+  finish('Listo'); await until(() => biz.routes('mensaje').length === 1);
+  assert.equal((await e.get()).unidos[during], undefined);
+  await tools(e, from).prepare(draftArgs);
+  const [draft, after] = await send();
+  assert.deepEqual([draft.conversacion, (await e.get()).unidos[after]], [null, undefined]);
+  assert.deepEqual(await e.post({accion: 'unir', hilo: room.id, ...from}), {error: 'invalid_input'});
 });
 
 test('an accepted task goes on where its thread was followed, and what comes next arrives there', async t => {

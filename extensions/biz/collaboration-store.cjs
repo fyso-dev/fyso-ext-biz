@@ -98,8 +98,10 @@ function store(env) {
       for (const [key] of mentions.entries()) if (key.startsWith(`${hilo}:`)) mentions.set(key, null);
       this.dropReplies(hilo);
     },
-    /** The replies the bots drafted for a thread. */
-    dropReplies(hilo) { for (const d of this.drafts()) if (d.tipo === 'respuesta' && d.hilo === hilo) this.dropDraft(d.id); },
+    /** The replies the bots drafted for a thread, up to the one named: a newer one has not been offered yet. */
+    dropReplies(hilo, last) {
+      for (const d of this.drafts().filter(d => d.tipo === 'respuesta' && d.hilo === hilo)) { this.dropDraft(d.id); if (d.id === last) break; }
+    },
     draftNames: () => draftNames(env),
     drafts: () => draftNames(env).map(name => readJson(path.join(draftsOf(env), name))).filter(Boolean).sort((a, b) => a.en.localeCompare(b.en)),
     dropDraft(id) { if (UUID.test(id ?? '')) fs.rmSync(path.join(draftsOf(env), `${id}.json`), {force: true}); },

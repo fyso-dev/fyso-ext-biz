@@ -11,7 +11,7 @@ const {createHash} = require('node:crypto');
 const {REFUSALS} = require('./collaboration-client.cjs');
 const prompts = require('./collaboration-prompts.cjs');
 
-const JOBS = 2, RETRY = 30 * 1000, LONGEST_RETRY = 60 * 60 * 1000, TRIES = 5;
+const RETRY = 30 * 1000, LONGEST_RETRY = 60 * 60 * 1000, TRIES = 5;
 
 /** A stable UUID for what is written because of an event. */
 const derived = (kind, id) => createHash('sha256').update(`${kind}:${id}`).digest('hex').slice(0, 32).replace(/^(.{8})(.{4})(.{4})(.{4})(.{12})$/, '$1-$2-$3-$4-$5');
@@ -19,29 +19,28 @@ const derived = (kind, id) => createHash('sha256').update(`${kind}:${id}`).diges
 const final = error => REFUSALS.has(error.message) && !['hilo_cerrado', 'demasiado_rapido'].includes(error.message);
 
 function worker({store, bots, write, changed = () => {}, frozen = () => false, log = text => console.error(text), retry = RETRY}) {
-  const busy = new Set(), running = new Set(), handled = new Set(), talking = new Set(), waits = new Map();
-  let latest = null, registered = '', timer = null, stopped = false;
+  const busy = new Set(), handled = new Set(), waits = new Map();
+  let answering = false, latest = null, registered = '', timer = null, stopped = false;
 
   function put(id, record) { store.answers.set(id, record); changed(); }
   /** The next step of a job, unless another person connected this environment and it is gone. */
   function move(id, record) { if (store.answers.get(id)) put(id, record); }
   function drop(id) { handled.add(id); put(id, null); }
 
-  /** Run one job per key, a few at a time; a failed one waits longer each time. */
-  function job(key, work, {limited = false} = {}) {
+  /** Run one job per key; a failed one waits longer each time. */
+  function job(key, work) {
     const wait = waits.get(key);
-    if (busy.has(key) || (wait && wait.until > Date.now()) || (limited && running.size >= JOBS)) return;
+    if (busy.has(key) || (wait && wait.until > Date.now())) return;
     busy.add(key);
-    if (limited) running.add(key);
     work().then(() => { waits.delete(key); }, error => {
       const tries = (wait?.tries ?? 0) + 1;
       waits.set(key, {tries, until: Date.now() + Math.min(LONGEST_RETRY, retry * 2 ** (tries - 1))});
       log(`Fyso Biz collaboration: ${key.split(':')[0]} failed (${REFUSALS.has(error.message) || ['bot_unavailable', 'unavailable', 'not_connected', 'reauthorize_required', 'forbidden'].includes(error.message) ? error.message : 'internal'})`);
-    }).finally(() => { busy.delete(key); running.delete(key); start(); });
+    }).finally(() => { busy.delete(key); start(); });
   }
   function schedule() {
     clearTimeout(timer);
-    // One already due is running, waits for a free place, or has nothing left to do.
+    // One already due is running, waits for its turn, or has nothing left to do.
     const next = Math.min(...[...waits.values()].map(w => w.until).filter(until => until > Date.now()));
     if (!stopped && Number.isFinite(next)) { timer = setTimeout(start, Math.max(10, next - Date.now())); timer.unref(); }
   }
@@ -93,7 +92,11 @@ function worker({store, bots, write, changed = () => {}, frozen = () => false, l
           if (before && await bots.has({bot: record.bot.id, task: before.task})) place = before;
           const said = await bots.ask({bot: record.bot.id, task: place?.task, kind: 'Colaboración', title: hilo.titulo, prompt: prompts.mentioned(snapshot, hilo, e, place?.seq), sendId: `colab_${e.id}`});
           text = said.text;
-          if (store.answers.get(e.id)) store.mentions.set(placeOf(record), said.task && {task: said.task, seq: e.seq});
+          if (store.answers.get(e.id)) {
+            store.mentions.set(placeOf(record), said.task && {task: said.task, seq: e.seq});
+            // A thread started from a draft of this very run: what is said there must not reach the people of this one.
+            for (const [other, {task}] of store.origins.entries()) if (task === said.task) store.origins.set(other, null);
+          }
         } catch { store.mentions.set(placeOf(record), null); /* no answer: the next mention starts clean */ }
       }
       move(e.id, text === null ? {...record, estado: 'fallida'} : {...record, estado: 'publicando', texto: text});
@@ -131,9 +134,8 @@ function worker({store, bots, write, changed = () => {}, frozen = () => false, l
         const chosen = store.chosen.get(e.id);
         if (!store.answers.get(e.id) && chosen && e.estado === 'ok' && !handled.has(e.id) && !store.answers.full()) put(e.id, {estado: 'tomando', hilo: hilo.id, bot: chosen.bot});
         if (!steps[store.answers.get(e.id)?.estado]) continue;
-        const place = placeOf(store.answers.get(e.id));
-        if (talking.has(place)) continue;
-        job(`answer:${e.id}`, () => { talking.add(place); return answer(snapshot, hilo, e).finally(() => talking.delete(place)); }, {limited: true});
+        // One at a time: what a bot says is read by a whole thread, so while it runs no other thread is open to it.
+        if (!answering) job(`answer:${e.id}`, () => { answering = true; return answer(snapshot, hilo, e).finally(() => { answering = false; }); });
       }
     }
     for (const [id] of store.answers.entries()) if (!asked.has(id) && !busy.has(`answer:${id}`)) store.answers.set(id, null);

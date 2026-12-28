@@ -46,7 +46,7 @@ A bot has two tools:
 
 Nothing leaves the environment until the person reviews and sends it in the page. A name that is not exactly one known person is left for the person to choose. A reply goes into the field of its thread if that is empty, and is offered otherwise. The tools and the hint that names them are offered from what the gateway last learned, kept in a file, so starting a conversation never waits for Biz. The bot's own approval setting decides whether it asks before using them.
 
-While any bot is answering a mention, `leer_colaboracion` brings only the threads being answered and the ones joined to the conversation that asks. What a mentioned bot says is read by everybody in its thread, so what was said in another one must not reach it.
+While a bot is answering a mention, `leer_colaboracion` brings only the thread being answered and the ones joined to the conversation that asks. What a mentioned bot says is read by everybody in its thread, so what was said in another one must not reach it.
 
 ## Mentioning a bot
 
@@ -54,7 +54,7 @@ In any open thread, typing `@` lists the person's own bots by name. One answers 
 
 The chosen bot runs with the thread as reference, never in a conversation where the person works, and its answer is published directly. It has one conversation per thread, so it remembers what it answered there, and next time gets only what is new. If a run failed, the next mention starts another conversation.
 
-Mentions of the same bot in the same thread run one after another.
+Mentions run one at a time, in every thread: while a bot writes for one, no other can be read. No thread is joined to a conversation where a bot answers mentions, not even one started from a draft prepared there. An answer to a consultation, with a bot or without one, settles it.
 
 ## Which bot
 

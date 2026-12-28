@@ -54,7 +54,8 @@ async function collaborationBiz(t, {people = {ana: 'Ana', bruno: 'Bruno', carla:
         if (!d.bot) throw 'invalid_input';
         if (asked.de !== yo || !['ok', 'tomado'].includes(asked.estado)) throw 'pedido_no_disponible';
         asked.estado = 'hecho';
-      } else { const question = hilo.eventos.find(e => e.tipo === 'pregunta' && e.para === yo && e.estado === 'espera'); if (question) question.estado = 'ok'; }
+      }
+      const question = hilo.eventos.find(e => e.tipo === 'pregunta' && e.para === yo && e.estado === 'espera'); if (question) question.estado = 'ok';
       biz.add(hilo, yo, 'mensaje', {id: d.id, texto: d.texto, responde_a: d.responde_a ?? null, bot: d.responde_a ? d.bot : null});
       return {ok: true};
     },

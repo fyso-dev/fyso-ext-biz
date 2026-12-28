@@ -19,7 +19,8 @@ const serve = value => {
   route('GET', URL, listed ? { ...value, abierto: null, hilos: listed } : value);
   for (const id of ['t1', 't2', 'sent', LINKED, GONE]) route('GET', `${URL}?hilo=${id}`, listed ? { ...value, abierto: id, hilos: listed.map((hilo, i) => hilo.id === id ? value.hilos[i] : hilo) } : value);
 };
-const open = async id => { fireEvent.click(await screen.findByText(`Hilo ${id}`)); await screen.findByRole('heading', { name: `Hilo ${id}` }); };
+/** The title takes the focus just after it shows. */
+const open = async id => { fireEvent.click(await screen.findByText(`Hilo ${id}`)); const title = await screen.findByRole('heading', { name: `Hilo ${id}` }); await waitFor(() => expect(document.activeElement).toBe(title)); };
 const posts = () => fakeFetch.mock.calls.filter(([, init]) => init?.method === 'POST').map(([, init]) => JSON.parse(init.body));
 /** Something changed: every open stream says so. */
 const nudge = () => act(async () => { for (const source of sources) source.listeners.cambio?.(); });
@@ -250,10 +251,13 @@ test('a message whose answer was lost keeps its id after a reload, and what is t
   view.unmount(); render(<Collaboration />);
   await screen.findByLabelText(text.message);
   let answer; const waiting = new Promise(resolve => { answer = resolve; });
-  fakeFetch.mockImplementationOnce(() => waiting);
+  // Only the message: the page also asks for other things as it loads.
+  const serving = fakeFetch.getMockImplementation();
+  fakeFetch.mockImplementation((url, init) => init?.method === 'POST' ? waiting : serving(url, init));
   press(text.write);
   type(text.message, 'y otra cosa');
   await act(async () => { answer(new Response('{"ok":true}')); });
+  fakeFetch.mockImplementation(serving);
   expect(screen.getByLabelText(text.message).value).toBe('y otra cosa');
   await waitFor(() => expect(screen.getByRole('button', { name: text.write }).getAttribute('aria-disabled')).toBe(null));
   route('POST', URL, { ok: true });

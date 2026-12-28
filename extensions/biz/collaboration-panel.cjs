@@ -71,10 +71,14 @@ function panel({env, threads, store, bots, worker, write, frozen = () => false})
     bots.list().then(all => { if (JSON.stringify(all) !== before) nudge(); }).catch(() => {});
     return bots.known.map(({id, name}) => ({id, nombre: name}));
   }
+  /** Where a bot answers when mentioned: what is said there is published, so no thread is ever joined to it. */
+  const published = task => store.mentions.entries().some(([, mention]) => mention.task === task);
+  const joinable = ref => { const at = conversation(ref); return at && !published(at.task) ? at : null; };
+  /** Later messages of a thread go to that conversation, unless another person connected this environment meanwhile. */
+  function join(snapshot, hilo, at) { if (threads.snapshot?.yo.id === snapshot.yo.id) store.origins.set(hilo.id, {...at, seq: hilo.eventos.at(-1).seq}); }
   /** The conversations the person may join a thread to, newest first: not the ones only for answering or drafting in a thread. */
   function conversations() {
-    const inThreads = new Set(store.mentions.entries().map(([, {task}]) => task));
-    return bots.known.flatMap(({id, conversations: all = []}) => all.filter(c => !inThreads.has(c.id) && !OF_THREADS.test(c.title)).map(c => ({bot: id, task: c.id, titulo: c.title, activa: c.active, en: c.at})))
+    return bots.known.flatMap(({id, conversations: all = []}) => all.filter(c => !published(c.id) && !OF_THREADS.test(c.title)).map(c => ({bot: id, task: c.id, titulo: c.title, activa: c.active, en: c.at})))
       .sort((a, b) => b.en - a.en).filter((c, i) => i < MAX_CONVERSATIONS || c.activa);
   }
   /** By thread, the conversation it is joined to. */
@@ -91,7 +95,7 @@ function panel({env, threads, store, bots, worker, write, frozen = () => false})
     hilos: snapshot.hilos.map(h => ({...(h.id === abierto ? h : outline(h, snapshot.yo.id)), nuevos: unread(h).length})),
     // The last threads read, while Biz does not answer.
     ...(threads.failure && {aviso: threads.failure}),
-    borradores: drafts.filter(d => d.tipo !== 'respuesta').map(({origen, ...draft}) => ({...draft, conversacion: conversation(origen)})),
+    borradores: drafts.filter(d => d.tipo !== 'respuesta').map(({origen, ...draft}) => ({...draft, conversacion: joinable(origen)})),
     respuestas: store.answers.entries().map(([evento, {hilo, estado, bot}]) => ({evento, hilo, estado, bot: bot.name})),
     preparadas: replies(drafts)});
 
@@ -145,7 +149,7 @@ function panel({env, threads, store, bots, worker, write, frozen = () => false})
     async hilo(snapshot, data) {
       const draft = data.borrador && store.drafts().find(d => d.id === data.borrador);
       // The conversation the person chose; the one that prepared it if the page did not say.
-      const at = conversation(data.conversacion === undefined ? draft?.origen : data.conversacion);
+      const at = joinable(data.conversacion === undefined ? draft?.origen : data.conversacion);
       if (!at && data.conversacion) throw Error('invalid_input');
       // Kept before sending: an answer may arrive before this call returns.
       if (at && UUID.test(data.id ?? '')) store.origins.set(data.id, {...at, seq: 0});
@@ -156,13 +160,13 @@ function panel({env, threads, store, bots, worker, write, frozen = () => false})
     async mensaje(snapshot, data) {
       const result = await send('mensaje', data);
       store.prepared.set(data.hilo, null);
-      if (data.borrador) store.dropReplies(data.hilo);
+      if (data.borrador) store.dropReplies(data.hilo, data.borrador);
       return result;
     },
     /** Follow a thread in a conversation: one there is, or a new one with `bot`. It learns what was said so far. */
     async unir(snapshot, data) {
       const hilo = threadOf(snapshot, data.hilo), job = {prompt: prompts.joined(snapshot, hilo), sendId: `colab_${randomUUID()}`};
-      let at = conversation(data);
+      let at = joinable(data);
       if (at) await bots.tell(at, job);
       else {
         if (data.task !== undefined) throw Error('invalid_input');
@@ -170,7 +174,7 @@ function panel({env, threads, store, bots, worker, write, frozen = () => false})
         at = conversation({bot: bot.id, task: await bots.open({bot: bot.id, kind: 'Seguimiento', title: hilo.titulo, ...job})});
         if (!at) throw Error('bot_unavailable');
       }
-      store.origins.set(hilo.id, {...at, seq: hilo.eventos.at(-1).seq});
+      join(snapshot, hilo, at);
       return {ok: true};
     },
     async separar(snapshot, {hilo}) { store.origins.set(threadOf(snapshot, hilo).id, null); return {ok: true}; },
@@ -186,7 +190,7 @@ function panel({env, threads, store, bots, worker, write, frozen = () => false})
       const job = {prompt: prompts.accepted(snapshot, hilo), sendId: `colab_${event.id}`}, before = store.origins.get(hilo.id);
       const conversacion = await (before?.bot === next ? bots.tell(before, job).then(() => before.task) : bots.open({bot: next, kind: 'Tarea', title: hilo.titulo, ...job})).catch(() => null);
       const at = conversation({bot: next, task: conversacion});
-      if (at) store.origins.set(hilo.id, {...at, seq: hilo.eventos.at(-1).seq});
+      if (at) join(snapshot, hilo, at);
       return {...result, conversacion};
     },
     async borrar(snapshot, data) { const result = await send('borrar', data); store.forget(data.hilo); return result; },
