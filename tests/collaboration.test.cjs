@@ -245,7 +245,7 @@ test('a person asks their own bot, and what it says is published, signed through
   assert.deepEqual([hilo.eventos.at(-1).bot, hilo.eventos.at(-1).texto], ['Bot de Ana', 'La opción B.']);
   await until(async () => !(await e.get()).respuestas.length);
   assert.equal(e.omb.runs.length, 1);
-  assert.match(e.omb.runs[0].prompt, /se publica tal cual/);
+  assert.match(e.omb.runs[0].prompt, /no uses las herramientas de Colaboración[^]*se publica tal cual/);
 });
 
 test('nobody asks anything of somebody else\'s bot', async t => {

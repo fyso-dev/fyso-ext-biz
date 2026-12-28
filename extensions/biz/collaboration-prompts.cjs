@@ -30,6 +30,8 @@ function transcript(snapshot, hilo, since = 0) {
 }
 
 const READ_ONLY = 'No modifiques, envíes ni borres nada, y no reveles información privada que el pedido no necesite.';
+// A bot that saves a draft here asks for permission, and with nobody to give it the run stops without an answer.
+const HERE = 'Respondé acá mismo con tu mensaje final: no uses las herramientas de Colaboración, ni para leer el hilo ni para preparar un borrador.';
 const LANGUAGE = 'breve y en el idioma del hilo';
 
 /** What somebody wrote in a thread, for the conversation it is joined to. */
@@ -43,10 +45,10 @@ const joined = (snapshot, hilo) => message('Quiero seguir este hilo de Colaborac
   'Decime en pocas líneas de qué se trata y qué falta de mi parte. Arriba está todo: no hace falta que lo vuelvas a leer. No hagas nada más sin que te lo pida.');
 /** A question from the person to their bot inside a thread. `since`: what it already read in this conversation. */
 const mentioned = (snapshot, hilo, e, since) => message('Te mencionaron en Colaboración', `${nameOf(snapshot, e.de)} pide: ${e.texto}\n\n${since ? 'Desde la última vez. ' : ''}${transcript(snapshot, hilo, since)}`,
-  `Contestá el pedido con lo que hay arriba; no hace falta que vuelvas a leer el hilo. Escribí solo el mensaje, ${LANGUAGE}. Tu respuesta final se publica tal cual para todas las personas del hilo. ${READ_ONLY}`);
+  `Contestá el pedido con lo que hay arriba. ${HERE} Escribí solo el mensaje, ${LANGUAGE}. Tu respuesta final se publica tal cual para todas las personas del hilo. ${READ_ONLY}`);
 /** A draft of the person's own answer to a consultation. */
 const drafted = (snapshot, hilo) => message('Ayudame a contestar esta consulta', transcript(snapshot, hilo),
-  `Escribí la respuesta en primera persona, como si fuera yo, ${LANGUAGE}. Tu respuesta final es el borrador: solo el texto, sin comentarios. ${READ_ONLY}`);
+  `Escribí la respuesta en primera persona, como si fuera yo, ${LANGUAGE}. Tu respuesta final es el borrador: solo el texto, sin comentarios. ${HERE} ${READ_ONLY}`);
 /** What the new person responsible tells their bot. */
 const accepted = (snapshot, hilo) => message('Acepté esta tarea que me delegaron: desde ahora la sigo yo', transcript(snapshot, hilo),
   'Decime en pocas líneas dónde quedó y por dónde conviene seguir. No cambies nada todavía.');
