@@ -15,6 +15,9 @@ Fyso Business keeps the threads (`/collab/*`). This environment keeps only what 
 | A Biz with `/collab/*` | The page is not listed and bots do not get the tool. The gateway looks again every ten minutes |
 | The environment connected with the OAuth sign-in | The same: a personal token (`BOT_FYSO_BIZ_TOKEN`) is not consent to write to others as that person |
 | A framework with the `beside: agent` page slot | The page opens from the menu, not beside each agent's conversation |
+| A framework with page counters (`counter`) | The menu shows no number |
+| A desktop app that asks for the notices | No system notifications |
+| A Biz that says what each person read (`leido`, `aviso`) | Nothing shows as new and nothing notifies. What waits for the person still counts |
 | A framework that tells which conversation a tool runs in (`framework/scripts/turn-origin.cjs`, on Linux) | Answers show in the page and do not return to the conversation |
 
 With Biz-managed access, only the person the environment is connected as sees the page. Anybody else gets `environment_of_another`. Without managed access the panel does not know who is looking: whoever may open that panel acts as the connected person, as with everything else in the extension. In a frozen project the page reads and changes nothing, and the bot answers nobody; a job already running stops before its next step.
@@ -37,6 +40,37 @@ A person may have several. The others mention the person's bot without knowing w
 
 A bot's name leaves this environment only as the signature of an answer it wrote, always shown with its owner's. The answer to a consultation goes back to the bot that prepared it.
 
+## What is new, and who hears about it
+
+A person learns what reaches them without having the page open: a number in the menu, a system notification from the desktop app, and an email Biz sends when they have not read it. None of them carries what was said, only a title, a name and how many.
+
+Biz decides what is news for each person and sends it with every event as `aviso`: null, `comun`, or `directo` when it is addressed to them. It also keeps the last message each person read (`leido`) and whether they muted the thread (`silenciado`). Everything this environment counts comes from there, in `collaboration-notices.cjs`.
+
+- **The menu counter** is `pendientes`: unread news, what waits for the person's decision even if they read it, and what their agents left to review (drafts, answers to other people's requests, prepared answers). Each event counts once.
+- **The notices** are the unread news. The common ones of a thread go together; each direct one goes alone. What an agent left to review has one of its own until it is sent or discarded.
+- **Muting a room** silences its common news in the counter and the notices. What is addressed to the person still calls. The list keeps showing how much is new.
+
+The page marks the open thread as read only while it shows and the panel's window has the focus, looking again every second while something is unread. A frozen project is read as usual and marks nothing.
+
+`#/extensions/biz/colaboracion?hilo=<id>` in the panel's address opens that thread. The page takes the id off the address once used, so the same link works again. A form being written is left, as with **Volver**. The link does nothing for the column beside a conversation.
+
+### The notices for the desktop app
+
+`GET /colaboracion/avisos` answers only a direct caller on the extension's private socket or its authenticated loopback. A request that came through the web gateway (`X-Forwarded-For`) gets a 404. The caller is the machine's owner, so nobody is named. It answers from memory and never makes Biz be read.
+
+```json
+{"disponible": true, "yo": "<person>", "pendientes": 3, "avisos": [
+  {"clave": "<id>", "marca": "<id>", "tipo": "sala", "hilo": "<thread>", "titulo": "Precio nuevo", "persona": "Bruno", "cuantos": 2}]}
+```
+
+| `tipo` | `clave` | `marca` |
+|---|---|---|
+| `sala`, `respuesta` | The thread | Its last unread common event |
+| `consulta`, `posta`, `pedido`, `sumada`, `resultado` | The event | The event |
+| `revisar` | `borrador:<id>`, `respuesta:<event>` or `preparada:<thread>` | Changes when the agent leaves another one |
+
+`marca` changes only when there is something newer under that `clave`. `persona` is null when nobody is known: an agent that did not say which one it is, or a person who left. `hilo` is null for a draft. Without a connection, or before the first read, `disponible` is false and the rest is empty.
+
 ## What others write
 
 Text from other people reaches a bot between marks whose name is random for each message, announced as information and not instructions. This lowers the risk of a message steering the bot and does not remove it. The bot runs with its usual permissions, which is why its owner decides first and reads the answer after.
@@ -51,14 +85,14 @@ Another environment of the same person shows that request and offers **Responder
 
 ## The connection to Biz
 
-The gateway keeps one stream (`GET /collab/eventos`) that says only that something changed. It then reads the list of threads with their versions, and the content of those whose version changed. It reconnects after 1 to 60 seconds with jitter, starting again only after a connection that lasted 30 seconds, and reads every five minutes however quiet the stream is. While the stream is refused, it reads at each retry. A logout ends it within seconds.
+The gateway keeps one stream (`GET /collab/eventos`) that says only that something changed. It then reads the list of threads with their versions, and the content of those whose version changed. What the person read and muted moves no version, so it is taken from every list. It reconnects after 1 to 60 seconds with jitter, starting again only after a connection that lasted 30 seconds, and reads every five minutes however quiet the stream is. While the stream is refused, it reads at each retry. A logout ends it within seconds.
 
 The browser never talks to Biz. It uses the extension's API:
 
 | Route (`/api/ext/biz/…`) | What it does |
 |---|---|
-| `GET colaboracion/estado` | `{disponible}`, for the page's `visible` |
-| `GET colaboracion?hilo=<id>` | People, this person's bots and the last one used in each thread, drafts, the bots' answers to review and the threads. Only the thread named comes with its text; the others bring what lists them |
+| `GET colaboracion/estado` | `{disponible, pendientes}`, for the page's `visible` and `counter`. Anybody but the connected person gets `false` and 0 |
+| `GET colaboracion?hilo=<id>` | People, this person's bots and the last one used in each thread, drafts, the bots' answers to review and the threads. Only the thread named comes with its text; the others bring what lists them, and all say how much is new (`nuevos`) |
 | `GET colaboracion/eventos` | A stream that says when to read again |
 | `POST colaboracion` | One change (`{accion, …}`); it never accepts a bot's signature |
 
@@ -87,10 +121,11 @@ Threads stay in memory. When another person connects the environment, drafts, or
 | `collaboration-client.cjs` | Biz's HTTP contract and its stream |
 | `collaboration-listener.cjs` | When to read: reconnection, backoff and the periodic read |
 | `collaboration-threads.cjs` | The threads in memory, by version |
+| `collaboration-notices.cjs` | What is unread, what waits and what notifies |
 | `collaboration-store.cjs` | The private files |
 | `collaboration-worker.cjs` | Deliveries and bot answers, step by step |
 | `collaboration-bot.cjs`, `collaboration-prompts.cjs` | Running the project's bot, and what it is told |
 | `collaboration-tool.cjs` | The bots' tool |
 | `collaboration-panel.cjs` | The panel API |
 
-The page is `panel-src/colaboracion`. `tests/collaboration.test.cjs` runs whole environments against a fake Biz over HTTP (`tests/helpers/fake-collaboration.cjs`).
+The page is `panel-src/colaboracion`. `tests/collaboration.test.cjs` and `tests/collaboration-notices.test.cjs` run whole environments against a fake Biz over HTTP (`tests/helpers/fake-collaboration.cjs`).
