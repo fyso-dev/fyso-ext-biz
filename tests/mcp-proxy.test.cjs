@@ -139,11 +139,51 @@ test('the bot is pinned from the core\'s turn origin; an older framework or a ba
   fs.mkdirSync(path.join(root, 'framework/scripts'), {recursive: true});
   const write = body => { fs.writeFileSync(path.join(root, 'framework/scripts/turn-origin.cjs'), body); delete require.cache[path.join(root, 'framework/scripts/turn-origin.cjs')]; };
   write('module.exports = {origin: ({pid}) => ({bot: "bot-" + pid, task: "t1", extra: "x"})};');
-  assert.deepEqual(proxy.pinnedOrigin({env: {}, pid: 7, root}), {bot: 'bot-7'});
+  assert.deepEqual(proxy.pinnedOrigin({env: {}, pid: 7, root}), {bot: 'bot-7', task: 't1'});
+  // A bot with a task that cannot be named is still a bot.
+  write('module.exports = {origin: () => ({bot: "b1", task: "../x"})};');
+  assert.deepEqual(proxy.pinnedOrigin({env: {}, pid: 7, root}), {bot: 'b1'});
   write('module.exports = {origin: () => ({bot: "../../x", task: "t1"})};');
   assert.equal(proxy.pinnedOrigin({env: {}, pid: 7, root}), null);
   write('module.exports = {origin: () => { throw Error("boom"); }};');
   assert.equal(proxy.pinnedOrigin({env: {}, pid: 7, root}), null);
   write('module.exports = {origin: () => null};');
   assert.equal(proxy.pinnedOrigin({env: {}, pid: 7, root}), null);
+});
+
+test('preparing something for a teammate is offered only while the gateway knows of the collaboration, and never reaches Biz', async () => {
+  const {store, folder} = require('../extensions/biz/collaboration-store.cjs');
+  const env = {FYSO_DATA: fs.mkdtempSync(path.join(os.tmpdir(), 'biz-offer-')), FYSO_BIZ_URL: 'https://example.invalid', CLAUDE_CODE_MAX_MCP_DESCRIPTION_LENGTH: '5000'};
+  const sizes = [], calls = [], name = 'preparar_para_companero';
+  const connect = () => ({initialize: async () => {}, call: async (_name, args) => { sizes.push(args.maximo_caracteres); return {texto: 'x'.repeat(args.maximo_caracteres), generadoEn: '2026-01-01T00:00:00Z'}; },
+    request: async (method, params) => { calls.push(params?.name ?? method); return {tools: TOOLS, ...(params?.cursor ? {} : {nextCursor: 'p2'})}; }});
+  const r = proxy.upstream({env, credential: async () => ({token: 'A', oauth: true}), connect, origin: {bot: 'b1', task: 't1'}});
+  const ask = (method, params) => proxy.handle({jsonrpc: '2.0', id: 1, method, params}, r);
+  const names = async params => (await ask('tools/list', params)).result.tools.map(tool => tool.name);
+  const args = {tipo: 'consulta', para: 'Ana', titulo: 'T', texto: 'q', resumen: 'r'};
+
+  assert.doesNotMatch((await ask('initialize')).result.instructions, /preparar_para_companero/);
+  assert.ok(!(await names()).includes(name));
+  assert.equal((await ask('tools/call', {name, arguments: args})).error.code, -32602);
+
+  store(env).setAvailable('ana');
+  const {instructions} = (await ask('initialize')).result;
+  assert.match(instructions, /^Colleagues are people, not bots.*preparar_para_companero/);
+  // The hint takes room from the context, never from its end.
+  assert.ok(sizes[1] < sizes[0]); assert.ok(instructions.length <= 5000);
+  assert.equal((await names()).at(-1), name);
+  assert.ok(!(await names({cursor: 'p2'})).includes(name));
+  const saved = (await ask('tools/call', {name, arguments: args})).result;
+  assert.match(saved.content[0].text, /Draft saved, not sent/);
+  const [draft] = store(env).drafts();
+  assert.deepEqual([draft.para, draft.origen], ['Ana', {bot: 'b1', task: 't1'}]);
+  for (const bad of [undefined, {}, {...args, tipo: 'sala'}, {...args, texto: ' '}, {...args, titulo: 'x'.repeat(121)}, {...args, para: 7}]) {
+    const refused = (await ask('tools/call', {name, arguments: bad})).result;
+    assert.equal(refused.isError, true); assert.match(refused.content[0].text, /^invalid_input: /);
+  }
+  fs.rmSync(path.join(folder(env), 'borradores'), {recursive: true}); fs.writeFileSync(path.join(folder(env), 'borradores'), '');
+  assert.match((await ask('tools/call', {name, arguments: args})).result.content[0].text, /^draft_not_saved: /);
+  assert.ok(!calls.includes(name));
+  store(env).setAvailable(null);
+  assert.ok(!(await names()).includes(name));
 });

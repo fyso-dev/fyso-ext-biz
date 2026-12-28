@@ -1,0 +1,154 @@
+// The panel API of the collaboration: `/colaboracion` on the extension's private socket. The browser never talks to Biz,
+// and only the person this environment is connected as gets anything.
+const {randomUUID} = require('node:crypto');
+const {bizManaged, bizIdentity} = require('./web-identity.cjs');
+const {REFUSALS} = require('./collaboration-client.cjs');
+const {UUID, availability} = require('./collaboration-store.cjs');
+const prompts = require('./collaboration-prompts.cjs');
+
+const MAX_BODY = 100 * 1024, MAX_STREAMS = 20;
+const STREAM_FOR = 15 * 60 * 1000, HEARTBEAT = 25 * 1000, DRAFTS_EVERY = 2000;
+/** What the page may write to Biz as the person, field by field: signing as a bot is not one of them. */
+const WRITES = {
+  hilo: ['id', 'tipo', 'para', 'titulo', 'texto', 'resumen'], mensaje: ['id', 'hilo', 'texto'], 'pedido-bot': ['id', 'hilo', 'para', 'texto'],
+  posta: ['id', 'hilo', 'para', 'texto', 'resumen'], resolver: ['evento', 'ok'], decision: ['evento', 'si'], sumar: ['hilo', 'persona'],
+  cerrar: ['hilo'], reabrir: ['hilo'], borrar: ['hilo'],
+};
+const SAID = new Set([...REFUSALS, 'environment_of_another', 'not_connected', 'unsupported', 'unavailable', 'reauthorize_required', 'forbidden', 'bot_unavailable', 'project_frozen']);
+const said = error => SAID.has(error.message) ? error.message : 'operation_failed';
+
+function panel({env, threads, store, bots, worker, write, frozen = () => false}) {
+  const streams = new Set();
+  let watching = null, names = '';
+
+  function nudge() { for (const res of streams) res.write('event: cambio\ndata: {}\n\n'); }
+  /** Drafts are written by the bots' own processes: look for them while a page is open. */
+  function watch() {
+    if (watching || !streams.size) return;
+    names = store.draftNames().join();
+    watching = setInterval(() => {
+      let now; try { now = store.draftNames().join(); } catch { return; }
+      if (now !== names) { names = now; nudge(); }
+    }, DRAFTS_EVERY);
+    watching.unref();
+  }
+
+  const mine = (req, yo) => !bizManaged(env) || (Boolean(yo) && bizIdentity(env, req.headers)?.subject === yo);
+  async function current(req) {
+    if (!threads.snapshot) await threads.refresh();
+    const {snapshot} = threads;
+    if (!snapshot) throw Error(threads.failure ?? 'unavailable');
+    if (!mine(req, snapshot.yo.id)) throw Error('environment_of_another');
+    return snapshot;
+  }
+  const threadOf = (snapshot, id) => {
+    const hilo = snapshot.hilos.find(h => h.id === id);
+    if (!hilo) throw Error('not_found');
+    return hilo;
+  };
+
+  const page = snapshot => ({...snapshot,
+    // The last threads read, while Biz does not answer.
+    ...(threads.failure && {aviso: threads.failure}),
+    borradores: store.drafts().map(({origen, ...draft}) => ({...draft, vuelve: Boolean(origen)})),
+    respuestas: store.answers.entries().map(([evento, {hilo, estado, texto}]) => ({evento, hilo, estado, ...(estado === 'lista' && {texto})})),
+    preparadas: store.prepared.entries().map(([hilo, {estado, texto, en}]) => ({hilo, estado, texto, en}))});
+
+  /** The bot writes the person's answer; it waits here until they use it, however long the page stays closed. */
+  function prepare(snapshot, hilo) {
+    if (store.prepared.get(hilo.id)?.estado === 'preparando') return;
+    store.prepared.set(hilo.id, {estado: 'preparando'});
+    bots.ask({kind: 'Borrador', title: hilo.titulo, prompt: prompts.drafted(snapshot, hilo), sendId: `colab_${randomUUID()}`})
+      .then(texto => ({estado: 'lista', texto}), () => ({estado: 'fallida'}))
+      .then(result => { if (store.prepared.get(hilo.id)) store.prepared.set(hilo.id, result); nudge(); })
+      .catch(() => console.error('Fyso Biz collaboration: prepared answer not saved'));
+  }
+
+  const actions = {
+    descartar(snapshot, {borrador}) { store.dropDraft(borrador); return {ok: true}; },
+    preparar(snapshot, {hilo}) { prepare(snapshot, threadOf(snapshot, hilo)); return {ok: true}; },
+    async publicar(snapshot, {evento, texto}) {
+      if (typeof texto !== 'string' || !texto.trim() || texto.length > 8000) throw Error('invalid_input');
+      await worker.review(evento, texto.trim()); return {ok: true};
+    },
+    async 'no-publicar'(snapshot, {evento}) { await worker.review(evento, null); return {ok: true}; },
+    async retomar(snapshot, {evento}) { await worker.retake(evento); return {ok: true}; },
+    async hilo(snapshot, data) {
+      const draft = data.borrador && store.drafts().find(d => d.id === data.borrador);
+      // Kept before sending: an answer may arrive before this call returns.
+      if (draft?.origen && data.tipo === 'consulta' && UUID.test(data.id ?? '')) store.origins.set(data.id, {...draft.origen, seq: 0});
+      const result = await send('hilo', data);
+      if (draft) store.dropDraft(draft.id);
+      return result;
+    },
+    async mensaje(snapshot, data) { const result = await send('mensaje', data); store.prepared.set(data.hilo, null); return result; },
+    async resolver(snapshot, data) {
+      const hilo = snapshot.hilos.find(h => h.eventos.some(e => e.id === data.evento)), event = hilo?.eventos.find(e => e.id === data.evento);
+      const result = await send('resolver', data);
+      if (event?.tipo === 'pregunta') store.prepared.set(hilo.id, null);
+      if (event?.tipo !== 'posta' || data.ok !== true) return result;
+      // The hand-over is accepted whatever happens next. The new owner's bot starts with it in a conversation of its own.
+      const conversacion = await bots.open({kind: 'Posta', title: hilo.titulo, prompt: prompts.accepted(snapshot, hilo), sendId: `colab_${event.id}`}).catch(() => null);
+      return {...result, conversacion};
+    },
+    async borrar(snapshot, data) { const result = await send('borrar', data); store.origins.set(data.hilo, null); store.prepared.set(data.hilo, null); return result; },
+  };
+  const send = (action, data) => write(action, Object.fromEntries(WRITES[action].filter(key => data[key] !== undefined).map(key => [key, data[key]])));
+
+  async function body(req) {
+    if (!req.headers['content-type']?.startsWith('application/json')) throw Error('invalid_input');
+    const chunks = []; let size = 0;
+    for await (const chunk of req) { const part = Buffer.from(chunk); size += part.length; if (size > MAX_BODY) throw Error('invalid_input'); chunks.push(part); }
+    let data; try { data = JSON.parse(Buffer.concat(chunks).toString('utf8')); } catch { throw Error('invalid_input'); }
+    if (!data || typeof data !== 'object' || Array.isArray(data)) throw Error('invalid_input');
+    return data;
+  }
+  async function act(req) {
+    const {accion, ...data} = await body(req);
+    const known = typeof accion === 'string' && (Object.hasOwn(actions, accion) || Object.hasOwn(WRITES, accion));
+    if (!known) throw Error('invalid_input');
+    const snapshot = await current(req);
+    // The gateway refuses writes to a frozen project before they get here; so does this, for a caller on the socket.
+    if (frozen()) throw Error('project_frozen');
+    const result = await (Object.hasOwn(actions, accion) ? actions[accion](snapshot, data) : send(accion, data));
+    // What was written is there when the page reads next.
+    if (Object.hasOwn(WRITES, accion) || ['publicar', 'no-publicar', 'retomar'].includes(accion)) await threads.refresh();
+    nudge();
+    return result;
+  }
+
+  async function events(req, res) {
+    await current(req);
+    if (streams.size >= MAX_STREAMS) return res.writeHead(503, {'Cache-Control': 'no-store'}).end();
+    res.writeHead(200, {'Content-Type': 'text/event-stream; charset=utf-8', 'Cache-Control': 'no-store, no-transform', 'X-Accel-Buffering': 'no'});
+    res.write('event: cambio\ndata: {}\n\n');
+    streams.add(res); watch();
+    const heartbeat = setInterval(() => res.write(': latido\n\n'), HEARTBEAT);
+    // It ends by itself, so who is asking is checked again.
+    const end = setTimeout(() => res.end(), STREAM_FOR);
+    heartbeat.unref(); end.unref();
+    res.on('close', () => {
+      clearInterval(heartbeat); clearTimeout(end); streams.delete(res);
+      if (!streams.size) { clearInterval(watching); watching = null; }
+    });
+  }
+
+  /** Answer a request of this API; false when the path is another one's. */
+  async function handle(req, res) {
+    const {pathname} = new URL(req.url, 'http://local'), route = `${req.method} ${pathname}`;
+    const reply = value => res.writeHead(200, {'Content-Type': 'application/json', 'Cache-Control': 'no-store'}).end(JSON.stringify(value));
+    if (route === 'GET /colaboracion/estado') {
+      const {disponible, yo} = availability(env);
+      reply({disponible: disponible && mine(req, yo)}); return true;
+    }
+    if (!['GET /colaboracion', 'POST /colaboracion', 'GET /colaboracion/eventos'].includes(route)) return false;
+    try {
+      if (route === 'GET /colaboracion/eventos') await events(req, res);
+      else reply(req.method === 'GET' ? page(await current(req)) : await act(req));
+    } catch (error) { reply({error: said(error)}); }
+    return true;
+  }
+  return {handle, nudge, stop() { clearInterval(watching); for (const res of streams) res.end(); }};
+}
+
+module.exports = {panel};

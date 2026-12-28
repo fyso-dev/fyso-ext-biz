@@ -1,0 +1,49 @@
+// The threads this person takes part in, as Biz last gave them. Biz sends the heads with a version; only the threads whose
+// version changed are read again. In memory only: nothing of what others wrote is kept on disk.
+const BATCH = 25;
+const CODES = new Set(['not_connected', 'unsupported', 'reauthorize_required', 'forbidden', 'unavailable']);
+
+function threads({read, write, updated = () => {}, failed = () => {}}) {
+  const kept = new Map();
+  let snapshot = null, failure = null, seen = '', current = null, next = null;
+
+  function forget() { kept.clear(); snapshot = null; seen = ''; }
+  async function load() {
+    const estado = await read('estado');
+    if (typeof estado?.yo?.id !== 'string' || !Array.isArray(estado.personas) || !Array.isArray(estado.hilos)) throw Error('unavailable');
+    // Another person connected this environment: nothing of the previous one stays.
+    if (snapshot && snapshot.yo.id !== estado.yo.id) forget();
+    const mine = new Set(estado.hilos.map(h => h.id));
+    for (const id of kept.keys()) if (!mine.has(id)) kept.delete(id);
+    const changed = estado.hilos.filter(h => kept.get(h.id)?.version !== h.version).map(h => h.id);
+    for (let i = 0; i < changed.length; i += BATCH) {
+      const ids = changed.slice(i, i + BATCH), {hilos} = await write('hilos', {ids});
+      // One Biz leaves out is not this person's any more.
+      for (const id of ids) kept.delete(id);
+      for (const hilo of hilos) kept.set(hilo.id, hilo);
+    }
+    return {yo: estado.yo, personas: estado.personas, hilos: estado.hilos.map(h => kept.get(h.id)).filter(Boolean)};
+  }
+  function fail(code) {
+    const news = failure !== code;
+    failure = code;
+    if (code === 'not_connected' || code === 'unsupported') forget();
+    failed(code, news);
+  }
+  function start() {
+    const job = load().then(loaded => {
+      const print = JSON.stringify([loaded.yo, loaded.personas, loaded.hilos.map(h => [h.id, h.version])]), news = failure !== null || print !== seen;
+      snapshot = loaded; seen = print; failure = null;
+      updated(snapshot, news);
+    }).catch(error => fail(CODES.has(error.message) ? error.message : 'unavailable')).catch(() => {}).finally(() => { if (current === job) current = null; });
+    return job;
+  }
+  /** Read Biz; never fails (`failure` says why nothing came). Calls made while a read runs share the one after it, so each sees at least what was there when it asked. */
+  function refresh() {
+    if (!current) return current = start();
+    return next ??= current.then(() => { next = null; return current ??= start(); });
+  }
+  return {refresh, fail, get snapshot() { return snapshot; }, get failure() { return failure; }};
+}
+
+module.exports = {threads};
