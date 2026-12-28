@@ -1,0 +1,285 @@
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { beforeEach, expect, test, vi } from 'vitest';
+import { fakeFetch, route } from './fake-fetch.mjs';
+import { Collaboration } from '../colaboracion/Collaboration';
+import { named, statusOf } from '../colaboracion/model';
+import es from '../colaboracion/locales/es.json';
+import en from '../colaboracion/locales/en.json';
+
+const URL = '/api/ext/biz/colaboracion', text = es.colab;
+const people = [{ id: 'ana', nombre: 'Ana', conectada: true, bot: 'Bot de Ana' }, { id: 'bruno', nombre: 'Bruno Díaz', conectada: true, bot: 'Bot de Bruno' }, { id: 'carla', nombre: 'Carla', conectada: false, bot: null }];
+let seq = 0, sources;
+const event = (tipo, de, more = {}) => ({ seq: ++seq, id: `e${seq}`, de, tipo, texto: `${tipo} ${seq}`, resumen: null, bot: null, para: null, estado: null, responde_a: null, decision: false, en: '2026-01-01T00:00:00Z', ...more });
+const thread = (id, eventos, more = {}) => ({ id, titulo: `Hilo ${id}`, sala: true, responsable: 'ana', cerrado: false, personas: ['ana', 'bruno'], version: eventos.length, ultimo: eventos.length, actualizado: '2026-01-01T00:00:00Z', eventos, ...more });
+const page = (hilos = [], more = {}) => ({ yo: { id: 'ana', nombre: 'Ana' }, personas: people, hilos, borradores: [], respuestas: [], preparadas: [], ...more });
+const serve = value => route('GET', URL, value);
+const posts = () => fakeFetch.mock.calls.filter(([, init]) => init?.method === 'POST').map(([, init]) => JSON.parse(init.body));
+/** Something changed: every open stream says so. */
+const nudge = () => act(async () => { for (const source of sources) source.listeners.cambio?.(); });
+const press = name => fireEvent.click(screen.getByRole('button', { name }));
+const type = (label, value) => fireEvent.change(screen.getByLabelText(label), { target: { value } });
+
+beforeEach(() => {
+  seq = 0; sources = []; localStorage.clear();
+  route('POST', URL, { ok: true });
+  vi.stubGlobal('EventSource', class { constructor(url) { this.url = url; this.listeners = {}; this.readyState = 1; sources.push(this); } addEventListener(name, listen) { this.listeners[name] = listen; } close() { this.readyState = 2; } });
+});
+
+test('drafts come first, then what waits for this person, and a thread is new until it is read', async () => {
+  serve(page([thread('t1', [event('mensaje', 'bruno')], { actualizado: '2026-02-01T00:00:00Z' }), thread('t2', [event('posta', 'bruno', { para: 'ana', estado: 'espera' })]), thread('t3', [event('mensaje', 'ana')], { cerrado: true })],
+    { borradores: [{ id: 'd1', tipo: 'consulta', para: 'bruno', titulo: 'Precio', texto: 'q', resumen: 'r', vuelve: true, en: '' }] }));
+  render(<Collaboration />);
+  await screen.findByText('Precio');
+  const items = [...document.querySelectorAll('.co-item')].map(item => item.textContent);
+  expect(items.map(item => /Precio|Hilo t\d/.exec(item)[0])).toEqual(['Precio', 'Hilo t2', 'Hilo t1', 'Hilo t3']);
+  expect(items[1]).toContain(text.status.mine_posta); expect(items[2]).toContain(text.new); expect(items[3]).toContain(text.status.closed);
+  press(/Hilo t1/);
+  expect(document.activeElement.textContent).toBe('Hilo t1');
+  press(text.back);
+  expect(document.querySelectorAll('.co-item')[2].textContent).not.toContain(text.new);
+});
+
+test('a draft finds its person, is edited and sent as a consultation', async () => {
+  serve(page([], { borradores: [{ id: 'd1', tipo: 'consulta', para: 'bruno diaz', titulo: 'Precio', texto: '¿A o B?', resumen: 'Dos opciones', vuelve: true, en: '' }] }));
+  render(<Collaboration />);
+  fireEvent.click(await screen.findByText('Precio'));
+  expect(screen.getByLabelText(text.form.to).value).toBe('bruno');
+  expect(within(screen.getByLabelText(text.form.to)).getByText('Carla (todavía no se conectó)')).toBeTruthy();
+  type(text.form.summary, 'Dos opciones, corregido');
+  fireEvent.submit(document.querySelector('form'));
+  await waitFor(() => expect(posts()).toHaveLength(1));
+  expect(posts()[0]).toMatchObject({ accion: 'hilo', tipo: 'consulta', para: ['bruno'], titulo: 'Precio', texto: '¿A o B?', resumen: 'Dos opciones, corregido', borrador: 'd1' });
+});
+
+test('a draft for somebody unknown asks for the person, and can be discarded', async () => {
+  serve(page([], { borradores: [{ id: 'd1', tipo: 'posta', para: 'Zoe', titulo: 'Precio', texto: 'a', resumen: 'b', vuelve: false, en: '' }] }));
+  render(<Collaboration />);
+  fireEvent.click(await screen.findByText('Precio'));
+  expect(screen.getByText(/«Zoe»/)).toBeTruthy();
+  fireEvent.submit(document.querySelector('form'));
+  expect((await screen.findByRole('alert')).textContent).toBe(text.errors.persona_desconocida);
+  expect(posts()).toEqual([]);
+  press(text.draft.discard);
+  await screen.findByRole('heading', { name: text.title });
+  expect(posts()).toEqual([{ accion: 'descartar', borrador: 'd1' }]);
+});
+
+test('a retry of the same text keeps its id, and other text is another message', async () => {
+  serve(page([thread('t1', [event('mensaje', 'bruno')])]));
+  render(<Collaboration />);
+  fireEvent.click(await screen.findByText('Hilo t1'));
+  route('POST', URL, { error: 'unavailable' });
+  type(text.message, 'hola'); press(text.write);
+  expect((await screen.findByRole('alert')).textContent).toBe(text.errors.unavailable);
+  expect(screen.getByLabelText(text.message).value).toBe('hola');
+  press(text.write); await waitFor(() => expect(posts()).toHaveLength(2));
+  await waitFor(() => expect(screen.getByRole('button', { name: text.write }).getAttribute('aria-disabled')).toBe(null));
+  route('POST', URL, { ok: true });
+  type(text.message, 'chau'); press(text.write);
+  await waitFor(() => expect(screen.getByLabelText(text.message).value).toBe(''));
+  const ids = posts().map(post => post.id);
+  expect(ids[0]).toBe(ids[1]); expect(ids[2]).not.toBe(ids[1]);
+});
+
+test('what is typed and the focus survive new messages and a reload of the page', async () => {
+  const first = event('mensaje', 'bruno');
+  serve(page([thread('t1', [first])]));
+  const view = render(<Collaboration />);
+  fireEvent.click(await screen.findByText('Hilo t1'));
+  const field = screen.getByLabelText(text.message);
+  field.focus(); type(text.message, 'a medio escribir');
+  serve(page([thread('t1', [first, event('mensaje', 'bruno', { texto: 'recién llegado' })])]));
+  await nudge();
+  await screen.findByText('recién llegado');
+  expect(screen.getByLabelText(text.message)).toBe(field);
+  expect(document.activeElement).toBe(field);
+  view.unmount(); render(<Collaboration />);
+  expect((await screen.findByLabelText(text.message)).value).toBe('a medio escribir');
+});
+
+test('mentioning a bot sends it a request, and a decision is marked', async () => {
+  const said = event('mensaje', 'bruno');
+  serve(page([thread('t1', [said])]));
+  render(<Collaboration />);
+  fireEvent.click(await screen.findByText('Hilo t1'));
+  press('@Bot de Bruno');
+  expect(screen.getByRole('button', { name: '@Bot de Bruno' }).getAttribute('aria-pressed')).toBe('true');
+  type(text.askBot, '¿Riesgos?'); press(text.write);
+  await waitFor(() => expect(posts()[0]).toMatchObject({ accion: 'pedido-bot', hilo: 't1', para: 'bruno', texto: '¿Riesgos?' }));
+  await screen.findByLabelText(text.message);
+  press(text.mark);
+  await waitFor(() => expect(posts()[1]).toEqual({ accion: 'decision', evento: said.id, si: true }));
+});
+
+test('the owner reads, corrects and publishes what their bot prepared; others only know it is under review', async () => {
+  const request = event('pedido_bot', 'bruno', { para: 'ana', bot: 'Bot de Ana', estado: 'tomado', texto: '¿Cuál?' });
+  const mine = page([thread('t1', [request])], { respuestas: [{ evento: request.id, hilo: 't1', estado: 'lista', texto: 'La B' }] });
+  serve(mine);
+  const view = render(<Collaboration />);
+  expect((await screen.findByText('Hilo t1')).closest('button').textContent).toContain(text.status.review);
+  fireEvent.click(screen.getByText('Hilo t1'));
+  const box = screen.getByLabelText(text.review.text);
+  expect(box.value).toBe('La B');
+  type(text.review.text, 'La B, con descuento');
+  await nudge();
+  expect(screen.getByLabelText(text.review.text).value).toBe('La B, con descuento');
+  serve(page([thread('t1', [{ ...request, estado: 'hecho' }])]));
+  press(text.review.publish);
+  await waitFor(() => expect(screen.queryByLabelText(text.review.text)).toBe(null));
+  expect(posts()).toEqual([{ evento: request.id, accion: 'publicar', texto: 'La B, con descuento' }]);
+  view.unmount();
+  serve({ ...mine, yo: { id: 'bruno', nombre: 'Bruno Díaz' }, respuestas: [] });
+  render(<Collaboration />);
+  expect(await screen.findByText('Bot de Ana está preparando la respuesta. Ana la revisa antes de publicarla.')).toBeTruthy();
+});
+
+test('an answer can be discarded, and a request another environment took can be answered from here or dropped', async () => {
+  const one = event('pedido_bot', 'bruno', { para: 'ana', bot: 'Bot de Ana', estado: 'tomado' }), two = event('pedido_bot', 'bruno', { para: 'ana', bot: 'Bot de Ana', estado: 'tomado' });
+  serve(page([thread('t1', [one, two])], { respuestas: [{ evento: one.id, hilo: 't1', estado: 'lista', texto: 'La B' }] }));
+  render(<Collaboration />);
+  fireEvent.click(await screen.findByText('Hilo t1'));
+  const free = () => waitFor(() => expect(screen.getByRole('button', { name: text.review.discard }).getAttribute('aria-disabled')).toBe(null));
+  press(text.review.discard); await free();
+  expect(screen.getAllByText(text.request.elsewhere)).toHaveLength(1);
+  press(text.request.retake); await free();
+  press(text.request.drop); await free();
+  expect(posts()).toEqual([{ evento: one.id, accion: 'no-publicar' }, { accion: 'retomar', evento: two.id }, { accion: 'soltar', evento: two.id }]);
+});
+
+test('permission for the bot and a hand-over are decided apart', async () => {
+  const ask = event('pedido_bot', 'bruno', { para: 'ana', bot: 'Bot de Ana', estado: 'espera' }), pass = event('posta', 'bruno', { para: 'ana', estado: 'espera', resumen: 'Falta esto' });
+  serve(page([thread('t1', [ask, pass], { responsable: 'bruno' })]));
+  render(<Collaboration />);
+  fireEvent.click(await screen.findByText('Hilo t1'));
+  expect(screen.queryByLabelText(text.message)).toBe(null);
+  press(text.permission.allow);
+  await waitFor(() => expect(posts()).toHaveLength(1));
+  route('POST', URL, { ok: true, conversacion: null });
+  await waitFor(() => expect(screen.getByRole('button', { name: text.handover.accept }).getAttribute('aria-disabled')).toBe(null));
+  press(text.handover.accept);
+  expect(await screen.findByText(text.acceptedNoBot)).toBeTruthy();
+  expect(posts()).toEqual([{ accion: 'resolver', evento: ask.id, ok: true }, { accion: 'resolver', evento: pass.id, ok: true }]);
+});
+
+test('the prepared answer fills an empty field and never replaces what the person wrote', async () => {
+  const question = event('pregunta', 'bruno', { para: 'ana', estado: 'espera' }), hilo = thread('t1', [question], { sala: false, responsable: 'bruno' });
+  serve(page([hilo]));
+  render(<Collaboration />);
+  fireEvent.click(await screen.findByText('Hilo t1'));
+  serve(page([hilo], { preparadas: [{ hilo: 't1', estado: 'preparando', en: '1' }] }));
+  press(text.answer.prepare);
+  expect((await screen.findByRole('button', { name: text.answer.preparing })).getAttribute('aria-disabled')).toBe('true');
+  serve(page([hilo], { preparadas: [{ hilo: 't1', estado: 'lista', texto: 'Prefiero la B', en: '2' }] }));
+  await nudge();
+  await waitFor(() => expect(screen.getByLabelText(text.answer.field).value).toBe('Prefiero la B'));
+  type(text.answer.field, 'Mejor la A');
+  serve(page([hilo], { preparadas: [{ hilo: 't1', estado: 'lista', texto: 'Otra', en: '3' }] }));
+  await nudge();
+  const use = await screen.findByRole('button', { name: text.answer.use });
+  expect(screen.getByLabelText(text.answer.field).value).toBe('Mejor la A');
+  fireEvent.click(use);
+  expect(screen.getByLabelText(text.answer.field).value).toBe('Otra');
+});
+
+test('only the owner closes, reopens and deletes, and deleting is confirmed in the page', async () => {
+  serve(page([thread('t1', [event('mensaje', 'ana')])]));
+  render(<Collaboration />);
+  fireEvent.click(await screen.findByText('Hilo t1'));
+  serve(page([thread('t1', [event('mensaje', 'ana')], { cerrado: true })]));
+  press(text.close);
+  await screen.findByText(text.closed.note);
+  expect(screen.queryByLabelText(text.message)).toBe(null);
+  press(text.closed.delete);
+  expect(posts()).toHaveLength(1);
+  const dialog = screen.getByRole('alertdialog', { name: text.closed.sure });
+  fireEvent.click(within(dialog).getByText(text.cancel));
+  expect(screen.queryByRole('alertdialog')).toBe(null);
+  press(text.closed.delete);
+  serve(page([]));
+  press(text.closed.confirm);
+  await screen.findByRole('heading', { name: text.title });
+  expect(posts().at(-1)).toEqual({ accion: 'borrar', hilo: 't1' });
+  cleanup();
+  serve(page([thread('t2', [event('mensaje', 'bruno')], { cerrado: true, responsable: 'bruno' })]));
+  render(<Collaboration />);
+  fireEvent.click(await screen.findByText('Hilo t2'));
+  expect(screen.queryByRole('button', { name: text.closed.reopen })).toBe(null);
+});
+
+test('a room invites several people, and one added later sees everything', async () => {
+  serve(page([thread('t1', [event('mensaje', 'ana')])]));
+  render(<Collaboration />);
+  await screen.findByText('Hilo t1');
+  press(text.kind.sala);
+  type(text.form.topic, 'Precio'); type(text.form.first, 'Hola');
+  fireEvent.click(screen.getByLabelText('Bruno Díaz')); fireEvent.click(screen.getByLabelText(/^Carla/));
+  fireEvent.submit(document.querySelector('form'));
+  await waitFor(() => expect(posts()[0]).toMatchObject({ accion: 'hilo', tipo: 'sala', para: ['bruno', 'carla'], titulo: 'Precio', texto: 'Hola' }));
+  fireEvent.click(await screen.findByText('Hilo t1'));
+  press(text.add);
+  expect(screen.getByText(text.addNote)).toBeTruthy();
+  press(/^Carla/);
+  await waitFor(() => expect(posts()[1]).toEqual({ accion: 'sumar', hilo: 't1', persona: 'carla' }));
+});
+
+test('handing over from a thread goes to its people and shows the decisions that travel', async () => {
+  serve(page([thread('t1', [event('mensaje', 'ana', { decision: true, texto: 'Vamos con la B' })])]));
+  render(<Collaboration />);
+  fireEvent.click(await screen.findByText('Hilo t1'));
+  press(text.kind.posta);
+  expect(screen.getByText(text.form.decisions).parentElement.textContent).toContain('Vamos con la B');
+  expect(within(screen.getByLabelText(text.form.whom)).queryByText(/Carla/)).toBe(null);
+  type(text.form.whom, 'bruno'); type(text.form.done, 'x'); type(text.form.left, 'y');
+  fireEvent.submit(document.querySelector('form'));
+  await waitFor(() => expect(posts()[0]).toMatchObject({ accion: 'posta', hilo: 't1', para: 'bruno', texto: 'x', resumen: 'y' }));
+});
+
+test('an outage keeps the threads with a notice; another person\'s environment shows nothing', async () => {
+  serve(page([thread('t1', [event('mensaje', 'ana')])], { aviso: 'unavailable' }));
+  render(<Collaboration />);
+  await screen.findByText('Hilo t1');
+  expect(screen.getByText(text.stale)).toBeTruthy();
+  serve({ error: 'environment_of_another' });
+  await nudge();
+  expect((await screen.findByRole('alert')).textContent).toBe(text.errors.environment_of_another);
+  expect(screen.queryByText('Hilo t1')).toBe(null);
+});
+
+test('a refused stream is opened again, and a frozen project says why', async () => {
+  serve(page([thread('t1', [event('mensaje', 'bruno')])]));
+  render(<Collaboration />);
+  fireEvent.click(await screen.findByText('Hilo t1'));
+  vi.useFakeTimers();
+  try {
+    sources[0].readyState = 2; sources[0].onerror();
+    vi.advanceTimersByTime(16_000);
+    expect(sources).toHaveLength(2);
+  } finally { vi.useRealTimers(); }
+  fakeFetch.mockImplementationOnce(async () => new Response('read-only', { status: 403, headers: { 'X-Fyso-Denied-Reason': 'project_frozen' } }));
+  type(text.message, 'hola'); press(text.write);
+  expect(await screen.findByText(text.errors.project_frozen)).toBeTruthy();
+});
+
+test('every code Biz sends has its words in both languages', () => {
+  const codes = ['posta_aceptada', 'posta_devuelta', 'pregunta_rechazada', 'pedido_rechazado', 'pedido_fallido', 'sumada', 'cerrado', 'reabierto', 'otro'];
+  const refusals = ['invalid_input', 'not_found', 'sin_bot', 'no_sos_responsable', 'posta_pendiente', 'hilo_cerrado', 'hilo_lleno', 'persona_desconocida', 'pedido_no_disponible', 'demasiado_rapido', 'unavailable', 'forbidden', 'reauthorize_required'];
+  for (const { colab } of [es, en]) {
+    for (const code of codes) expect(Object.keys(colab.system[code])).toEqual(code === 'sumada' ? ['you', 'me', 'other'] : ['you', 'other']);
+    for (const code of refusals) expect(colab.errors[code]).toBeTruthy();
+    for (const key of ['closed', 'mine_posta', 'mine_pregunta', 'mine_pedido_bot', 'review', 'waiting', 'room', 'declined', 'answered', 'going']) expect(colab.status[key]).toBeTruthy();
+  }
+});
+
+test('system events are told with who did it and to whom, and an unknown one is still told', async () => {
+  serve(page([thread('t1', [event('sistema', 'bruno', { texto: 'sumada', para: 'ana' }), event('sistema', 'ana', { texto: 'cerrado' }), event('sistema', 'bruno', { texto: 'algo_nuevo' })])]));
+  render(<Collaboration />);
+  fireEvent.click(await screen.findByText('Hilo t1'));
+  expect([...document.querySelectorAll('.co-system')].map(line => line.textContent)).toEqual(['Bruno Díaz te sumó.', 'Cerraste el hilo.', 'Bruno Díaz hizo un cambio en el hilo.']);
+});
+
+test('one name is one person, and a thread says where it stands', () => {
+  const all = page([], { personas: [...people, { id: 'b2', nombre: 'Bruno Paz', conectada: true, bot: null }] });
+  expect([named(all, 'bruno'), named(all, 'BRUNO DIAZ'), named(all, 'Paz'), named(all, 'Ana'), named(all, '')]).toEqual(['', 'bruno', 'b2', '', '']);
+  const status = (tipo, estado, para = 'bruno') => statusOf(page(), thread('t', [event(tipo, 'ana', { estado, para })], { sala: false })).key;
+  expect([status('pregunta', 'espera'), status('pregunta', 'espera', 'ana'), status('pregunta', 'ok'), status('pregunta', 'no'), status('posta', 'ok')]).toEqual(['waiting', 'mine_pregunta', 'answered', 'declined', 'going']);
+});

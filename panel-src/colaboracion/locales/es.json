@@ -1,0 +1,188 @@
+{
+  "colab": {
+    "title": "Colaboración",
+    "back": "Volver",
+    "loading": "Cargando…",
+    "cancel": "Cancelar",
+    "you": "Vos",
+    "youInline": "vos",
+    "someone": "Alguien",
+    "aBot": "El bot",
+    "new": "Nuevo",
+    "empty": "Todavía no compartiste nada. Pedile a tu bot, por ejemplo, «consultale a {{name}} qué opción prefiere», o empezá desde acá.",
+    "kind": {
+      "consulta": "Consultar a alguien",
+      "sala": "Abrir una sala",
+      "posta": "Pasar la posta"
+    },
+    "send": {
+      "consulta": "Enviar consulta",
+      "sala": "Abrir sala",
+      "posta": "Pasar la posta"
+    },
+    "status": {
+      "closed": "Cerrado",
+      "mine_posta": "Te pasan la posta",
+      "mine_pregunta": "Espera tu respuesta",
+      "mine_pedido_bot": "Piden usar tu bot",
+      "review": "Tu bot espera tu revisión",
+      "waiting": "Esperando a {{name}}",
+      "room": "Sala",
+      "declined": "No puede ahora",
+      "answered": "Respondida",
+      "going": "En curso"
+    },
+    "draft": {
+      "ready": "Listo para revisar",
+      "question": "Tu bot preparó una consulta para {{name}}. Todavía no se envió.",
+      "handover": "Tu bot preparó la posta para {{name}}. Todavía no se envió.",
+      "review": "Tu bot lo preparó. Revisalo antes de enviar.",
+      "unknown": "No sabemos a quién se refiere «{{name}}»: elegí la persona.",
+      "discard": "Descartar borrador"
+    },
+    "form": {
+      "to": "Para",
+      "whom": "A quién",
+      "choose": "Elegí una persona",
+      "notConnected": "{{name}} (todavía no se conectó)",
+      "title": "Título",
+      "question": "Pregunta",
+      "summary": "Resumen para que entienda",
+      "onlyThis": "Se envía solo esto. Tu conversación con el bot sigue siendo privada.",
+      "topic": "Tema",
+      "people": "Quiénes participan",
+      "first": "Primer mensaje",
+      "room": "Cada persona llega con su bot. Un bot habla solo cuando lo mencionan.",
+      "work": "Trabajo",
+      "done": "Qué está hecho",
+      "left": "Qué falta",
+      "decisions": "Decisiones que viajan",
+      "until": "Seguís como responsable hasta que la acepte."
+    },
+    "people": "Responsable: {{owner}}. Participan: {{people}}.",
+    "decisions": "Decisiones",
+    "messages": "Mensajes",
+    "botOf": "{{bot}}, bot de {{name}}",
+    "passes": "{{name}}, pasa la posta",
+    "left": "Qué falta",
+    "summary": "Ver el resumen",
+    "mark": "Marcar como decisión",
+    "unmark": "Quitar de decisiones",
+    "system": {
+      "posta_aceptada": {
+        "you": "Aceptaste la posta.",
+        "other": "{{name}} aceptó la posta."
+      },
+      "posta_devuelta": {
+        "you": "Devolviste la posta.",
+        "other": "{{name}} devolvió la posta."
+      },
+      "pregunta_rechazada": {
+        "you": "Avisaste que ahora no podés.",
+        "other": "{{name}} no puede responder ahora."
+      },
+      "pedido_rechazado": {
+        "you": "No permitiste usar tu bot.",
+        "other": "{{name}} no permitió usar su bot."
+      },
+      "pedido_fallido": {
+        "you": "Tu bot no respondió el pedido.",
+        "other": "El bot de {{name}} no respondió el pedido."
+      },
+      "sumada": {
+        "you": "Sumaste a {{other}}.",
+        "me": "{{name}} te sumó.",
+        "other": "{{name}} sumó a {{other}}."
+      },
+      "cerrado": {
+        "you": "Cerraste el hilo.",
+        "other": "{{name}} cerró el hilo."
+      },
+      "reabierto": {
+        "you": "Reabriste el hilo.",
+        "other": "{{name}} reabrió el hilo."
+      },
+      "otro": {
+        "you": "Hiciste un cambio en el hilo.",
+        "other": "{{name}} hizo un cambio en el hilo."
+      }
+    },
+    "request": {
+      "permission": "Falta que {{name}} lo permita.",
+      "working": "{{bot}} está leyendo el hilo…",
+      "reviewing": "{{bot}} está preparando la respuesta. {{name}} la revisa antes de publicarla.",
+      "elsewhere": "Otro de tus entornos tomó este pedido.",
+      "retake": "Responder desde acá",
+      "drop": "No responder"
+    },
+    "permission": {
+      "title": "{{name}} le pide algo a tu bot",
+      "note": "Tu bot respondería una vez, con tus accesos. Vas a leer la respuesta antes de publicarla.",
+      "allow": "Permitir esta vez",
+      "refuse": "No permitir"
+    },
+    "review": {
+      "title": "Tu bot preparó una respuesta",
+      "asked": "{{name}} pidió: {{text}}",
+      "text": "Respuesta de tu bot",
+      "note": "Nadie más la leyó. Podés corregirla antes de publicarla.",
+      "publish": "Publicar",
+      "discard": "Descartar"
+    },
+    "handover": {
+      "title": "{{name}} te pasa la posta",
+      "note": "Si la aceptás, quedás como responsable y tu bot abre una conversación con todo lo que hay en este hilo.",
+      "accept": "Aceptar y seguir",
+      "refuse": "Devolver"
+    },
+    "accepted": "Listo. Tu bot abrió una conversación con el trabajo.",
+    "acceptedNoBot": "Aceptaste la posta, pero tu bot no pudo abrir la conversación. Pedile que siga con este trabajo.",
+    "answer": {
+      "field": "Escribí tu respuesta",
+      "send": "Enviar respuesta",
+      "prepare": "Que mi bot la prepare",
+      "preparing": "Tu bot la está preparando…",
+      "use": "Usar la que preparó mi bot",
+      "decline": "Ahora no puedo"
+    },
+    "mention": "Mencionar a un bot",
+    "myBot": "Mi bot",
+    "askBot": "Qué le pedís al bot",
+    "message": "Escribí un mensaje",
+    "write": "Enviar",
+    "add": "Sumar a alguien",
+    "makeRoom": "Hacerla sala y sumar a alguien",
+    "addNote": "Quien se suma ve todo lo que hay en este hilo.",
+    "close": "Cerrar hilo",
+    "closed": {
+      "note": "Este hilo está cerrado. Nadie puede escribir.",
+      "reopen": "Reabrir",
+      "delete": "Borrar",
+      "sure": "¿Borrar este hilo?",
+      "forever": "Se borra para todas las personas, con sus mensajes y decisiones. No se puede deshacer.",
+      "confirm": "Borrar para siempre"
+    },
+    "stale": "No se pudo leer Fyso Business. Ves lo último que llegó; se vuelve a intentar solo.",
+    "errors": {
+      "invalid_input": "Completá todos los campos.",
+      "not_found": "Ese hilo ya no está disponible.",
+      "sin_bot": "Esa persona todavía no tiene un bot conectado.",
+      "no_sos_responsable": "Eso solo lo puede hacer la persona responsable.",
+      "posta_pendiente": "Ya hay una posta esperando respuesta.",
+      "hilo_cerrado": "El hilo está cerrado.",
+      "hilo_lleno": "El hilo llegó a su límite. Abrí uno nuevo para seguir.",
+      "persona_desconocida": "Elegí a quién enviarlo.",
+      "pedido_no_disponible": "Ese pedido ya no espera respuesta desde acá.",
+      "demasiado_rapido": "Son muchos cambios seguidos. Esperá un minuto y probá de nuevo.",
+      "environment_of_another": "Este entorno está conectado como otra persona.",
+      "not_connected": "Este entorno todavía no está conectado a Fyso Business.",
+      "unsupported": "Tu Fyso Business todavía no tiene colaboración.",
+      "unavailable": "No se pudo leer Fyso Business. Se vuelve a intentar solo.",
+      "reauthorize_required": "Fyso Business pide que vuelvas a conectar este entorno. Hacelo desde la página Fyso Biz.",
+      "forbidden": "Tu cuenta no tiene acceso a la colaboración de esta organización.",
+      "bot_unavailable": "El bot no pudo responder. Probá de nuevo.",
+      "project_frozen": "El proyecto está en solo lectura.",
+      "operation_failed": "No se pudo completar. Probá de nuevo."
+    }
+  }
+}

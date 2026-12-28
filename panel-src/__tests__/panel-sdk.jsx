@@ -1,9 +1,10 @@
 import es from '../locales/es.json';
+import colaboracion from '../colaboracion/locales/es.json';
 import { hostMessages } from './host-messages.mjs';
 
 export { useEffect, useRef, useState } from 'react';
 
-const messages = { ...hostMessages.es, ...es };
+const messages = { ...hostMessages.es, ...es, ...colaboracion };
 const lookup = key => key.split('.').reduce((entry, part) => entry?.[part], messages);
 
 export function translate(key, options = {}) {

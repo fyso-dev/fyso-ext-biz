@@ -1,0 +1,44 @@
+/** What the gateway serves (`/api/ext/biz/colaboracion`): Biz's threads plus what only this environment has. */
+export type Person = { id:string; nombre:string; conectada:boolean; bot:string|null };
+export type Event = {
+  seq:number; id:string; de:string; tipo:'pregunta'|'mensaje'|'pedido_bot'|'posta'|'sistema'; texto:string; resumen:string|null;
+  bot:string|null; para:string|null; estado:string|null; responde_a:string|null; decision:boolean; en:string;
+};
+export type Thread = { id:string; titulo:string; sala:boolean; responsable:string; cerrado:boolean; personas:string[]; version:number; ultimo:number; actualizado:string; eventos:Event[] };
+export type Draft = { id:string; tipo:'consulta'|'posta'; para:string; titulo:string; texto:string; resumen:string; vuelve:boolean; en:string };
+/** The person's bot at work on a request of a thread. `lista`: only they have read `texto`. */
+export type Answer = { evento:string; hilo:string; estado:'tomando'|'trabajando'|'lista'|'publicando'|'fallida'; texto?:string };
+export type Prepared = { hilo:string; estado:'preparando'|'lista'|'fallida'; texto?:string; en:string };
+export type Page = { yo:{id:string; nombre:string}; personas:Person[]; hilos:Thread[]; aviso?:string; borradores:Draft[]; respuestas:Answer[]; preparadas:Prepared[] };
+export type Kind = 'consulta'|'sala'|'posta';
+
+export const waiting = (hilo:Thread) => hilo.cerrado ? [] : hilo.eventos.filter(e => e.estado === 'espera');
+/** What this thread waits for from this person: an answer, a decision, or their bot's text to review. */
+export const pending = (page:Page, hilo:Thread) => waiting(hilo).filter(e => e.para === page.yo.id).length
+  + (hilo.cerrado ? 0 : page.respuestas.filter(a => a.hilo === hilo.id && a.estado === 'lista').length);
+
+export type Status = { key:string; tone:''|'w'|'o'; person?:string };
+/** The one line that says where a thread stands for this person. `key` is a message under `colab.status`. */
+export function statusOf(page:Page, hilo:Thread):Status {
+  if (hilo.cerrado) return {key:'closed', tone:''};
+  const open = waiting(hilo), mine = open.find(e => e.para === page.yo.id);
+  if (mine) return {key:`mine_${mine.tipo}`, tone:'w'};
+  if (page.respuestas.some(a => a.hilo === hilo.id && a.estado === 'lista')) return {key:'review', tone:'w'};
+  if (open[0]?.para) return {key:'waiting', tone:'w', person:open[0].para};
+  if (hilo.sala) return {key:'room', tone:''};
+  const first = hilo.eventos[0];
+  if (first?.tipo === 'pregunta') return first.estado === 'no' ? {key:'declined', tone:''} : {key:'answered', tone:'o'};
+  return {key:'going', tone:''};
+}
+
+/** Drafts are apart; among threads, what waits for this person first and then the newest. */
+export const sorted = (page:Page) => [...page.hilos].sort((a, b) =>
+  Math.sign(pending(page, b)) - Math.sign(pending(page, a)) || Number(a.cerrado) - Number(b.cerrado) || b.actualizado.localeCompare(a.actualizado));
+
+const plain = (text:string) => text.normalize('NFD').replace(/\p{M}/gu, '').toLowerCase().trim();
+/** The one person a bot meant by a name, or none when nobody or several match. */
+export function named(page:Page, name:string):string {
+  const others = page.personas.filter(p => p.id !== page.yo.id), wanted = plain(name);
+  const exact = others.filter(p => plain(p.nombre) === wanted), found = exact.length ? exact : others.filter(p => wanted && plain(p.nombre).includes(wanted));
+  return found.length === 1 ? found[0].id : '';
+}

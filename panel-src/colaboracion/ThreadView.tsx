@@ -1,0 +1,121 @@
+import { useEffect, useRef, useState, useTranslation } from '@fyso/panel';
+import type { Run } from './api';
+import { idFor, sent, type Change, type Fields } from './fields';
+import { Message } from './Message';
+import { statusOf, waiting, type Answer, type Page, type Thread } from './model';
+import { Back, Button, Tag, useNames } from './parts';
+
+type Props = Readonly<{page:Page; thread:Thread; fields:Fields; change:Change; busy:string; run:Run; say:(key:string) => void; onHandOver:() => void; onBack:() => void}>;
+
+/** The bot's answer to somebody else's request, before anybody else reads it. */
+function Review({answer, page, thread, fields, change, busy, run}:Props & {answer:Answer}) {
+  const {t} = useTranslation(), {name} = useNames(page);
+  const key = `r:${answer.evento}`, asked = thread.eventos.find(e => e.id === answer.evento), text = fields[key] ?? answer.texto ?? '';
+  const decide = async (body:Record<string, unknown>) => { if (await run('review', {evento:answer.evento, ...body})) change({[key]:undefined}); };
+  return <section className="co-box" aria-label={t('colab.review.title')}>
+    <p><b>{t('colab.review.title')}</b></p>
+    {asked && <p className="co-note">{t('colab.review.asked', {name:name(asked.de), text:asked.texto})}</p>}
+    <textarea rows={5} maxLength={8000} aria-label={t('colab.review.text')} value={text} onChange={event => change({[key]:event.target.value})} />
+    <p className="co-note">{t('colab.review.note')}</p>
+    <div className="co-row"><Button busy={busy} tone="pri" onClick={() => { if (text.trim()) void decide({accion:'publicar', texto:text}); }}>{t('colab.review.publish')}</Button>
+      <Button busy={busy} onClick={() => void decide({accion:'no-publicar'})}>{t('colab.review.discard')}</Button></div>
+  </section>;
+}
+
+/** What waits for this person, then the field to write, then what may be done with the thread. */
+function Footer(props:Props) {
+  const {page, thread, fields, change, busy, run, say, onHandOver, onBack} = props;
+  const {t} = useTranslation(), {name} = useNames(page);
+  const [adding, setAdding] = useState(false), [deleting, setDeleting] = useState(false);
+  const key = `m:${thread.id}`, botKey = `b:${thread.id}`, usedKey = `p:${thread.id}`;
+  const mine = waiting(thread).filter(e => e.para === page.yo.id), owner = thread.responsable === page.yo.id;
+  const handover = mine.find(e => e.tipo === 'posta'), question = mine.find(e => e.tipo === 'pregunta');
+  const prepared = page.preparadas.find(p => p.hilo === thread.id), text = fields[key] ?? '', bot = thread.personas.includes(fields[botKey]) ? fields[botKey] : '';
+
+  // The bot's draft goes into the field by itself only when that overwrites nothing.
+  const offered = question && prepared?.estado === 'lista' && fields[usedKey] !== prepared.en ? prepared : undefined;
+  const use = () => { if (offered) change({[key]:offered.texto, [usedKey]:offered.en}); };
+  useEffect(() => { if (offered && !text.trim()) use(); }, [offered?.en]);
+
+  const resolve = async (evento:string, ok:boolean) => {
+    const result = await run<{conversacion?:string|null}>('resolve', {accion:'resolver', evento, ok});
+    if (result && 'conversacion' in result) say(result.conversacion ? 'colab.accepted' : 'colab.acceptedNoBot');
+  };
+  async function write() {
+    const texto = text.trim();
+    if (!texto) return;
+    const body = bot ? {accion:'pedido-bot', hilo:thread.id, para:bot, texto} : {accion:'mensaje', hilo:thread.id, texto};
+    if (await run('write', {...body, id:idFor(key, body)})) { sent(key); change({[key]:undefined, [botKey]:undefined, [usedKey]:undefined}); }
+  }
+  const field = (label:string, rows:number) => <textarea className="co-grow" rows={rows} maxLength={8000} aria-label={t(label)} placeholder={t(label)} value={text}
+    onChange={event => change({[key]:event.target.value})} onKeyDown={event => { if (event.key === 'Enter' && (event.ctrlKey || event.metaKey) && !busy) void write(); }} />;
+
+  if (thread.cerrado) return <footer className="co-foot">
+    <p className="co-note">{t('colab.closed.note')}</p>
+    {owner && !deleting && <div className="co-row"><Button busy={busy} onClick={() => void run('open', {accion:'reabrir', hilo:thread.id})}>{t('colab.closed.reopen')}</Button>
+      <Button busy={busy} tone="ghost" onClick={() => setDeleting(true)}>{t('colab.closed.delete')}</Button></div>}
+    {deleting && <section className="co-box" role="alertdialog" aria-label={t('colab.closed.sure')}><p><b>{t('colab.closed.sure')}</b></p><p className="co-note">{t('colab.closed.forever')}</p>
+      <div className="co-row"><Button busy={busy} tone="pri" onClick={() => { void run('delete', {accion:'borrar', hilo:thread.id}).then(done => { if (done) onBack(); }); }}>{t('colab.closed.confirm')}</Button>
+        <Button busy={busy} onClick={() => setDeleting(false)}>{t('colab.cancel')}</Button></div></section>}
+  </footer>;
+
+  const missing = page.personas.filter(p => !thread.personas.includes(p.id));
+  const passing = waiting(thread).some(e => e.tipo === 'posta');
+  return <footer className="co-foot">
+    {mine.filter(e => e.tipo === 'pedido_bot').map(e => <section key={e.id} className="co-box" aria-label={t('colab.permission.title', {name:name(e.de)})}>
+      <p><b>{t('colab.permission.title', {name:name(e.de)})}</b></p><p>{e.texto}</p><p className="co-note">{t('colab.permission.note')}</p>
+      <div className="co-row"><Button busy={busy} tone="pri" onClick={() => void resolve(e.id, true)}>{t('colab.permission.allow')}</Button><Button busy={busy} onClick={() => void resolve(e.id, false)}>{t('colab.permission.refuse')}</Button></div>
+    </section>)}
+    {page.respuestas.filter(a => a.hilo === thread.id && a.estado === 'lista').map(a => <Review key={a.evento} {...props} answer={a} />)}
+    {handover && <section className="co-box" aria-label={t('colab.handover.title', {name:name(handover.de)})}>
+      <p><b>{t('colab.handover.title', {name:name(handover.de)})}</b></p><p className="co-note">{t('colab.handover.note')}</p>
+      <div className="co-row"><Button busy={busy} tone="pri" onClick={() => void resolve(handover.id, true)}>{t('colab.handover.accept')}</Button><Button busy={busy} onClick={() => void resolve(handover.id, false)}>{t('colab.handover.refuse')}</Button></div>
+    </section>}
+    {question && <>
+      {field('colab.answer.field', 4)}
+      {prepared?.estado === 'fallida' && <p className="co-note" role="status">{t('colab.errors.bot_unavailable')}</p>}
+      <div className="co-row"><Button busy={busy} tone="pri" onClick={() => void write()}>{t('colab.answer.send')}</Button>
+        {offered && text.trim() ? <Button busy={busy} onClick={use}>{t('colab.answer.use')}</Button>
+          : <Button busy={busy || (prepared?.estado === 'preparando' ? 'prepare' : '')} onClick={() => void run('prepare', {accion:'preparar', hilo:thread.id})}>
+            {t(prepared?.estado === 'preparando' ? 'colab.answer.preparing' : 'colab.answer.prepare')}</Button>}
+        <Button busy={busy} onClick={() => void resolve(question.id, false)}>{t('colab.answer.decline')}</Button></div></>}
+    {!question && !handover && <>
+      {thread.sala && <div className="co-row" role="group" aria-label={t('colab.mention')}>{page.personas.filter(p => p.bot && thread.personas.includes(p.id)).map(p =>
+        <Button key={p.id} busy={busy} tone={bot === p.id ? 'pri' : 'soft'} pressed={bot === p.id} onClick={() => change({[botKey]:bot === p.id ? undefined : p.id})}>
+          <span className="co-cut">@{p.id === page.yo.id ? t('colab.myBot') : p.bot}</span></Button>)}</div>}
+      <div className="co-row">{field(bot ? 'colab.askBot' : 'colab.message', 2)}<Button busy={busy} tone="pri" onClick={() => void write()}>{t('colab.write')}</Button></div>
+      {adding ? <><div className="co-row" role="group" aria-label={t('colab.add')}>{missing.map(p => <Button key={p.id} busy={busy} onClick={() => { void run('add', {accion:'sumar', hilo:thread.id, persona:p.id}).then(done => { if (done) setAdding(false); }); }}>
+          <span className="co-cut">{p.conectada ? p.nombre : t('colab.form.notConnected', {name:p.nombre})}</span></Button>)}
+        <Button busy={busy} tone="ghost" onClick={() => setAdding(false)}>{t('colab.cancel')}</Button></div><p className="co-note">{t('colab.addNote')}</p></>
+        : <div className="co-row">
+          {missing.length > 0 && <Button busy={busy} onClick={() => setAdding(true)}>{t(thread.sala ? 'colab.add' : 'colab.makeRoom')}</Button>}
+          {owner && !passing && <Button busy={busy} onClick={onHandOver}>{t('colab.kind.posta')}</Button>}
+          {owner && <Button busy={busy} tone="ghost" onClick={() => void run('close', {accion:'cerrar', hilo:thread.id})}>{t('colab.close')}</Button>}
+        </div>}
+    </>}
+  </footer>;
+}
+
+export function ThreadView(props:Props) {
+  const {page, thread, busy, run, onBack} = props;
+  const {t} = useTranslation(), {inline} = useNames(page);
+  const list = useRef<HTMLDivElement>(null), atEnd = useRef(true);
+  const decisions = thread.eventos.filter(e => e.decision);
+  // New messages, and a footer that grows, are followed only by who was reading the last one.
+  useEffect(() => { if (list.current && atEnd.current) list.current.scrollTop = list.current.scrollHeight; });
+  return <>
+    <header className="co-head"><Back onClick={onBack} />
+      <div className="co-row"><h1 className="co-grow" tabIndex={-1}>{thread.titulo}</h1><Tag status={statusOf(page, thread)} page={page} /></div>
+      <p className="co-note">{t('colab.people', {owner:inline(thread.responsable), people:thread.personas.map(inline).join(', ')})}</p>
+      {decisions.length > 0 && <div className="co-decisions"><b>{t('colab.decisions')}</b><ul>{decisions.map(e => <li key={e.id}><span>{e.texto}</span></li>)}</ul></div>}
+    </header>
+    <div className="co-body" role="log" aria-label={t('colab.messages')} tabIndex={0} ref={list}
+      onScroll={event => { const box = event.currentTarget; atEnd.current = box.scrollHeight - box.scrollTop - box.clientHeight < 60; }}>
+      {thread.eventos.map(event => <Message key={event.id} event={event} thread={thread} page={page} busy={busy}
+        onDecision={si => void run('decide', {accion:'decision', evento:event.id, si})}
+        onRetake={() => void run('retake', {accion:'retomar', evento:event.id})}
+        onDrop={() => void run('drop', {accion:'soltar', evento:event.id})} />)}
+    </div>
+    <Footer {...props} />
+  </>;
+}

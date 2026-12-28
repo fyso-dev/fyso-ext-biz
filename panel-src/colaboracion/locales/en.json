@@ -1,0 +1,188 @@
+{
+  "colab": {
+    "title": "Collaboration",
+    "back": "Back",
+    "loading": "Loading…",
+    "cancel": "Cancel",
+    "you": "You",
+    "youInline": "you",
+    "someone": "Someone",
+    "aBot": "The bot",
+    "new": "New",
+    "empty": "You have not shared anything yet. Ask your bot, for example, “ask {{name}} which option they prefer”, or start here.",
+    "kind": {
+      "consulta": "Consult someone",
+      "sala": "Open a room",
+      "posta": "Hand work over"
+    },
+    "send": {
+      "consulta": "Send question",
+      "sala": "Open room",
+      "posta": "Hand work over"
+    },
+    "status": {
+      "closed": "Closed",
+      "mine_posta": "Handed over to you",
+      "mine_pregunta": "Waiting for your answer",
+      "mine_pedido_bot": "Asking for your bot",
+      "review": "Your bot awaits your review",
+      "waiting": "Waiting for {{name}}",
+      "room": "Room",
+      "declined": "Cannot answer now",
+      "answered": "Answered",
+      "going": "In progress"
+    },
+    "draft": {
+      "ready": "Ready to review",
+      "question": "Your bot prepared a question for {{name}}. Not sent yet.",
+      "handover": "Your bot prepared a hand-over to {{name}}. Not sent yet.",
+      "review": "Your bot prepared this. Review it before sending.",
+      "unknown": "We do not know who “{{name}}” is: choose the person.",
+      "discard": "Discard draft"
+    },
+    "form": {
+      "to": "To",
+      "whom": "To whom",
+      "choose": "Choose a person",
+      "notConnected": "{{name}} (not connected yet)",
+      "title": "Title",
+      "question": "Question",
+      "summary": "Summary they need to understand",
+      "onlyThis": "Only this is sent. Your conversation with the bot stays private.",
+      "topic": "Topic",
+      "people": "Who takes part",
+      "first": "First message",
+      "room": "Each person comes with their bot. A bot speaks only when mentioned.",
+      "work": "Work",
+      "done": "What is done",
+      "left": "What is left",
+      "decisions": "Decisions that go with it",
+      "until": "You stay responsible until they accept."
+    },
+    "people": "Responsible: {{owner}}. Taking part: {{people}}.",
+    "decisions": "Decisions",
+    "messages": "Messages",
+    "botOf": "{{bot}}, {{name}}'s bot",
+    "passes": "{{name}}, hands work over",
+    "left": "What is left",
+    "summary": "See the summary",
+    "mark": "Mark as decision",
+    "unmark": "Remove from decisions",
+    "system": {
+      "posta_aceptada": {
+        "you": "You accepted the hand-over.",
+        "other": "{{name}} accepted the hand-over."
+      },
+      "posta_devuelta": {
+        "you": "You returned the hand-over.",
+        "other": "{{name}} returned the hand-over."
+      },
+      "pregunta_rechazada": {
+        "you": "You said you cannot answer now.",
+        "other": "{{name}} cannot answer now."
+      },
+      "pedido_rechazado": {
+        "you": "You did not allow using your bot.",
+        "other": "{{name}} did not allow using their bot."
+      },
+      "pedido_fallido": {
+        "you": "Your bot did not answer the request.",
+        "other": "{{name}}'s bot did not answer the request."
+      },
+      "sumada": {
+        "you": "You added {{other}}.",
+        "me": "{{name}} added you.",
+        "other": "{{name}} added {{other}}."
+      },
+      "cerrado": {
+        "you": "You closed the thread.",
+        "other": "{{name}} closed the thread."
+      },
+      "reabierto": {
+        "you": "You reopened the thread.",
+        "other": "{{name}} reopened the thread."
+      },
+      "otro": {
+        "you": "You changed something in the thread.",
+        "other": "{{name}} changed something in the thread."
+      }
+    },
+    "request": {
+      "permission": "{{name}} has to allow it.",
+      "working": "{{bot}} is reading the thread…",
+      "reviewing": "{{bot}} is preparing the answer. {{name}} reviews it before publishing.",
+      "elsewhere": "Another of your environments took this request.",
+      "retake": "Answer from here",
+      "drop": "Do not answer"
+    },
+    "permission": {
+      "title": "{{name}} asks your bot for something",
+      "note": "Your bot would answer once, with your access. You will read the answer before it is published.",
+      "allow": "Allow this time",
+      "refuse": "Do not allow"
+    },
+    "review": {
+      "title": "Your bot prepared an answer",
+      "asked": "{{name}} asked: {{text}}",
+      "text": "Your bot's answer",
+      "note": "Nobody else has read it. You can correct it before publishing.",
+      "publish": "Publish",
+      "discard": "Discard"
+    },
+    "handover": {
+      "title": "{{name}} hands work over to you",
+      "note": "If you accept, you become responsible and your bot opens a conversation with everything in this thread.",
+      "accept": "Accept and continue",
+      "refuse": "Return"
+    },
+    "accepted": "Done. Your bot opened a conversation with the work.",
+    "acceptedNoBot": "You accepted the hand-over, but your bot could not open the conversation. Ask it to continue this work.",
+    "answer": {
+      "field": "Write your answer",
+      "send": "Send answer",
+      "prepare": "Let my bot prepare it",
+      "preparing": "Your bot is preparing it…",
+      "use": "Use the one my bot prepared",
+      "decline": "I cannot now"
+    },
+    "mention": "Mention a bot",
+    "myBot": "My bot",
+    "askBot": "What do you ask the bot",
+    "message": "Write a message",
+    "write": "Send",
+    "add": "Add someone",
+    "makeRoom": "Make it a room and add someone",
+    "addNote": "Whoever joins sees everything in this thread.",
+    "close": "Close thread",
+    "closed": {
+      "note": "This thread is closed. Nobody can write.",
+      "reopen": "Reopen",
+      "delete": "Delete",
+      "sure": "Delete this thread?",
+      "forever": "It is deleted for everyone, with its messages and decisions. This cannot be undone.",
+      "confirm": "Delete forever"
+    },
+    "stale": "Fyso Business could not be read. This is the last that arrived; it is retried by itself.",
+    "errors": {
+      "invalid_input": "Fill in every field.",
+      "not_found": "That thread is no longer available.",
+      "sin_bot": "That person has no bot connected yet.",
+      "no_sos_responsable": "Only the person responsible can do that.",
+      "posta_pendiente": "A hand-over is already waiting for an answer.",
+      "hilo_cerrado": "The thread is closed.",
+      "hilo_lleno": "The thread reached its limit. Open a new one to continue.",
+      "persona_desconocida": "Choose who to send it to.",
+      "pedido_no_disponible": "That request no longer waits for an answer from here.",
+      "demasiado_rapido": "Too many changes in a row. Wait a minute and try again.",
+      "environment_of_another": "This environment is connected as another person.",
+      "not_connected": "This environment is not connected to Fyso Business yet.",
+      "unsupported": "Your Fyso Business does not have collaboration yet.",
+      "unavailable": "Fyso Business could not be read. It is retried by itself.",
+      "reauthorize_required": "Fyso Business asks you to connect this environment again. Do it from the Fyso Biz page.",
+      "forbidden": "Your account has no access to this organization's collaboration.",
+      "bot_unavailable": "The bot could not answer. Try again.",
+      "project_frozen": "The project is read-only.",
+      "operation_failed": "It could not be completed. Try again."
+    }
+  }
+}
