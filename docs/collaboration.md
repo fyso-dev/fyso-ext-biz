@@ -48,7 +48,7 @@ Biz decides what is news for each person and sends it with every event as `aviso
 
 - **The menu counter** is `pendientes`: unread news, what waits for the person's decision even if they read it, and what their agents left to review (drafts, answers to other people's requests, prepared answers). Each event counts once.
 - **The notices** are the unread news. The common ones of a thread go together; each direct one goes alone. What an agent left to review has one of its own until it is sent or discarded.
-- **Muting a room** silences its common news in the counter and the notices. What is addressed to the person still calls. The list keeps showing how much is new.
+- **Muting a room** stops the notices, and Biz's emails, for its common news. What is addressed to the person still calls. The counter and the list keep showing how much is new.
 
 The page marks the open thread as read only while it shows and the panel's window has the focus, looking again every second while something is unread. A frozen project is read as usual and marks nothing.
 

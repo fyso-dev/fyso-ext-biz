@@ -35,9 +35,9 @@ test('each kind of direct event has its own name', () => {
   assert.deepEqual(from([thread(kinds)]).avisos.map(a => a.tipo), ['consulta', 'posta', 'pedido', 'sumada', ...Array(6).fill('resultado')]);
 });
 
-test('a muted thread calls only for what is addressed to the person', () => {
+test('a muted thread still counts, and notifies only what is addressed to the person', () => {
   const direct = event('pedido_bot', 'directo'), muted = thread([event('mensaje', 'comun'), direct], {silenciado: true});
-  assert.deepEqual([from([muted]).pendientes, from([muted]).avisos.map(a => a.clave)], [1, [direct.id]]);
+  assert.deepEqual([from([muted]).pendientes, from([muted]).avisos.map(a => a.clave)], [2, [direct.id]]);
 });
 
 test('what waits for the person counts once, read or not, until it is decided or the thread closes', () => {
@@ -78,8 +78,8 @@ test('reading and muting show at once, and reach Biz as the person', async t => 
   assert.deepEqual(biz.routes('leer'), [{hilo: hilo.id, hasta: 1}]);
   assert.deepEqual([await pendientes(e), (await avisos(e)).avisos[0].cuantos, (await e.get()).hilos[0].leido, (await e.get()).hilos[0].nuevos], [1, 1, 1, 1]);
   assert.deepEqual(await e.post({accion: 'silenciar', hilo: hilo.id, si: true}), {ok: true});
-  assert.deepEqual([await pendientes(e), (await avisos(e)).avisos, (await e.get()).hilos[0].silenciado], [0, [], true]);
-  // The mark of what is new stays in the list: muted is quiet, not hidden.
+  assert.deepEqual([await pendientes(e), (await avisos(e)).avisos, (await e.get()).hilos[0].silenciado], [1, [], true]);
+  // Muted is quiet, not hidden: the count and the mark in the list stay.
   assert.equal((await e.get()).hilos[0].nuevos, 1);
   await e.post({accion: 'silenciar', hilo: hilo.id, si: false});
   assert.equal(await pendientes(e), 1);

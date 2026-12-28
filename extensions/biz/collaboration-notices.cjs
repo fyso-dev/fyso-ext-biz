@@ -8,7 +8,7 @@ const kindOf = e => DIRECT[e.tipo] ?? (e.texto === 'sumada' ? 'sumada' : 'result
 
 /** The news of a thread this person has not read. None from a Biz that sends no `aviso` or no `leido`. */
 const unread = hilo => hilo.eventos.filter(e => e.aviso && e.seq > hilo.leido);
-/** A muted thread only calls for what is addressed to this person. */
+/** What gets a notification: of a muted thread, only what is addressed to this person. */
 const calling = hilo => unread(hilo).filter(e => e.aviso === 'directo' || !hilo.silenciado);
 /** What this person has to decide, read or not. */
 const waiting = (hilo, yo) => hilo.cerrado ? [] : hilo.eventos.filter(e => e.estado === 'espera' && e.para === yo);
@@ -26,13 +26,13 @@ function toReview({yo, hilos}, {borradores, respuestas, preparadas}) {
 }
 
 /**
- * `pendientes`: how many things call for this person. `avisos`: the unread ones, for a notification each. `clave` names one,
+ * `pendientes`: how many things are new or wait for this person, muted or not. `avisos`: the unread ones, for a notification each. `clave` names one,
  * and its `marca` changes only when there is something newer under it.
  */
 function notices(snapshot, local) {
   const {yo, personas, hilos} = snapshot, review = toReview(snapshot, local);
   const nameOf = id => personas.find(p => p.id === id)?.nombre ?? null;
-  const counted = new Set(hilos.flatMap(h => [...calling(h), ...waiting(h, yo.id)]).map(e => e.id));
+  const counted = new Set(hilos.flatMap(h => [...unread(h), ...waiting(h, yo.id)]).map(e => e.id));
   const avisos = hilos.flatMap(hilo => {
     const news = calling(hilo), common = news.filter(e => e.aviso !== 'directo'), last = common.at(-1);
     const notice = (clave, e, tipo, cuantos) => ({clave, marca: e.id, tipo, hilo: hilo.id, titulo: hilo.titulo, persona: nameOf(e.de), cuantos});
