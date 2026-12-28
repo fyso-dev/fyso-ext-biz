@@ -323,6 +323,14 @@ test('system events are told with who did it and to whom, and an unknown one is 
   expect([...document.querySelectorAll('.co-system')].map(line => line.textContent)).toEqual(['Bruno Díaz te sumó.', 'Cerraste el hilo.', 'Bruno Díaz hizo un cambio en el hilo.']);
 });
 
+test('a bot signs with its name, and with its person only when the name does not say it', async () => {
+  const signed = (de, bot) => event('mensaje', de, { bot, responde_a: 'e0' });
+  serve(page([thread('t1', [signed('bruno', 'Depósito'), signed('bruno', 'Bot de Bruno Díaz'), signed('ana', 'Bot de Ana')])]));
+  render(<Collaboration />);
+  await open('t1');
+  expect([...document.querySelectorAll('.co-message.bot > .co-note')].map(line => line.textContent)).toEqual(['Depósito, bot de Bruno Díaz', 'Bot de Bruno Díaz', 'Bot de Ana']);
+});
+
 test('one name is one person, and a thread says where it stands', () => {
   const all = page([], { personas: [...people, { id: 'b2', nombre: 'Bruno Paz', conectada: true, bot: null }] });
   expect([named(all, 'bruno'), named(all, 'BRUNO DIAZ'), named(all, 'Paz'), named(all, 'Ana'), named(all, '')]).toEqual(['', 'bruno', 'b2', '', '']);

@@ -71,11 +71,11 @@ function Workspace({page, error, busy, run, notice, setNotice, onOpen}:Readonly<
   const stale = error || page.aviso;
   return <main className="co" ref={root}>
     {stale && <p className="co-stale" role="status">{t(stale === 'reauthorize_required' ? 'colab.errors.reauthorize_required' : 'colab.stale')}</p>}
+    <div className="co-notice" role={notice?.bad ? 'alert' : 'status'} hidden={!notice}>{notice && t(notice.key)}</div>
     {!ready ? <div className="co-body"><p className="co-note" role="status">{t('colab.loading')}</p></div>
       : form ? <Compose page={page} form={form} thread={thread} typed={typed} busy={busy} run={run} onBack={() => show(form.hilo)} onSent={show} onDone={() => show()} />
       : thread ? <ThreadView key={thread.id} page={page} thread={thread} typed={typed} busy={busy} run={run} say={key => setNotice({key, bad:false})}
         onBack={() => show()} onHandOver={() => compose({tipo:'posta', hilo:thread.id})} />
         : <List page={page} read={read} onThread={show} onDraft={review} onNew={start} />}
-    <div className="co-notice" role={notice?.bad ? 'alert' : 'status'} hidden={!notice}>{notice && t(notice.key)}</div>
   </main>;
 }

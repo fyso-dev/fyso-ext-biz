@@ -28,7 +28,8 @@ export function Message({event, thread, page, busy, onDecision, onRetake, onDrop
   const {t} = useTranslation(), {name} = useNames(page);
   if (event.tipo === 'sistema') return <System event={event} page={page} />;
   const mine = event.de === page.yo.id, signed = event.tipo === 'mensaje' && event.bot;
-  const author = signed ? t('colab.botOf', {bot:event.bot, name:name(event.de)}) : event.tipo === 'posta' ? t('colab.passes', {name:name(event.de)}) : name(event.de);
+  // «Bot de Ana» already says whose it is.
+  const author = signed ? (mine || event.bot!.includes(name(event.de)) ? event.bot! : t('colab.botOf', {bot:event.bot, name:name(event.de)})) : event.tipo === 'posta' ? t('colab.passes', {name:name(event.de)}) : name(event.de);
   return <article className={`co-message ${signed ? 'bot' : mine ? 'me' : ''} ${event.decision ? 'decided' : ''}`} aria-label={author}>
     <span className="co-note">{author}</span>
     <div>{event.tipo === 'pedido_bot' && <b>@{event.bot} </b>}{event.texto}

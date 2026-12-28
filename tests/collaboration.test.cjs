@@ -499,22 +499,23 @@ test('a job that failed and has nothing left to do does not keep the gateway awa
   assert.equal(looks, before);
 });
 
-test('a page closed before its first read takes no place among the streams', async t => {
-  let release; const closed = [];
-  const {panel} = require('../extensions/biz/collaboration-panel.cjs');
-  const ready = new Promise(resolve => { release = resolve; }), threads = {snapshot: null, stale: () => false, refresh: async () => { await ready; threads.snapshot = {yo: {id: 'ana'}, personas: [], hilos: []}; }};
-  const p = panel({env: {}, threads, store: {draftNames: () => []}}), server = http.createServer((req, res) => p.handle(req, res));
-  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
-  t.after(() => { p.stop(); server.closeAllConnections(); server.close(); });
-  const url = `http://127.0.0.1:${server.address().port}/colaboracion/eventos`;
-  for (let i = 0; i < 20; i++) { const quit = new AbortController(); closed.push(fetch(url, {signal: quit.signal}).catch(() => {})); setTimeout(() => quit.abort(), 30); }
-  await Promise.all(closed);
-  await new Promise(resolve => setTimeout(resolve, 30));
+test('a page closed before its first read takes no place among the streams', async () => {
+  const {EventEmitter} = require('node:events'), {panel} = require('../extensions/biz/collaboration-panel.cjs');
+  let release;
+  const read = new Promise(resolve => { release = resolve; }), threads = {snapshot: null, stale: () => false, refresh: async () => { await read; threads.snapshot = {yo: {id: 'ana'}, personas: [], hilos: []}; }};
+  const p = panel({env: {}, threads, store: {draftNames: () => []}});
+  const open = () => {
+    const res = Object.assign(new EventEmitter(), {destroyed: false, writeHead(status) { res.status = status; return res; }, write() {}, end() { res.emit('close'); }});
+    return {res, done: p.handle({method: 'GET', url: '/colaboracion/eventos', headers: {}}, res)};
+  };
+  const closed = Array.from({length: 20}, open);
+  for (const {res} of closed) { res.destroyed = true; res.emit('close'); }
   release();
-  await new Promise(resolve => setTimeout(resolve, 30));
-  const response = await fetch(url);
-  assert.equal(response.status, 200);
-  await response.body.cancel();
+  await Promise.all(closed.map(({done}) => done));
+  const {res, done} = open();
+  await done;
+  assert.equal(res.status, 200);
+  p.stop();
 });
 
 test('the page cannot sign as a bot, run anything else or send what is not JSON', async t => {
