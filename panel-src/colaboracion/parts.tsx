@@ -14,6 +14,12 @@ export function Tag({status, page}:Readonly<{status:Status; page:Page}>) {
   return <span className={`co-tag ${status.tone}`}>{t(`colab.status.${status.key}`, {name:status.person ? name(status.person) : ''})}</span>;
 }
 
+/** Said in words, in the list and in the thread. */
+export function Muted() {
+  const {t} = useTranslation();
+  return <span className="co-tag">{t('colab.mute.state')}</span>;
+}
+
 /** A button that keeps the focus while something runs: it stops acting instead of being disabled. */
 export function Button({onClick, busy, tone = 'soft', pressed, children}:Readonly<{onClick:() => void; busy:string; tone?:'soft'|'pri'|'ghost'; pressed?:boolean; children:React.ReactNode}>) {
   return <button type="button" className={`btn btn-sm btn-${tone}`} aria-disabled={busy ? true : undefined} aria-pressed={pressed} onClick={() => { if (!busy) onClick(); }}>{children}</button>;

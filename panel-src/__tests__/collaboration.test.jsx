@@ -8,15 +8,16 @@ import en from '../colaboracion/locales/en.json';
 
 const URL = '/api/ext/biz/colaboracion', text = es.colab;
 const people = [{ id: 'ana', nombre: 'Ana', conectada: true, bot: true }, { id: 'bruno', nombre: 'Bruno Díaz', conectada: true, bot: true }, { id: 'carla', nombre: 'Carla', conectada: false, bot: false }];
-let seq = 0, sources;
+const LINKED = '11111111-1111-4111-8111-111111111111', GONE = '22222222-2222-4222-8222-222222222222', PAGE = '#/extensions/biz/colaboracion';
+let seq = 0, sources, focused, counted;
 const event = (tipo, de, more = {}) => ({ seq: ++seq, id: `e${seq}`, de, tipo, texto: `${tipo} ${seq}`, resumen: null, bot: null, para: null, estado: null, responde_a: null, decision: false, en: '2026-01-01T00:00:00Z', ...more });
-const thread = (id, eventos, more = {}) => ({ id, titulo: `Hilo ${id}`, sala: true, responsable: 'ana', cerrado: false, personas: ['ana', 'bruno'], version: eventos.length, ultimo: eventos.length, actualizado: '2026-01-01T00:00:00Z', eventos, ...more });
+const thread = (id, eventos, more = {}) => ({ id, titulo: `Hilo ${id}`, sala: true, responsable: 'ana', cerrado: false, personas: ['ana', 'bruno'], version: eventos.length, ultimo: eventos.length, actualizado: '2026-01-01T00:00:00Z', eventos, leido: eventos.length, silenciado: false, nuevos: 0, ...more });
 const page = (hilos = [], more = {}) => ({ yo: { id: 'ana', nombre: 'Ana' }, personas: people, bots: [{ id: 'b1', nombre: 'Bot de Ana' }], usados: {}, hilos, borradores: [], respuestas: [], preparadas: [], ...more });
 /** As the gateway does: every thread is listed without its text, and the one asked for comes whole. */
 const serve = value => {
   const listed = value.hilos?.map(hilo => ({ ...hilo, eventos: hilo.eventos.map(e => ({ ...e, texto: '', resumen: null })) }));
   route('GET', URL, listed ? { ...value, abierto: null, hilos: listed } : value);
-  for (const id of ['t1', 't2', 'sent']) route('GET', `${URL}?hilo=${id}`, listed ? { ...value, abierto: id, hilos: listed.map((hilo, i) => hilo.id === id ? value.hilos[i] : hilo) } : value);
+  for (const id of ['t1', 't2', 'sent', LINKED, GONE]) route('GET', `${URL}?hilo=${id}`, listed ? { ...value, abierto: id, hilos: listed.map((hilo, i) => hilo.id === id ? value.hilos[i] : hilo) } : value);
 };
 const open = async id => { fireEvent.click(await screen.findByText(`Hilo ${id}`)); await screen.findByRole('heading', { name: `Hilo ${id}` }); };
 const posts = () => fakeFetch.mock.calls.filter(([, init]) => init?.method === 'POST').map(([, init]) => JSON.parse(init.body));
@@ -26,23 +27,125 @@ const press = name => fireEvent.click(screen.getByRole('button', { name }));
 const type = (label, value) => fireEvent.change(screen.getByLabelText(label), { target: { value } });
 
 beforeEach(() => {
-  seq = 0; sources = []; localStorage.clear();
+  seq = 0; sources = []; focused = true; counted = 0; history.replaceState(null, '', '/');
+  vi.spyOn(document, 'hasFocus').mockImplementation(() => focused);
   route('POST', URL, { ok: true });
   vi.stubGlobal('EventSource', class { constructor(url) { this.url = url; this.listeners = {}; this.readyState = 1; sources.push(this); } addEventListener(name, listen) { this.listeners[name] = listen; } close() { this.readyState = 2; } });
 });
 
-test('drafts come first, then what waits for this person, and a thread is new until it is read', async () => {
-  serve(page([thread('t1', [event('mensaje', 'bruno')], { actualizado: '2026-02-01T00:00:00Z' }), thread('t2', [event('posta', 'bruno', { para: 'ana', estado: 'espera' })]), thread('t3', [event('mensaje', 'ana')], { cerrado: true })],
+test('drafts come first, then what waits for this person, and a thread says how much is new', async () => {
+  serve(page([thread('t1', [event('mensaje', 'bruno'), event('mensaje', 'bruno')], { actualizado: '2026-02-01T00:00:00Z', leido: 0, nuevos: 2 }), thread('t2', [event('posta', 'bruno', { para: 'ana', estado: 'espera' })]), thread('t3', [event('mensaje', 'ana')], { cerrado: true })],
     { borradores: [{ id: 'd1', tipo: 'consulta', para: 'bruno', titulo: 'Precio', texto: 'q', resumen: 'r', vuelve: true, en: '' }] }));
   render(<Collaboration />);
   await screen.findByText('Precio');
   const items = [...document.querySelectorAll('.co-item')].map(item => item.textContent);
   expect(items.map(item => /Precio|Hilo t\d/.exec(item)[0])).toEqual(['Precio', 'Hilo t2', 'Hilo t1', 'Hilo t3']);
-  expect(items[1]).toContain(text.status.mine_posta); expect(items[2]).toContain(text.new); expect(items[3]).toContain(text.status.closed);
+  expect(items[1]).toContain(text.status.mine_posta); expect(items[2]).toContain('2 nuevos'); expect(items[1]).not.toContain('nuevo'); expect(items[3]).toContain(text.status.closed);
   await open('t1');
   expect(document.activeElement.textContent).toBe('Hilo t1');
+});
+
+test('a thread is marked as read once while the person looks at it, and the menu counts again', async () => {
+  const count = () => { counted++; };
+  window.addEventListener('fyso-extension-badges-refresh', count);
+  const first = event('mensaje', 'bruno'), unread = thread('t1', [first], { leido: 0, nuevos: 1 });
+  serve(page([unread]));
+  render(<Collaboration />);
+  await screen.findByText('1 nuevo');
+  expect(posts()).toEqual([]);
+  // Biz takes a while to say it was read: the same message is not written again.
+  await open('t1');
+  await waitFor(() => expect(counted).toBe(1));
+  await nudge(); await nudge();
+  expect(posts()).toEqual([{ accion: 'leer', hilo: 't1', hasta: first.seq }]);
+  const second = event('mensaje', 'bruno');
+  serve(page([thread('t1', [first, second], { leido: first.seq, nuevos: 1 })]));
+  await nudge();
+  await waitFor(() => expect(posts()).toHaveLength(2));
+  expect(posts()[1]).toEqual({ accion: 'leer', hilo: 't1', hasta: second.seq });
+  serve(page([thread('t1', [first, second])]));
+  await nudge();
   press(text.back);
-  expect(document.querySelectorAll('.co-item')[2].textContent).not.toContain(text.new);
+  expect((await screen.findByText('Hilo t1')).textContent).toBe('Hilo t1');
+  expect(posts()).toHaveLength(2);
+  window.removeEventListener('fyso-extension-badges-refresh', count);
+});
+
+test('nothing is marked as read while the window has no focus or does not show, and it is when the person comes back', async () => {
+  serve(page([thread('t1', [event('mensaje', 'bruno')], { leido: 0, nuevos: 1 })]));
+  focused = false;
+  const shows = vi.spyOn(document, 'visibilityState', 'get').mockReturnValue('visible');
+  render(<Collaboration />);
+  await open('t1');
+  const pass = () => new Promise(resolve => setTimeout(resolve, 1100));
+  await nudge(); await pass();
+  expect(posts()).toEqual([]);
+  shows.mockReturnValue('hidden'); focused = true;
+  await pass();
+  expect(posts()).toEqual([]);
+  shows.mockReturnValue('visible');
+  await waitFor(() => expect(posts()).toHaveLength(1), { timeout: 3000 });
+  shows.mockRestore();
+});
+
+test('a read-only project is read without a word about the mark, and an older Biz is never asked for it', async () => {
+  serve(page([thread('t1', [event('mensaje', 'bruno', { texto: 'hola' })], { leido: 0, nuevos: 1 })]));
+  route('POST', URL, { error: 'project_frozen' });
+  render(<Collaboration />);
+  await open('t1');
+  await waitFor(() => expect(posts()).toHaveLength(1));
+  await nudge(); await nudge();
+  expect(posts()).toHaveLength(1);
+  expect(screen.queryByRole('alert')).toBe(null); expect(screen.getByText('hola')).toBeTruthy();
+  cleanup(); sessionStorage.clear(); fakeFetch.mockClear();
+  serve(page([thread('t2', [event('mensaje', 'bruno')], { leido: undefined, silenciado: undefined })]));
+  render(<Collaboration />);
+  await open('t2');
+  expect(screen.queryByRole('button', { name: text.mute.on })).toBe(null);
+  expect(posts()).toEqual([]);
+});
+
+test('a room is muted and unmuted, and says so in words; a consultation has no such control', async () => {
+  const eventos = [event('mensaje', 'bruno')], quiet = thread('t1', eventos, { silenciado: true, leido: 0, nuevos: 3 });
+  focused = false;
+  serve(page([thread('t1', eventos), thread('t2', eventos, { sala: false })]));
+  render(<Collaboration />);
+  await open('t2');
+  expect(screen.queryByRole('button', { name: text.mute.on })).toBe(null);
+  press(text.back);
+  await open('t1');
+  const control = screen.getByRole('button', { name: text.mute.on });
+  expect(screen.queryByText(text.mute.state)).toBe(null);
+  control.focus();
+  serve(page([quiet]));
+  press(text.mute.on);
+  expect(await screen.findByText(text.mute.state)).toBeTruthy(); expect(screen.getByText(text.mute.note)).toBeTruthy();
+  expect(document.activeElement).toBe(screen.getByRole('button', { name: text.mute.off }));
+  await waitFor(() => expect(control.getAttribute('aria-disabled')).toBe(null));
+  press(text.mute.off);
+  await waitFor(() => expect(posts()).toEqual([{ accion: 'silenciar', hilo: 't1', si: true }, { accion: 'silenciar', hilo: 't1', si: false }]));
+  press(text.back);
+  const item = (await screen.findByText('Hilo t1')).closest('button');
+  expect(item.textContent).toContain(text.mute.state); expect(item.textContent).toContain('3 nuevos');
+});
+
+test('a link opens its thread on load and later, works twice, and one that is gone opens the list', async () => {
+  const go = hash => act(async () => { history.replaceState(null, '', hash); window.dispatchEvent(new Event('hashchange')); });
+  serve(page([thread(LINKED, [event('mensaje', 'bruno')]), thread('t1', [event('mensaje', 'bruno')])]));
+  history.replaceState(null, '', `${PAGE}?hilo=${LINKED}`);
+  render(<Collaboration />);
+  await screen.findByRole('heading', { name: `Hilo ${LINKED}` });
+  expect(location.hash).toBe(PAGE);
+  press(text.back);
+  await open('t1');
+  await go(`${PAGE}?hilo=${LINKED}`);
+  await screen.findByRole('heading', { name: `Hilo ${LINKED}` });
+  await go(`${PAGE}?hilo=${GONE}`);
+  await screen.findByRole('heading', { name: text.title });
+  await open('t1');
+  // Another page's address, or an id that is not one, moves nothing.
+  for (const hash of [`#/agents/b1?hilo=${LINKED}`, `${PAGE}?hilo=../x`, PAGE]) await go(hash);
+  expect(screen.getByRole('heading', { name: 'Hilo t1' })).toBeTruthy();
 });
 
 test('a draft finds its person, is edited and sent as a consultation', async () => {

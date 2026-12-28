@@ -10,7 +10,14 @@
     "theirBot": "Bot de {{name}}",
     "which": "¿Con cuál de tus agentes?",
     "chooseBot": "Elegí un agente",
-    "new": "Nuevo",
+    "new_one": "{{count}} nuevo",
+    "new_other": "{{count}} nuevos",
+    "mute": {
+      "on": "Silenciar sala",
+      "off": "Volver a avisar",
+      "state": "Silenciada",
+      "note": "Solo te avisamos de lo que es para vos."
+    },
     "empty": "Todavía no compartiste nada. Pedile a tu bot, por ejemplo, «consultale a {{name}} qué opción prefiere», o empezá desde acá.",
     "kind": {
       "consulta": "Consultar a alguien",

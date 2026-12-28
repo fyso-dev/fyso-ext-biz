@@ -54,4 +54,5 @@ export function External({ href, children }) {
   return <a href={href} target="_blank" rel="noreferrer">{children}</a>;
 }
 
-export const refreshBadges = () => {};
+/** As the panel's: it only asks for the counters to be read again. */
+export const refreshBadges = () => window.dispatchEvent(new Event('fyso-extension-badges-refresh'));

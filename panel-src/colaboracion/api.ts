@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from '@fyso/panel';
+import { refreshBadges, useEffect, useRef, useState } from '@fyso/panel';
 import type { Page } from './model';
 
 const API = '/api/ext/biz/colaboracion';
@@ -65,6 +65,7 @@ export function useCollaboration(failed:(code:string) => void, open?:string) {
     try {
       const result = await request<T>(body);
       await load();
+      refreshBadges();
       return result;
     } catch (reason) {
       failed((reason as Error).message);
@@ -72,6 +73,13 @@ export function useCollaboration(failed:(code:string) => void, open?:string) {
       return undefined;
     } finally { working.current = false; setBusy(''); }
   }
-  return {page, error, busy, run};
+  /** The person has `hilo` before them up to `hasta`. Nobody asked for this write: it waits for nothing, and says nothing if it fails. */
+  async function read(hilo:string, hasta:number) {
+    try { await request({accion:'leer', hilo, hasta}); } catch { return; }
+    await load();
+    refreshBadges();
+  }
+  return {page, error, busy, run, read};
 }
 export type Run = ReturnType<typeof useCollaboration>['run'];
+export type Read = ReturnType<typeof useCollaboration>['read'];

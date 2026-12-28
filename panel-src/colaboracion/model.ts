@@ -6,7 +6,11 @@ export type Event = {
   seq:number; id:string; de:string; tipo:'pregunta'|'mensaje'|'pedido_bot'|'posta'|'sistema'; texto:string; resumen:string|null;
   bot:string|null; para:string|null; estado:string|null; responde_a:string|null; decision:boolean; en:string;
 };
-export type Thread = { id:string; titulo:string; sala:boolean; responsable:string; cerrado:boolean; personas:string[]; version:number; ultimo:number; actualizado:string; eventos:Event[] };
+export type Thread = { id:string; titulo:string; sala:boolean; responsable:string; cerrado:boolean; personas:string[]; version:number; ultimo:number; actualizado:string; eventos:Event[];
+  /** The last message this person read, and whether the thread is muted for them. Missing from an older Biz. */
+  leido?:number; silenciado?:boolean;
+  /** How many unread events are news for this person. */
+  nuevos:number };
 export type Draft = { id:string; tipo:Kind; /** As the bot wrote it: a name, or several for a room. */ para:string; titulo:string; texto:string; resumen:string; vuelve:boolean; en:string };
 /** The bot the person chose, at work on a request of a thread. `lista`: only they have read `texto`. */
 export type Answer = { evento:string; hilo:string; bot:string; estado:'tomando'|'trabajando'|'lista'|'publicando'|'fallida'; texto?:string };

@@ -1,9 +1,10 @@
 import { useEffect, useRef, useState, useTranslation } from '@fyso/panel';
-import type { Run } from './api';
+import type { Read, Run } from './api';
+import { useRead } from './attention';
 import type { Typed } from './fields';
 import { Message } from './Message';
 import { statusOf, waiting, type Answer, type Page, type Thread } from './model';
-import { Back, BotChoice, Button, chosenBot, Tag, useNames } from './parts';
+import { Back, BotChoice, Button, chosenBot, Muted, Tag, useNames } from './parts';
 
 type Props = Readonly<{page:Page; thread:Thread; typed:Typed; busy:string; run:Run; say:(key:string) => void; onHandOver:() => void; onBack:() => void}>;
 
@@ -104,17 +105,20 @@ function Footer(props:Props) {
   </footer>;
 }
 
-export function ThreadView(props:Props) {
+export function ThreadView({read, ...props}:Props & Readonly<{read:Read}>) {
   const {page, thread, typed:{fields, change}, busy, run, onBack} = props;
   const {t} = useTranslation(), {inline} = useNames(page);
+  useRead(thread, read);
   const list = useRef<HTMLDivElement>(null), atEnd = useRef(true);
   const decisions = thread.eventos.filter(e => e.decision);
   // New messages, and a footer that grows, are followed only by who was reading the last one.
   useEffect(() => { if (list.current && atEnd.current) list.current.scrollTop = list.current.scrollHeight; });
   return <>
     <header className="co-head"><Back onClick={onBack} />
-      <div className="co-row"><h1 className="co-grow" tabIndex={-1}>{thread.titulo}</h1><Tag status={statusOf(page, thread)} page={page} /></div>
+      <div className="co-row"><h1 className="co-grow" tabIndex={-1}>{thread.titulo}</h1>{thread.silenciado && <Muted />}<Tag status={statusOf(page, thread)} page={page} /></div>
       <p className="co-note">{t('colab.people', {owner:inline(thread.responsable), people:thread.personas.map(inline).join(', ')})}</p>
+      {thread.sala && thread.silenciado !== undefined && <div className="co-row"><Button busy={busy} tone="ghost" onClick={() => void run('mute', {accion:'silenciar', hilo:thread.id, si:!thread.silenciado})}>
+        {t(thread.silenciado ? 'colab.mute.off' : 'colab.mute.on')}</Button>{thread.silenciado && <span className="co-note co-grow">{t('colab.mute.note')}</span>}</div>}
       {decisions.length > 0 && <div className="co-decisions"><b>{t('colab.decisions')}</b><ul>{decisions.map(e => <li key={e.id}><span>{e.texto}</span></li>)}</ul></div>}
     </header>
     <div className="co-body" role="log" aria-label={t('colab.messages')} tabIndex={0} ref={list}

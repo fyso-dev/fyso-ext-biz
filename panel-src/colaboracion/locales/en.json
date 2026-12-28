@@ -10,7 +10,14 @@
     "theirBot": "{{name}}'s bot",
     "which": "Which of your agents?",
     "chooseBot": "Choose an agent",
-    "new": "New",
+    "new_one": "{{count}} new",
+    "new_other": "{{count}} new",
+    "mute": {
+      "on": "Mute room",
+      "off": "Unmute",
+      "state": "Muted",
+      "note": "We only notify you of what is addressed to you."
+    },
     "empty": "You have not shared anything yet. Ask your bot, for example, “ask {{name}} which option they prefer”, or start here.",
     "kind": {
       "consulta": "Consult someone",
