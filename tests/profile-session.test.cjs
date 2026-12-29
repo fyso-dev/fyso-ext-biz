@@ -184,7 +184,7 @@ test('the panel grant the desktop app left opens its window\'s session once, wit
   assert.equal(left.length, 1, 'not consumed');
   const claimed = await claim('person-1');
   assert.equal(claimed.status, 204);
-  assert.match(claimed.headers['Set-Cookie'], /^__Secure-fyso_biz_profile=[^;]+; Path=\/; Domain=demo\.test; HttpOnly; SameSite=Lax/);
+  assert.match(claimed.headers['Set-Cookie'][0], /^__Secure-fyso_biz_profile=[^;]+; Path=\/; Domain=demo\.test; HttpOnly; SameSite=Lax/);
   assert.equal((await claim('person-1')).status, 404, 'one use');
   // A web login made with Fyso Business must be the same person as the grant.
   left = [grant('person-2')];

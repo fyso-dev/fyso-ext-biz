@@ -39,7 +39,9 @@ const remoteKey = digest => DIGEST.test(digest || '') ? {index: sha256(digest), 
 
 const FIELDS = ['user', 'subject', 'clientId', 'accessToken', 'refreshToken', 'accessExpiresAt', 'accessLifetime', 'lastSeenAt',
   // Native sign-in sessions (native-sign-in.cjs): the opaque access token's expiry and the person.
-  'bearerExpiresAt', 'name', 'email', 'organization'];
+  'bearerExpiresAt', 'name', 'email', 'organization',
+  // The session was opened with the cookie every host of a Biz-managed environment receives.
+  'shared'];
 
 function profileStore({dir, now = Date.now}) {
   const file = index => path.join(dir, `${index}.json`);
