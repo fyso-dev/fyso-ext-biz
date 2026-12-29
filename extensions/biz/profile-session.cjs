@@ -140,10 +140,10 @@ ${next}</main></html>`);
 }
 
 
-function cookieValue(req, name) {
-  return (req.headers.cookie || '').split(/;\s*/)
-    .find(part => part.startsWith(`${name}=`))?.slice(name.length + 1);
-}
+/** Every value the browser sends under this name: a host-only cookie and a domain one may share it. */
+const cookieValues = (req, name) => (req.headers.cookie || '').split(/;\s*/)
+  .filter(part => part.startsWith(`${name}=`)).map(part => part.slice(name.length + 1));
+const cookieValue = (req, name) => cookieValues(req, name)[0];
 
 // The routes a person without a session needs (their public list, web-identity.cjs, is the same routes through the gateway).
 const SIGN_IN_ROUTES = new Set(['/profile/sign-in', '/profile/login', '/profile/switch-account', '/profile/callback', '/profile/handoff', '/profile/handoff/claim', '/profile/status']);
@@ -176,7 +176,11 @@ function profileSessions({env = process.env, auth = store({env}), access = proje
   const sessionCookie = secure ? (shared ? '__Secure-fyso_biz_profile' : '__Host-fyso_biz_profile') : 'fyso_biz_profile';
   const cookie = (name, value, ms, {domain = false} = {}) =>
     `${name}=${value}; Path=/;${domain ? ` Domain=${env.FYSO_WEB_DOMAIN};` : ''} HttpOnly; SameSite=Lax; Max-Age=${Math.floor(ms / 1000)}${secure ? '; Secure' : ''}`;
-  const sessionSetCookie = (value, ms) => cookie(sessionCookie, value, ms, {domain: shared});
+  // Before an environment was Biz-managed its session cookie was host-only on the panel, and over http it has the
+  // shared cookie's name. A browser keeps both and sends the older first, so each time the shared one is written the
+  // host-only one is expired.
+  const hostOnlyCookie = secure ? '__Host-fyso_biz_profile' : 'fyso_biz_profile';
+  const sessionSetCookies = (value, ms) => [cookie(sessionCookie, value, ms, {domain: shared}), ...(shared ? [cookie(hostOnlyCookie, '', 0)] : [])];
   const respond = (res, status, headers = {}) => res.writeHead(status, {'Cache-Control': 'no-store', ...headers}).end();
   const enabled = Boolean(env.FYSO_BIZ_ACCESS_ORGANIZATION);
   const webIdentity = req => bizIdentity(env, req.headers);
@@ -225,11 +229,20 @@ function profileSessions({env = process.env, auth = store({env}), access = proje
     return session;
   }
 
-  /** The session this browser's cookie opens, without asking Biz. */
+  // v0.8.x used a host-only cookie. It is read during upgrades so existing managed sessions survive the switch to the
+  // shared-domain cookie used by D115 (`carryOver` then moves them to it).
+  const sessionSecrets = req => [...new Set([sessionCookie, ...(shared ? [hostOnlyCookie] : [])])].flatMap(name => cookieValues(req, name));
+
+  /** The session this browser's cookie opens, without asking Biz. A stale cookie never hides a live one. */
   function fromCookie(req) {
-    // v0.8.x used a host-only cookie. Read it during upgrades so existing managed sessions
-    // survive the switch to the shared-domain cookie used by D115.
-    const secret = cookieValue(req, sessionCookie) || (shared ? cookieValue(req, '__Host-fyso_biz_profile') : null);
+    for (const secret of sessionSecrets(req)) {
+      const session = fromSecret(secret);
+      if (session) return session;
+    }
+    return null;
+  }
+
+  function fromSecret(secret) {
     const index = sessionStore.cookieIndex(secret);
     if (!index) return null;
     let session = sessions.get(index);
@@ -238,6 +251,26 @@ function profileSessions({env = process.env, auth = store({env}), access = proje
       if (session) sessions.set(index, session);
     }
     return live(session);
+  }
+
+  /**
+   * The headers that move a session opened before the environment was Biz-managed to the shared cookie: its host-only
+   * one opens the panel but never reaches the other hosts, so OpenMausBot would ask for a sign-in inside its frame. The
+   * panel asks for its access on every load, so the answer repeats until the browser has the shared cookie. Such a
+   * session may also lack the person's name and email, which the web login used to supply: Biz is asked for them.
+   */
+  async function carryOver(req, session) {
+    if (!shared || !session || session.shared) return {};
+    const secret = sessionSecrets(req).find(value => sessionStore.cookieIndex(value) === session.index);
+    if (!secret) return {};
+    if (!session.name && !session.email) {
+      const identity = await Promise.resolve().then(() => access.identity(session.accessToken)).catch(() => null);
+      if (identity?.subject === session.subject && (identity.name || identity.email)) {
+        Object.assign(session, {name: identity.name, email: identity.email});
+        if (!session.ended && (session.refreshToken || handedOver(session))) persist(session);
+      }
+    }
+    return session.ended ? {} : {'Set-Cookie': sessionSetCookies(secret, session.endsAt - now())};
   }
 
   // Single flight: concurrent calls share one renewal, so a rotating refresh token is spent once.
@@ -364,7 +397,7 @@ function profileSessions({env = process.env, auth = store({env}), access = proje
     if (!handoff) {
       // A failure above leaves the session as it was; from here the person is committed to choosing the account.
       if (replacing) revoke(replacing);
-      res.writeHead(303, {'Cache-Control': 'no-store', Location: location, 'Set-Cookie': replacing ? [sessionSetCookie('', 0), bound] : bound}).end();
+      res.writeHead(303, {'Cache-Control': 'no-store', Location: location, 'Set-Cookie': replacing ? [...sessionSetCookies('', 0), bound] : bound}).end();
       return;
     }
     res.writeHead(200, {'Cache-Control': 'no-store', 'Content-Type': 'application/json', 'Set-Cookie': bound});
@@ -421,7 +454,7 @@ function profileSessions({env = process.env, auth = store({env}), access = proje
       return fail('profile_validation', error);
     }
     if (opened.error) { refuse(403, opened.error); return; }
-    respond(res, 303, {Location: entry.returnTo || DEFAULT_RETURN, 'Set-Cookie': [cookie(bindingCookie, '', 0), opened.cookie]});
+    respond(res, 303, {Location: entry.returnTo || DEFAULT_RETURN, 'Set-Cookie': [cookie(bindingCookie, '', 0), ...opened.cookies]});
     opened.after();
   }
 
@@ -435,7 +468,7 @@ function profileSessions({env = process.env, auth = store({env}), access = proje
     if (!token) { respond(res, 404); return; }
     const opened = await openSession(req, user, token);
     if (opened.error) { respond(res, 403); return; }
-    respond(res, 204, {'Set-Cookie': opened.cookie});
+    respond(res, 204, {'Set-Cookie': opened.cookies});
     opened.after();
   }
 
@@ -477,7 +510,7 @@ function profileSessions({env = process.env, auth = store({env}), access = proje
     const session = sessionStore.create(secret, {user: managed ? identity.subject : user, subject: identity.subject,
       name: identity.name, email: identity.email, clientId: token.clientId,
       accessToken: token.accessToken, refreshToken: token.refreshToken || '', accessExpiresAt: token.expiresAt,
-      accessLifetime: token.lifetime, endsAt, lastSeenAt: now()});
+      accessLifetime: token.lifetime, endsAt, lastSeenAt: now(), ...(shared && {shared: true})});
     sessions.set(session.index, session);
     if (token.refreshToken) persist(session);
     // A sync paused (or a frozen project) is resumed with the new grant, once the response is out: the grant only
@@ -485,7 +518,7 @@ function profileSessions({env = process.env, auth = store({env}), access = proje
     // sync runs. The kept grant is this session's from now on (`ref`): the session renews through it.
     const grant = Object.defineProperty(token, 'ref', {value: session.index});
     return {
-      cookie: sessionSetCookie(secret, endsAt - now()),
+      cookies: sessionSetCookies(secret, endsAt - now()),
       after: () => {
         // A team sync an extension update left waiting for this consent runs once the grant is kept (never twice, never blocking).
         const deliverPending = () => { try { require('./managed-teams-pending.cjs').resume({env}); } catch { /* the sync workflow delivers it */ } };
@@ -744,14 +777,15 @@ function profileSessions({env = process.env, auth = store({env}), access = proje
       }
       case 'POST /profile/logout':
         revoke(req);
-        respond(res, 204, {'Set-Cookie': sessionSetCookie('', 0)});
+        respond(res, 204, {'Set-Cookie': sessionSetCookies('', 0)});
         break;
       case 'POST /profile/mcp-token':
         await issueRemoteToken(req, res);
         break;
       case 'GET /profile/access': {
         // A native helper's bearer (D113) has the person's own report, like their panel session.
-        const session = await current(req) ?? await native?.current(req) ?? null;
+        const person = await current(req);
+        const session = person ?? await native?.current(req) ?? null;
         const report = session ? await reportOf(access, session.accessToken)
           : {capabilities: [], admin: false, departments: [], policy: null, reauthorizeRequired: false};
         // Keep the framework's exact-match response and resolve Teams' known workflow IDs
@@ -763,7 +797,7 @@ function profileSessions({env = process.env, auth = store({env}), access = proje
               allows(report.capabilities, permission)) capabilities.add(permission);
           else capabilities.delete(permission);
         }
-        res.writeHead(200, {'Cache-Control': 'no-store', 'Content-Type': 'application/json'});
+        res.writeHead(200, {'Cache-Control': 'no-store', 'Content-Type': 'application/json', ...await carryOver(req, person)});
         const remoteCredentialPath = secure && allows(report.capabilities, 'app:mcp')
           ? '/api/ext/biz/profile/mcp-token' : undefined;
         // `departments`, `admin` and `policy` feed the panel's "Your departments" tab; they are display data only.

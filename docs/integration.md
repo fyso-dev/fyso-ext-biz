@@ -145,7 +145,7 @@ Tinyauth is not involved in a Biz-managed environment: the gateway never asks it
 - `session-end.caddy`: `POST /api/session/logout` runs `POST /profile/logout`, which ends the session and clears its cookie.
 - `authorize.caddy` and `panel-access.caddy` run after the session as in local mode, and decide by the same subject: the `Remote-*` headers they see come from `/session/check`.
 
-**The cookie.** In managed mode the session cookie covers every host of the environment, so OpenMausBot (`omb.`), Dagu and the extension apps get the same person: `Domain=<FYSO_WEB_DOMAIN>`, named `fyso_biz_profile` (`__Secure-fyso_biz_profile` over HTTPS; `__Host-` forbids a Domain). The sign-in's binding cookie stays host-only. `authorize.caddy` strips both (any prefix) before an app sees the request, except on the panel host's routes that answer for the session itself.
+**The cookie.** In managed mode the session cookie covers every host of the environment, so OpenMausBot (`omb.`), Dagu and the extension apps get the same person: `Domain=<FYSO_WEB_DOMAIN>`, named `fyso_biz_profile` (`__Secure-fyso_biz_profile` over HTTPS; `__Host-` forbids a Domain). The sign-in's binding cookie stays host-only. A session opened before the environment was managed has a host-only cookie on the panel (over HTTP with the same name): the extension accepts it, and the panel's next `GET /api/panel-access` moves it to the shared cookie, so nobody signs in again. Every write of the shared cookie also expires the host-only one. `authorize.caddy` strips both (any prefix) before an app sees the request, except on the panel host's routes that answer for the session itself.
 
 **Rules**, for every entry (browser, Fyso Desktop, Herdr, OpenMausBot on `omb.`):
 
