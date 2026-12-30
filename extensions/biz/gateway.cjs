@@ -5,7 +5,8 @@ const {store, addresses} = require('./auth.cjs');
 
 const TTL = 10 * 60 * 1000, COOKIE = 'fyso_biz_login';
 
-function server({env = process.env, auth = store({env}), now = Date.now, resume = () => require('./managed-teams-pending.cjs').resume({env})} = {}) {
+function server({env = process.env, auth = store({env}), now = Date.now, resume = () => require('./managed-teams-pending.cjs').resume({env}),
+  refreshDispatch = () => require('./native-dispatch-access.cjs').refreshNativeBiz(env)} = {}) {
   const pending = new Map();
   const sweep = () => { for (const [key, value] of pending) if (now() - value.at > TTL) pending.delete(key); };
   const page = (res, status, key) => {
@@ -33,6 +34,8 @@ function server({env = process.env, auth = store({env}), now = Date.now, resume 
         if (!entry || now() - entry.at > TTL || !cookie || cookie !== entry.binding) { page(res, 400, 'invalid_callback'); return; }
         if (url.searchParams.get('error')) { page(res, 400, 'access_denied'); return; }
         await auth.finish(entry, url.searchParams.get('code'));
+        // OAuth is available now. Clear any native startup failure cached before consent, independently of the response.
+        void Promise.resolve().then(refreshDispatch).catch(() => {});
         // A team sync an extension update left waiting for this consent runs now (once; it never blocks the sign-in).
         try { resume(); } catch { /* the next consent or the sync workflow delivers it */ }
         res.writeHead(302, {Location: addresses(env).page, 'Cache-Control': 'no-store',

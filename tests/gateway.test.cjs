@@ -89,6 +89,21 @@ test('a resume that fails does not fail the sign-in', async t => {
   assert.equal(result.headers.Location, page);
 });
 
+test('successful agent consent triggers native Biz health refresh without making sign-in depend on it', async t => {
+  let refreshes=0;
+  const f=fixture(t,{refreshDispatch:async()=>{
+    assert.equal(f.auth.finish.mock.callCount(),1);
+    refreshes++;
+    throw Error('native runtime unavailable');
+  }});
+  const denied=await f.login();
+  await request(f.handler,denied.url+'&error=denied',{cookie:denied.cookie});
+  assert.equal(refreshes,0);
+  const {url,cookie}=await f.login();
+  assert.equal((await request(f.handler,url+'&code=grant',{cookie})).status,302);
+  assert.equal(refreshes,1);
+});
+
 test('rejects missing, mismatched, expired, swept and denied callbacks', async t => {
   const f = fixture(t);
   const invalid = async (url, cookie, key = 'invalid_callback') => {

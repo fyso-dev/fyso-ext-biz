@@ -45,6 +45,8 @@ class Packaging(unittest.TestCase):
                          'panel/colaboracion.html', 'panel/colaboracion.js', 'panel/colaboracion.css'):
                 self.assertTrue((project / 'extensions/biz' / name).is_file(), name)
             self.assertTrue((project / 'extensions/biz/process.yaml').is_file())
+            self.assertTrue((project / 'extensions/biz/dispatch-listener.cjs').is_file())
+            self.assertIn('ext-biz-dispatch-listener:', (project / 'extensions/biz/process.yaml').read_text())
             for name in ('authorize.caddy', 'bearer.caddy', 'native-sign-in.caddy', 'panel-access.caddy', 'mcp-authorize', 'pages/workflows.yaml', 'pages/feedback.yaml'):
                 self.assertFalse((project / 'extensions/biz' / name).exists(), name)
             self.assertFalse((project / 'project/workflows/ext-biz-people-sync.yaml').exists())

@@ -2,6 +2,7 @@
 const fs = require('node:fs'), path = require('node:path');
 const {createHash} = require('node:crypto'), {spawn} = require('node:child_process');
 const biz = require('./biz.cjs');
+const {dispatchAccess} = require('./native-dispatch-access.cjs');
 
 const valid = v => typeof v === 'string' && v.length > 0 && v.length <= 200 && !v.startsWith('-') && !/[\x00-\x1f]/.test(v);
 const ID = /^[A-Za-z0-9_-]{1,200}$/;
@@ -59,27 +60,26 @@ async function send(target, port, id, options = {}) {
 }
 const departmentOf = request => typeof request.departamentoId === 'string' && request.departamentoId ? request.departamentoId : '';
 /** Biz may filter available requests by department (fyso-business #662); older Biz does not, and then every request is filtered here. */
-async function filterable(mcp) {
-  try {
-    const tool = typeof mcp.tools === 'function' ? (await mcp.tools()).find(item => item?.name === 'solicitudes_disponibles') : null;
-    return Boolean(tool?.inputSchema?.properties && 'departamento_id' in tool.inputSchema.properties);
-  } catch { return false; }
-}
-async function dispatch({env = process.env, mcp, deliver = send, now = () => new Date().toISOString()} = {}) {
+const filterable = tools => Object.hasOwn(tools.find(item => item?.name === 'solicitudes_disponibles')?.inputSchema?.properties ?? {}, 'departamento_id');
+async function dispatch({env = process.env, mcp, deliver = send, access, now = () => new Date().toISOString()} = {}) {
   const routes = config(env.FYSO_ROOT);
   if (!routes) return {enabled:false, sent:0};
   if (!/^\d+$/.test(env.FYSO_OMB_PORT || '') || +env.FYSO_OMB_PORT < 1 || +env.FYSO_OMB_PORT > 65535) throw Error('missing_project_port');
   if (!mcp) { const c = await biz.token(env); mcp = biz.client(env.FYSO_BIZ_URL || '', c.token, fetch, {oauth:c.oauth}); }
   await mcp.initialize();
+  let catalog;
+  const tools = () => (catalog ||= Promise.resolve().then(() => mcp.tools()).catch(() => []));
   // With a default bot every department is wanted, so one unfiltered read; without one, only the mapped departments.
   const ids = Object.keys(routes.departments);
-  const scoped = !routes.default && ids.length > 0 && await filterable(mcp);
+  const scoped = !routes.default && ids.length > 0 && filterable(await tools());
   const reads = scoped ? await Promise.all(ids.map(id => mcp.call('solicitudes_disponibles', {departamento_id:id}))) : [await mcp.call('solicitudes_disponibles')];
   const identity = reads[0]?.agente;
   if (!valid(identity) || reads.some(read => read?.agente !== identity || !Array.isArray(read.solicitudes))) throw Error('invalid_available_requests');
   const requests = [...new Map(reads.flatMap(read => read.solicitudes).map(request => [request?.id, request])).values()];
   const directory = dir(env); fs.mkdirSync(directory, {recursive:true, mode:0o700});
+  const ready = access || dispatchAccess(env, fetch, tools);
   let sent = 0, uncertain = 0, attempted = 0; const skipped = [];
+  let waitingForAccess = false;
   for (const request of requests) {
     // Unassigned work can belong to other projects. Only explicit assignments to
     // the identity returned by this very connection are safe to deliver.
@@ -87,6 +87,11 @@ async function dispatch({env = process.env, mcp, deliver = send, now = () => new
     const department = departmentOf(request), target = (department && routes.departments[department]) || routes.default;
     if (!target) { skipped.push({id:request.id, department, reason:department ? 'department_not_mapped' : 'no_department'}); continue; }
     const file = path.join(directory, key(env.FYSO_BIZ_URL || '', request.id) + '.json');
+    if (fs.existsSync(file)) continue;
+    if (!await ready(target)) {
+      waitingForAccess = true;
+      continue;
+    }
     const entry = {id:request.id, target, ...(department && {department}), state:'uncertain', at:now()};
     try { record(file, entry, 'wx'); } catch (error) { if (error.code === 'EEXIST') continue; throw error; }
     attempted++;
@@ -96,7 +101,7 @@ async function dispatch({env = process.env, mcp, deliver = send, now = () => new
   }
   // What was left undelivered for lack of a bot, for the panel. Nothing is reserved: mapping the department delivers it next poll.
   record(path.join(directory, 'skipped.json'), {at:now(), items:skipped.slice(0, 100)});
-  return {enabled:true, sent, uncertain, skipped:skipped.length};
+  return {enabled:true, sent, uncertain, skipped:skipped.length, ...(waitingForAccess && {waitingForAccess})};
 }
 function status(env = process.env) {
   const routes = config(env.FYSO_ROOT); let files = [], skipped = [];

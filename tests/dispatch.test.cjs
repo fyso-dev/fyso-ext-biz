@@ -1,6 +1,7 @@
 const {test} = require('node:test'), assert = require('node:assert/strict');
 const fs = require('node:fs'), os = require('node:os'), path = require('node:path');
-const {config, dispatch, status, send} = require('../extensions/biz/dispatch.cjs');
+const {config, dispatch: dispatchNative, status, send} = require('../extensions/biz/dispatch.cjs');
+const dispatch = options => dispatchNative({access:async()=>true,...options});
 function fixture() {
   const root=fs.mkdtempSync(path.join(os.tmpdir(),'biz-dispatch-')); fs.mkdirSync(path.join(root,'project'));
   const env={FYSO_ROOT:root,FYSO_DATA:path.join(root,'.data'),FYSO_OMB_PORT:'12345',FYSO_BIZ_URL:'https://example.invalid'};
@@ -17,6 +18,19 @@ test('an empty poll does not wake the configured bot', async () => {
   const deliver = () => assert.fail('an empty poll must not dispatch');
   assert.deepEqual(await dispatch({env, mcp:remote([]), deliver}), {enabled:true, sent:0, uncertain:0, skipped:0});
   assert.deepEqual(status(env).entries, []);
+});
+test('unavailable Biz tools defer reservation and the original request can be delivered later', async () => {
+  const {env,configure}=fixture(); configure({enabled:true, default:'bot-id'});
+  const sent=[];
+  let available=false;
+  const access=async()=>available;
+  const mcp=remote([{id:'assigned',agenteDestino:'Project A'}]);
+  const deliver=async(_t,_p,id)=>sent.push(id);
+  assert.deepEqual(await dispatch({env,mcp,deliver,access}), {enabled:true,sent:0,uncertain:0,skipped:0,waitingForAccess:true});
+  assert.deepEqual(status(env).entries, []);
+  available=true;
+  await Promise.all([dispatch({env,mcp,deliver,access}),dispatch({env,mcp,deliver,access})]);
+  assert.deepEqual(sent, ['assigned']);
 });
 test('only requests explicitly assigned to this identity are delivered once',async()=>{
   const {env,configure}=fixture(); configure({enabled:true,kind:'room',target:'room-id'}); const sent=[];
