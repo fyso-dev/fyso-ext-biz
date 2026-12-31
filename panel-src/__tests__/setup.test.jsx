@@ -159,6 +159,68 @@ test('no pending team sync, no notice', async () => {
   expect(screen.queryByText(/pendiente de volver a autorizar/)).toBeNull();
 });
 
+test('a pending notification clears after a status refresh and polling stops', async () => {
+  vi.useFakeTimers();
+  try {
+    const pending = { reason: 'reauthorize_required', grant: 'agent', since: at, action: 'reauthorize-agent' };
+    serveStatus(status({ teamSyncPending: pending }));
+    await mount();
+    expect(screen.getByText(/pendiente de volver a autorizar/)).toBeTruthy();
+    route('GET', `${path}/status`, {error: 'unavailable'}, 503);
+    await act(async () => { await vi.advanceTimersByTimeAsync(5_000); });
+    expect(screen.getByText(/pendiente de volver a autorizar/)).toBeTruthy();
+    serveStatus(status({ teamSyncPending: null }));
+    await act(async () => { await vi.advanceTimersByTimeAsync(5_000); });
+    expect(screen.queryByText(/pendiente de volver a autorizar/)).toBeNull();
+    const polls = fakeFetch.mock.calls.length;
+    await act(async () => { await vi.advanceTimersByTimeAsync(10_000); });
+    expect(fakeFetch.mock.calls.length).toBe(polls);
+  } finally { vi.useRealTimers(); }
+});
+
+test('leaving Setup stops status polling while the team still waits', async () => {
+  vi.useFakeTimers();
+  try {
+    const pending = { reason: 'reauthorize_required', grant: 'profile', since: at, action: 'reauthorize-profile' };
+    serveStatus(status({ teamSyncPending: pending }));
+    let mounted;
+    await act(async () => { mounted = render(<Setup access={access} />); });
+    await act(async () => { await vi.advanceTimersByTimeAsync(5_000); });
+    expect(fakeFetch.mock.calls.length).toBeGreaterThan(1);
+    mounted.unmount();
+    const polls = fakeFetch.mock.calls.length;
+    await act(async () => { await vi.advanceTimersByTimeAsync(10_000); });
+    expect(fakeFetch.mock.calls.length).toBe(polls);
+  } finally { vi.useRealTimers(); }
+});
+
+test.each(['status 403', 'lost access', 'reauthorization required'])('team status polling stops when Setup shows Connect (%s)', async reason => {
+  vi.useFakeTimers();
+  try {
+    const pending = { reason: 'reauthorize_required', grant: 'agent', since: at, action: 'reauthorize-agent' };
+    serveStatus(status({ teamSyncPending: pending }));
+    let mounted;
+    await act(async () => { mounted = render(<Setup access={access} />); });
+    if (reason === 'status 403') {
+      route('GET', `${path}/status`, {error:'forbidden'}, 403);
+      await act(async () => { await vi.advanceTimersByTimeAsync(5_000); });
+    } else {
+      const next = reason === 'lost access' ? null : {...access, reauthorizeRequired:true};
+      mounted.rerender(<Setup access={next} />);
+    }
+    expect(screen.getByRole('heading', {name:t('access.connectTitle')})).toBeTruthy();
+    expect(screen.queryByText(/pendiente de volver a autorizar/)).toBeNull();
+    const stoppedAt = fakeFetch.mock.calls.length;
+    await act(async () => { await vi.advanceTimersByTimeAsync(10_000); });
+    expect(fakeFetch.mock.calls.length).toBe(stoppedAt);
+    if (reason !== 'status 403') {
+      mounted.rerender(<Setup access={access} />);
+      await act(async () => { await vi.advanceTimersByTimeAsync(5_000); });
+      expect(fakeFetch.mock.calls.length).toBeGreaterThan(stoppedAt);
+    }
+  } finally { vi.useRealTimers(); }
+});
+
 test('shows an unknown pause without suggesting reauthorization', async () => {
   serveStatus(status({ paused: { reason: 'future_pause', at } }));
   await mount();
