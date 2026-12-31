@@ -263,7 +263,7 @@ test('Desktop entry: a local Admin gets neither the handoff nor the claim, and a
   assert.equal((await gate('omb', '/', admin)).status, 303);
 });
 
-test('Herdr entry: the sign-in navigation goes to Biz and back with a session for the panel and for omb.', async t => {
+test('Browser entry on omb.: the sign-in navigation goes to Biz and back with a session for the panel and for omb.', async t => {
   const {enroll, gate, signIn, profiles} = environment(t);
   const ana = biz('sub-ana');
   const back = 'https%3A%2F%2Fomb.demo.test%2F';
