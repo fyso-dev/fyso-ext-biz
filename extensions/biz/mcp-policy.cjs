@@ -1,7 +1,7 @@
 const fs = require('node:fs');
 const path = require('node:path');
 const {projectAccess, reportOf} = require('./project-access.cjs');
-const {isRelayDigest} = require('./mcp-relay.cjs');
+const {relaySubject, subjectReader} = require('./mcp-relay.cjs');
 const {store} = require('./auth.cjs');
 const {isFrozen} = require('./managed-setup.cjs');
 const {allows} = require('./department-capabilities.cjs');
@@ -13,6 +13,7 @@ const READ_TOOL = /^(?:listar|ver|buscar|obtener|explicar|vision|contexto$|solic
 // With the `mcp-relay` marker installed, the framework also asks this policy about calls that came over the relay.
 function mcpPolicy({env = process.env, profiles, access = projectAccess({env}),
   relay = fs.existsSync(path.join(__dirname, 'mcp-relay')), owner = () => store({env}).profileAccessToken()}) {
+  const subjectOf = subjectReader(token => access.identity(token));
   return async function check(req, res) {
     const reply = status => res.writeHead(status, {'Cache-Control': 'no-store'}).end();
     const enabled = env.FYSO_BIZ_ACCESS_ORGANIZATION;
@@ -28,9 +29,14 @@ function mcpPolicy({env = process.env, profiles, access = projectAccess({env}),
       }
       const {principal, method, tool} = JSON.parse(Buffer.concat(chunks).toString('utf8'));
       if (principal?.kind !== 'delegated' || principal.extension !== 'biz') return reply(403);
-      // The relay credential stands for the connected owner, with their grants as Biz reports them now.
-      const session = relay && isRelayDigest(env, principal.digest)
-        ? {accessToken: await owner()} : await profiles.remote(principal.digest);
+      // The relay credential stands for the account the link signed in as, with its grants as Biz reports them now.
+      const bound = relay ? relaySubject(env, principal.digest) : null;
+      let session;
+      if (bound) {
+        const accessToken = await owner();
+        if (await subjectOf(accessToken) !== bound) return reply(403);
+        session = {accessToken};
+      } else session = await profiles.remote(principal.digest);
       if (!session) return reply(403);
       if (method === 'authenticate') return reply(204);
 

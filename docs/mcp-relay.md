@@ -19,7 +19,9 @@ native Windows.
 - Only the framework's Operate tools, further limited by that person's current grants (`app:mcp`, `mcp:tool:*`,
   `cuidado`, a frozen project).
 - The client's token stays at the relay. The link authenticates to the project's MCP socket with its own secret,
-  new on each start; only its digest is kept, in `.data/ext/biz/mcp-relay.json`.
+  new on each start and for each account; only its digest is kept, in `.data/ext/biz/mcp-relay.json`.
+- Connecting another account in Setup gives the instance a new address and secret, and calls still waiting for the
+  earlier account are not delivered.
 - In a project that opted in, **every** credential this extension issues is a relay credential, including the existing
   remote MCP token of `/profile/mcp-token`: it is limited to Operate and needs the switch on.
 - Biz's userinfo does not say which client a token was issued for, so any `framework_access` token of the owner is

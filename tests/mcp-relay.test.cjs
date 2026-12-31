@@ -8,10 +8,11 @@ const crypto = require('node:crypto');
 const {Readable} = require('node:stream');
 const {pathToFileURL} = require('node:url');
 const {setTimeout: delay} = require('node:timers/promises');
-const {run, status, isRelayDigest} = require('../extensions/biz/mcp-relay.cjs');
+const {run, status, relaySubject} = require('../extensions/biz/mcp-relay.cjs');
 const {mcpPolicy} = require('../extensions/biz/mcp-policy.cjs');
 
 const HOST = 'https://mcp.example.test';
+const identity = async token => ({subject: PEOPLE[token].sub});
 const PEOPLE = {
   'owner-token': {sub: 'owner', organization: 'acme', scope: 'framework_access'},
   'other-token': {sub: 'other', organization: 'acme', scope: 'framework_access'},
@@ -94,7 +95,7 @@ function link(t, relay, local, options = {}) {
     relay.send(url, request).then(resolve, reject);
   });
   const done = run({env: local.env, root: local.root, socketPath: local.socketPath, signal: controller.signal,
-    token: async () => 'owner-token', platform: 'linux', idle: 10, transport, ...options});
+    token: async () => 'owner-token', identity, platform: 'linux', idle: 10, transport, ...options});
   t.after(async () => { controller.abort(); await done; relay.release(); });
 }
 
@@ -123,10 +124,10 @@ test('carries an owner call to the project MCP socket and back, without the clie
   assert.match(call.headers.authorization, /^Bearer fyso-ext-biz\.[A-Za-z0-9_-]{43}$/);
   assert.doesNotMatch(JSON.stringify(local.calls), /owner-token/);
   const secret = call.headers.authorization.split('.')[1];
-  assert.equal(isRelayDigest(local.env, crypto.createHash('sha256').update(secret).digest('hex')), true);
-  assert.equal(isRelayDigest(local.env, 'a'.repeat(64)), false);
-  assert.equal(isRelayDigest(local.env, 'nonsense'), false);
-  assert.equal(isRelayDigest({}, 'a'.repeat(64)), false);
+  assert.equal(relaySubject(local.env, crypto.createHash('sha256').update(secret).digest('hex')), 'owner');
+  assert.equal(relaySubject(local.env, 'a'.repeat(64)), null);
+  assert.equal(relaySubject(local.env, 'nonsense'), null);
+  assert.equal(relaySubject({}, 'a'.repeat(64)), null);
   assert.doesNotMatch(fs.readFileSync(path.join(local.env.FYSO_DATA, 'ext/biz/mcp-relay.json'), 'utf8'), new RegExp(secret));
 
   // A refused local credential must not send the client back to sign in.
@@ -183,6 +184,24 @@ test('switching off stops delivery, and the client is told the instance is offli
   assert.equal((await ask(relay, instance, 'owner-token', 'x'.repeat(1024 * 1024))).status, 413);
 });
 
+test('a waiting call is not delivered once another account connects, which gets its own address', async t => {
+  const relay = await service(t), local = await project(t);
+  let connected = 'owner-token';
+  link(t, relay, local, {token: async () => connected});
+  await until(() => state(local).state === 'connected');
+  const first = instanceOf(local);
+  await until(() => relay.objects.get(first)?.waiter);
+  connected = 'other-token';
+  const answer = await (await ask(relay, first)).json();
+  assert.match(answer.error.message, /offline/);
+  assert.equal(local.calls.length, 0);
+  await until(() => instanceOf(local) !== first);
+  const second = instanceOf(local);
+  await until(() => relay.objects.get(second)?.waiter);
+  assert.equal((await ask(relay, second, 'other-token')).status, 200);
+  assert.equal((await ask(relay, second)).status, 403);
+});
+
 test('reports why the link is not serving', async t => {
   const local = await project(t);
   assert.equal(state(local).state, 'failing');
@@ -200,7 +219,7 @@ test('reports why the link is not serving', async t => {
   for (const [expected, reason, options] of cases) {
     const controller = new AbortController();
     const done = run({env: local.env, root: local.root, socketPath: local.socketPath, signal: controller.signal,
-      token: async () => 'owner-token', platform: 'linux', idle: 10, ...options});
+      token: async () => 'owner-token', identity, platform: 'linux', idle: 10, ...options});
     await until(() => reason.test(state(local).reason));
     assert.equal(state(local).state, expected);
     controller.abort();
@@ -212,14 +231,14 @@ test('reports why the link is not serving', async t => {
 test('the policy gives the relay credential the owner grants, and nothing without managed access', async t => {
   const local = await project(t);
   const controller = new AbortController();
-  controller.abort();
-  await run({env: local.env, root: local.root, signal: controller.signal});
+  await run({env: local.env, root: local.root, signal: controller.signal, token: async () => 'owner-token', identity,
+    platform: 'linux', transport: async () => { controller.abort(); return new Response(null, {status: 204}); }});
   const digest = JSON.parse(fs.readFileSync(path.join(local.env.FYSO_DATA, 'ext/biz/mcp-relay.json'))).digest;
   const granted = ['app:mcp', 'mcp:tool:fyso_status'];
   const options = {
     env: {...local.env, FYSO_BIZ_ACCESS_ORGANIZATION: 'acme'}, relay: true,
     profiles: {remote: async () => null}, owner: async () => 'owner-token',
-    access: {capabilities: async token => { assert.equal(token, 'owner-token'); return granted; }},
+    access: {identity, capabilities: async token => { assert.equal(token, 'owner-token'); return granted; }},
   };
   const check = (handler, operation, of = digest) => handler(
     Readable.from([Buffer.from(JSON.stringify({principal: {kind: 'delegated', extension: 'biz', digest: of}, ...operation}))]),
@@ -234,6 +253,10 @@ test('the policy gives the relay credential the owner grants, and nothing withou
   const unmanaged = mcpPolicy({...options, env: local.env});
   assert.equal(await check(unmanaged, {method: 'authenticate'}), 403);
   assert.equal(await check(unmanaged, {method: 'authenticate'}, 'a'.repeat(64)), 403);
+  // Another account connected in Setup: the first one's credential is worth nothing with its grants.
+  const switched = mcpPolicy({...options, owner: async () => 'other-token'});
+  assert.equal(await check(switched, {method: 'authenticate'}), 403);
+  assert.equal(await check(switched, {method: 'tools/call', tool: 'fyso_status'}), 403);
   const signedOut = mcpPolicy({...options, owner: async () => { throw Error('not_connected'); }});
   assert.equal(await check(signedOut, {method: 'authenticate'}), 503);
 });

@@ -10,6 +10,7 @@ const {setTimeout: delay} = require('node:timers/promises');
 const {writePrivate} = require('./atomic-write.cjs');
 const {readText} = require('./read-state.cjs');
 const {store, dataDir} = require('./auth.cjs');
+const {projectAccess} = require('./project-access.cjs');
 
 const responseLimit = 5 * 1024 * 1024;
 const STATUS_FRESH = 60_000;
@@ -22,20 +23,33 @@ function readJson(file) {
   try { return JSON.parse(readText(file)); } catch { return null; }
 }
 
-/** Whether `digest` is the SHA-256 of the running link's credential. */
-function isRelayDigest(env, digest) {
-  if (!env.FYSO_DATA || !DIGEST.test(digest)) return false;
-  const saved = readJson(stateFile(env))?.digest;
-  return DIGEST.test(saved) && crypto.timingSafeEqual(Buffer.from(saved, 'hex'), Buffer.from(digest, 'hex'));
+/** The Biz account the running link's credential belongs to, when `digest` is its SHA-256; otherwise null. */
+function relaySubject(env, digest) {
+  if (!env.FYSO_DATA || !DIGEST.test(digest)) return null;
+  const saved = readJson(stateFile(env));
+  return DIGEST.test(saved?.digest) && typeof saved.subject === 'string' &&
+    crypto.timingSafeEqual(Buffer.from(saved.digest, 'hex'), Buffer.from(digest, 'hex')) ? saved.subject : null;
 }
 
-/** A new secret on each start, kept in memory: only its digest and the instance's ID reach the disk. */
-function credential(env) {
-  const known = readJson(stateFile(env))?.instance;
-  const instance = UUID.test(known) ? known : crypto.randomUUID();
+/** The account of an access token, asked once per token. */
+function subjectReader(identity) {
+  let last;
+  return async token => {
+    if (last?.token !== token) last = {token, subject: (await identity(token)).subject};
+    return last.subject;
+  };
+}
+
+/**
+ * A secret for one Biz account, kept in memory: only its digest reaches the disk. Another account gets another
+ * instance ID too, so neither a credential nor an address passes from one person to the next.
+ */
+function credential(env, subject) {
+  const saved = readJson(stateFile(env));
+  const instance = saved?.subject === subject && UUID.test(saved.instance) ? saved.instance : crypto.randomUUID();
   const secret = crypto.randomBytes(32).toString('base64url');
-  writePrivate(stateFile(env), {instance, digest: crypto.createHash('sha256').update(secret).digest('hex')});
-  return {instance, secret};
+  writePrivate(stateFile(env), {instance, subject, digest: crypto.createHash('sha256').update(secret).digest('hex')});
+  return {instance, secret, subject};
 }
 
 function serviceOrigin(env) {
@@ -85,25 +99,31 @@ function localCall(socketPath, secret, body, signal) {
 
 async function run({env = process.env, root = process.cwd(), transport = fetch, signal,
   token = () => store({env}).profileAccessToken(), socketPath = `/tmp/fyso-mcp-${env.FYSO_HTTP_PORT}.sock`,
-  platform = process.platform, idle = 3000} = {}) {
+  identity = projectAccess({env}).identity, platform = process.platform, idle = 3000} = {}) {
   const service = serviceOrigin(env);
-  const {instance, secret} = credential(env);
+  const subjectOf = subjectReader(identity);
+  let mine = null;
   const report = (state, reason) => {
     try { writePrivate(statusFile(env), {state, ...(reason && {reason}), at: Date.now()}); } catch { /* the doctor reports it as stale */ }
   };
-  const control = async (action, bearer, body) => transport(`${service}/mcp/link/${instance}/${action}`, {
+  const control = async (instance, action, bearer, body) => transport(`${service}/mcp/link/${instance}/${action}`, {
     method: 'POST', redirect: 'error', body,
     headers: {Authorization: `Bearer ${bearer}`, ...(body && {'Content-Type': 'application/json'})},
     signal: AbortSignal.any([signal, AbortSignal.timeout(23_000)]),
   });
-  async function serve(job) {
+  // `owner` and `bearer` are those of the poll that received the job.
+  async function serve(job, owner, bearer) {
+    // Switching off, or connecting another account, applies to a call already on its way.
+    const still = async () => {
+      try { return switchedOn(frameworkSwitch(root)) && await subjectOf(await token()) === owner.subject; }
+      catch { return false; }
+    };
     let result = {offline: true};
-    // Switching off applies to a call already on its way.
-    if (switchedOn(frameworkSwitch(root))) {
-      try { result = await localCall(socketPath, secret, String(job.body), signal); }
+    if (await still()) {
+      try { result = await localCall(socketPath, owner.secret, String(job.body), signal); }
       catch { result = {status: 502, body: JSON.stringify({error: 'The project MCP server is not answering.'})}; }
     }
-    const response = await control(`complete?id=${encodeURIComponent(job.id)}`, await token(), JSON.stringify(result));
+    const response = await control(owner.instance, `complete?id=${encodeURIComponent(job.id)}`, bearer, JSON.stringify(result));
     await response.body?.cancel();
   }
 
@@ -123,12 +143,14 @@ async function run({env = process.env, root = process.cwd(), transport = fetch, 
         }
         if (bearer) {
           if (active.size >= 4) await Promise.race(active);
-          const response = await control('next', bearer);
+          const subject = await subjectOf(bearer);
+          if (mine?.subject !== subject) mine = credential(env, subject);
+          const response = await control(mine.instance, 'next', bearer);
           if (response.status === 204) { report('connected'); continue; }
           if (response.ok) {
             const job = await response.json();
             report('connected');
-            const operation = serve(job).catch(() => {}).finally(() => active.delete(operation));
+            const operation = serve(job, mine, bearer).catch(() => {}).finally(() => active.delete(operation));
             active.add(operation);
             continue;
           }
@@ -175,7 +197,7 @@ async function main(action) {
   await run({signal: controller.signal});
 }
 
-module.exports = {isRelayDigest, run, status};
+module.exports = {relaySubject, subjectReader, run, status};
 if (require.main === module) main(process.argv[2]).catch(() => {
   // Network and parse errors may embed untrusted provider data.
   console.error('Fyso Biz MCP relay failed. Verify the relay service address and the Fyso Biz connection.');
