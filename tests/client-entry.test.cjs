@@ -1,6 +1,6 @@
 // The clients' entry points, over HTTP, through the extension's real handler (gateway.cjs `panelHandler`).
 //
-// Fyso Desktop and Herdr are not here to run, so each client's real request sequence is replayed against a loopback server that
+// Fyso Desktop is not here to run, so each client's real request sequence is replayed against a loopback server that
 // serves exactly what the framework's gateway reaches: /session/check, /project-access/check and the profile routes. A small
 // stand-in for Caddy does what the gateway template does with them (session check first, then the policy with the identity the
 // session check copied, then the upstream with that identity), with a browser cookie jar that honours Domain, so the headers
@@ -65,7 +65,7 @@ async function environment(t, mode, scheme = 'https') {
   const managed = mode === 'managed';
   // Local mode is the one that keeps Tinyauth: panel publication (the organization is set and so is the publication service).
   const h = harness(t, {grant: false, project: {env: {FYSO_WEB_SCHEME: scheme, ...(!managed && {FYSO_PUBLICATION_SERVICE: 'https://publish.test'})}}});
-  // access API 2: a person with no session is sent to the navigation path (`/extensions/biz/sign-in?auto=1`), as Herdr's browser is.
+  // access API 2: a person with no session is sent to the navigation path (`/extensions/biz/sign-in?auto=1`), as a browser opening `omb.` is.
   h.project.writeFile('framework/panel/access-api.json', {version: 2});
   const tokens = []; // the profile token of every access report the policy asked for: which session decided
   const access = {...h.access, report: async token => { tokens.push(token); return h.access.report(token); }};
@@ -188,34 +188,34 @@ for (const mode of ['managed', 'local']) {
     assert.equal((await identify(desktop)).panel, 200);
   });
 
-  test(`${mode} mode, Herdr: the browser navigation to omb. goes to Biz and back, and omb. opens for the same person as the panel`, async t => {
+  test(`${mode} mode, browser on omb.: the navigation to omb. goes to Biz and back, and omb. opens for the same person as the panel`, async t => {
     const {through, identify, authorization, follow, enroll} = await environment(t, mode);
-    const herdr = client(), back = encodeURIComponent(`https://${OMB}/`);
-    // Herdr opens omb.: with no session the gateway sends the browser to the panel's sign-in, asking to come back to omb.
-    const landing = await through(herdr, OMB, {path: '/'});
+    const browser = client(), back = encodeURIComponent(`https://${OMB}/`);
+    // The browser opens omb.: with no session the gateway sends the browser to the panel's sign-in, asking to come back to omb.
+    const landing = await through(browser, OMB, {path: '/'});
     assert.equal(landing.status, 303);
     const signIn = new URL(landing.headers.location);
     assert.equal(signIn.hostname, PANEL);
     assert.equal(signIn.pathname, '/extensions/biz/sign-in');
     assert.equal(signIn.searchParams.get('return_to'), `https://${OMB}/`);
     if (mode === 'local') assert.equal(signIn.searchParams.get('auto'), '1', 'the navigation path continues to Biz by itself');
-    assert.equal((await through(herdr, OMB, {path: '/api/bots'})).status, mode === 'managed' ? 401 : 403, 'an API call keeps the bare status');
+    assert.equal((await through(browser, OMB, {path: '/api/bots'})).status, mode === 'managed' ? 401 : 403, 'an API call keeps the bare status');
 
     // GET /profile/sign-in?auto=1&return_to=...: straight to Biz (a managed environment needs no auto); Biz sends the code to the callback.
     enroll('sub-ana');
-    const toBiz = await follow(herdr, `https://${PANEL}/extensions/biz/sign-in?auto=1&return_to=${back}`);
+    const toBiz = await follow(browser, `https://${PANEL}/extensions/biz/sign-in?auto=1&return_to=${back}`);
     assert.equal(toBiz.status, 303);
     const {state, callback} = authorization(toBiz.headers.location);
-    const done = await follow(herdr, `${callback.pathname}?state=${state}&code=c`);
+    const done = await follow(browser, `${callback.pathname}?state=${state}&code=c`);
     assert.equal(done.status, 303, done.body.match(/role="alert">([^<]*)</)?.[1]);
     assert.equal(done.headers.location, `https://${OMB}/`);
 
     // The navigation lands on omb., which opens for the person the panel knows.
-    const arrived = await follow(herdr, done.headers.location);
+    const arrived = await follow(browser, done.headers.location);
     assert.equal(arrived.status, 200);
     assert.equal(arrived.json().user, mode === 'managed' ? 'sub-ana' : WEB_LOGIN['remote-user']);
-    const seen = await identify(herdr);
-    agree(seen, 'Herdr');
+    const seen = await identify(browser);
+    agree(seen, 'Browser on omb.');
     // Another web login (local mode) or an unsigned browser does not borrow it.
     if (mode === 'local') assert.equal((await through(client(), OMB, {path: '/', login: {'remote-user': 'bruno@example.com'}})).status, 303);
     assert.equal((await through(client(), OMB, {path: '/'})).status, mode === 'managed' ? 303 : 200, mode === 'managed' ? 'no cookie, no person' : 'local: the web login\'s session');
@@ -331,11 +331,11 @@ test('an environment without Biz keeps opening with its local Tinyauth account, 
   assert.equal((await through(desktop, PANEL, {path: '/api/panel-access'})).status, 204);
   assert.equal(desktop.cookies(PANEL), '', 'no Biz cookie is set');
 
-  // Herdr: omb. opens for the local account, with no detour through sign-in or Biz.
-  const herdr = client();
-  const landing = await through(herdr, OMB, {path: '/'});
+  // A browser on omb.: it opens for the local account, with no detour through sign-in or Biz.
+  const browser = client();
+  const landing = await through(browser, OMB, {path: '/'});
   assert.equal(landing.status, 200);
   assert.equal(landing.json().user, 'admin');
-  assert.equal((await through(herdr, OMB, {path: '/api/bots'})).status, 200);
-  assert.equal(herdr.cookies(OMB), '', 'no Biz cookie is set');
+  assert.equal((await through(browser, OMB, {path: '/api/bots'})).status, 200);
+  assert.equal(browser.cookies(OMB), '', 'no Biz cookie is set');
 });
