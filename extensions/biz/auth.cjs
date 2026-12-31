@@ -87,6 +87,28 @@ function store({env = process.env, transport = fetch, now = Date.now} = {}) {
       syncDirectory(directory);
     }
   }
+  /**
+   * The last starting context of the agent grant (mcp-proxy.cjs), for when Biz does not answer. It lives in the folder of
+   * that grant (`contextKey`), so a new connection or a logout deletes it, and is private like the grant next to it.
+   */
+  const startFile = key => path.join(dir, 'context', key, 'start.json');
+  const startKey = () => { const saved = readJson(tokensFile); return saved?.origin === bizOrigin() && !saved.contextRevoked ? contextKey(saved) : null; };
+  /** Keep a context read with the grant `key` names; false when that grant is no longer the connection. */
+  function keepStart(key, {text, generatedAt}) {
+    return mutateAgent(() => {
+      if (!key || startKey() !== key) return false;
+      writePrivate(startFile(key), {text, generatedAt, savedAt: now()});
+      return true;
+    });
+  }
+  function keptStart(maxAge) {
+    const key = startKey(), saved = key && readJson(startFile(key));
+    return saved && now() - saved.savedAt <= maxAge ? {text: saved.text, generatedAt: saved.generatedAt} : null;
+  }
+  function dropStart() {
+    const key = startKey();
+    if (key) fs.rmSync(startFile(key), {force: true});
+  }
   function mutateAgent(fn) {
     const release = lockPrivate(path.join(dir, 'agent-grant.lock'), {now, busy:'refresh_busy'});
     try { return fn(); } finally { release(); }
@@ -97,16 +119,6 @@ function store({env = process.env, transport = fetch, now = Date.now} = {}) {
     if (!saved.contextRevoked) writePrivate(tokensFile, {...saved, contextRevoked:true});
     discardContext(saved);
   }
-  function contextGrant(accessToken) {
-    const saved = readJson(tokensFile);
-    if (saved?.origin !== bizOrigin() || (accessToken !== undefined && saved.accessToken !== accessToken)) return null;
-    if (saved.contextRevoked) {
-      discardContext(saved);
-      return null;
-    }
-    return contextKey(saved);
-  }
-
   async function metadata() {
     const base = bizOrigin();
     let response;
@@ -244,7 +256,7 @@ function store({env = process.env, transport = fetch, now = Date.now} = {}) {
       const refused = response.status >= 400 && response.status < 500 && response.status !== 429 &&
         (body?.error === 'invalid_grant' || body?.error === 'invalid_client');
       if (refused) throw new Error('access_denied');
-      throw new Error('remote_unavailable');
+      throw Object.assign(new Error('remote_unavailable'), {grantStatus: response.status});
     }
     if (!body?.access_token || String(body.token_type).toLowerCase() !== 'bearer') throw new Error('remote_unavailable');
     return body;
@@ -464,7 +476,8 @@ function store({env = process.env, transport = fetch, now = Date.now} = {}) {
   const profileSavedAt = () => { const at = readJson(profileFile)?.connectedAt; return typeof at === 'string' && at ? at : null; };
   const profileLogout = () => fs.rmSync(profileFile, {force: true});
 
-  return {begin: redirectUri => begin(redirectUri), finish, accessToken, refreshAccessToken, refreshProfileAccessToken, status, logout, metadata, contextGrant,
+  return {begin: redirectUri => begin(redirectUri), finish, accessToken, refreshAccessToken, refreshProfileAccessToken, status, logout, metadata,
+    startKey, keepStart, keptStart, dropStart,
     beginProfile: redirectUri => begin(redirectUri, PROFILE_SCOPE),
     beginLoopbackProfile: redirectUri => {
       if (!loopbackRedirect(redirectUri)) throw Error('invalid_redirect');

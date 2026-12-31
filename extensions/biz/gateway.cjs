@@ -5,7 +5,8 @@ const {store, addresses} = require('./auth.cjs');
 
 const TTL = 10 * 60 * 1000, COOKIE = 'fyso_biz_login';
 
-function server({env = process.env, auth = store({env}), now = Date.now, resume = () => require('./managed-teams-pending.cjs').resume({env})} = {}) {
+function server({env = process.env, auth = store({env}), now = Date.now, resume = () => require('./managed-teams-pending.cjs').resume({env}),
+  refreshDispatch = () => require('./native-dispatch-access.cjs').refreshNativeBiz(env)} = {}) {
   const pending = new Map();
   const sweep = () => { for (const [key, value] of pending) if (now() - value.at > TTL) pending.delete(key); };
   const page = (res, status, key) => {
@@ -33,6 +34,8 @@ function server({env = process.env, auth = store({env}), now = Date.now, resume 
         if (!entry || now() - entry.at > TTL || !cookie || cookie !== entry.binding) { page(res, 400, 'invalid_callback'); return; }
         if (url.searchParams.get('error')) { page(res, 400, 'access_denied'); return; }
         await auth.finish(entry, url.searchParams.get('code'));
+        // OAuth is available now. Clear any native startup failure cached before consent, independently of the response.
+        void Promise.resolve().then(refreshDispatch).catch(() => {});
         // A team sync an extension update left waiting for this consent runs now (once; it never blocks the sign-in).
         try { resume(); } catch { /* the next consent or the sync workflow delivers it */ }
         res.writeHead(302, {Location: addresses(env).page, 'Cache-Control': 'no-store',
@@ -89,13 +92,14 @@ function listenLoopback(handler, address, token) {
 }
 
 /** The panel API's routes: the gateway's checks (policy, session, MCP), then the profile routes, then the reads. */
-function panelHandler({api, profiles, policy, mcp}) {
+function panelHandler({api, profiles, policy, mcp, collaboration}) {
   return async (req, res) => {
     const pathname = new URL(req.url, 'http://localhost').pathname;
     if (req.method === 'POST' && pathname === '/mcp-access/check') return mcp(req, res);
     if (req.method === 'GET' && pathname === '/project-access/check') return policy(req, res);
     // The managed session (session.caddy): who this browser is, for every request of the environment.
     if (req.method === 'GET' && pathname === '/session/check') return profiles.sessionCheck(req, res);
+    if (pathname.startsWith('/colaboracion') && await collaboration?.handle(req, res)) return;
     if (!await profiles.handle(req, res)) await api(req, res);
   };
 }
@@ -116,12 +120,15 @@ if (require.main === module) {
     const api = require('./api.cjs').api({viewer: require('./viewer.cjs').viewerScope({profiles})});
     const policy = require('./project-policy.cjs').projectPolicy({profiles, native});
     const mcp = require('./mcp-policy.cjs').mcpPolicy({profiles});
-    const panel = panelHandler({api, profiles, policy, mcp});
+    let collaboration = null;
+    // Everything else here works without it.
+    try { collaboration = require('./collaboration.cjs').collaboration(); } catch { console.error('Fyso Biz collaboration: not started'); }
+    const panel = panelHandler({api, profiles, policy, mcp, collaboration});
     const handler = async (req, res) => {
       if (await native.handle(req, res)) return;
       return panel(req, res);
     };
     (loopback ? listenLoopback(handler, loopback, process.env.FYSO_EXT_TOKEN) : listenPrivate(handler, socket))
-      .then(() => console.log(`Fyso Biz panel API on ${loopback || socket}`), error => { console.error(`Fyso Biz panel API: ${error.message}`); process.exit(1); });
+      .then(() => { console.log(`Fyso Biz panel API on ${loopback || socket}`); collaboration?.start(); process.once('exit', () => collaboration?.stop()); }, error => { console.error(`Fyso Biz panel API: ${error.message}`); process.exit(1); });
   }
 }

@@ -73,3 +73,14 @@ h.connect({version: 'v2', etag: 'e1'});
 h.biz.publish('v3'); h.clock.advance(WINDOWS.REPORT_FRESH_MS);
 assert.equal((await h.managed.sync()).status, 'applied');
 ```
+
+## collaborationBiz, fakeOmb, environment: other people, the project's bot and one person's environment (`fake-collaboration.cjs`)
+
+```js
+const {collaborationBiz, fakeOmb, environment} = require('./helpers/fake-collaboration.cjs');
+const biz = await collaborationBiz(t);                // `/collab/*` on loopback; the token names the person: ana, bruno, carla
+const hilo = biz.thread('bruno', ['bruno', 'ana']);   // a room; biz.add(hilo, who, type, more) adds an event, biz.signal() tells everyone
+biz.mode = 'older';                                   // 404; also 'login' (a redirect) or a status, with biz.code; biz.streamMode = 'down'; biz.cut()
+biz.routes('mensaje');                                // the bodies one route got
+const omb = fakeOmb({answer: 'B'});                   // bots({env, exec: omb.exec}); omb.runs, omb.down, omb.answer, omb.tell
+```

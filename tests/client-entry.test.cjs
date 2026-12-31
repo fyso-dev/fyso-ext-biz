@@ -12,6 +12,7 @@
 // would hand it, and docs/testing.md lists the manual checks with the real clients.
 const {test} = require('node:test');
 const assert = require('node:assert/strict');
+const crypto = require('node:crypto');
 const http = require('node:http');
 const fs = require('node:fs');
 const os = require('node:os');
@@ -21,6 +22,7 @@ const {profileSessions} = require('../extensions/biz/profile-session.cjs');
 const {projectPolicy} = require('../extensions/biz/project-policy.cjs');
 const {mcpPolicy} = require('../extensions/biz/mcp-policy.cjs');
 const {panelHandler} = require('../extensions/biz/gateway.cjs');
+const {profileStore} = require('../extensions/biz/profile-store.cjs');
 const {fakeBiz, harness} = require('./helpers/index.cjs');
 
 const DOMAIN = 'demo.test', PANEL = `panel.${DOMAIN}`, OMB = `omb.${DOMAIN}`;
@@ -59,10 +61,10 @@ function client() {
   };
 }
 
-async function environment(t, mode) {
+async function environment(t, mode, scheme = 'https') {
   const managed = mode === 'managed';
   // Local mode is the one that keeps Tinyauth: panel publication (the organization is set and so is the publication service).
-  const h = harness(t, {grant: false, project: {env: managed ? {} : {FYSO_PUBLICATION_SERVICE: 'https://publish.test'}}});
+  const h = harness(t, {grant: false, project: {env: {FYSO_WEB_SCHEME: scheme, ...(!managed && {FYSO_PUBLICATION_SERVICE: 'https://publish.test'})}}});
   // access API 2: a person with no session is sent to the navigation path (`/extensions/biz/sign-in?auto=1`), as Herdr's browser is.
   h.project.writeFile('framework/panel/access-api.json', {version: 2});
   const tokens = []; // the profile token of every access report the policy asked for: which session decided
@@ -130,7 +132,7 @@ async function environment(t, mode) {
     assert.equal(page.origin + page.pathname, 'https://biz.test/oauth/authorize');
     return {state: page.searchParams.get('state'), callback: new URL(page.searchParams.get('redirect_uri'))};
   };
-  const follow = (who, location, options) => { const url = new URL(location, `https://${PANEL}`); return through(who, url.hostname, {path: url.pathname + url.search, ...options}); };
+  const follow = (who, location, options) => { const url = new URL(location, `${scheme}://${PANEL}`); return through(who, url.hostname, {path: url.pathname + url.search, ...options}); };
   return {h, managed, through, identify, authorization, follow, tokens, profiles,
     /** The next sign-in's grant at Biz belongs to this Biz subject. */
     enroll: subject => { waiting.push(subject); }};
@@ -237,6 +239,62 @@ test('managed mode: two windows of one person hold their own sessions, and omb. 
   assert.ok(b.panelToken && b.panelToken === b.ombToken, 'window two decides with its own grant on both hosts');
   assert.notEqual(a.panelToken, b.panelToken);
 });
+
+// An environment that was not Biz-managed when the person signed in: their session's cookie is host-only on the panel and its
+// record has no name or email. Over http that cookie has the shared one's name; over https it is `__Host-`.
+for (const scheme of ['http', 'https']) {
+  const before = async t => {
+    const env = await environment(t, 'managed', scheme);
+    const {h} = env, secret = crypto.randomBytes(32).toString('base64url');
+    h.biz.person('old-access', {scenario: 'member', sub: 'sub-ana', capabilities: PERSON});
+    h.biz.always('identity', () => fakeBiz.ok({sub: 'sub-ana', scope: 'framework_access', organization: h.env.FYSO_BIZ_ACCESS_ORGANIZATION, nombre: 'Ana', email: 'ana@example.com'}));
+    const store = profileStore({dir: h.project.path('.data/ext/biz/profile'), now: h.clock.now});
+    store.write(store.create(secret, {user: 'sub-ana', subject: 'sub-ana', clientId: 'client', accessToken: 'old-access', refreshToken: 'old-refresh',
+      accessExpiresAt: h.clock.now() + 3_600_000, accessLifetime: 3_600_000, endsAt: h.clock.now() + 86_400_000, lastSeenAt: h.clock.now()}));
+    const browser = client();
+    browser.store(PANEL, `${scheme === 'https' ? '__Host-' : ''}fyso_biz_profile=${secret}; Path=/; HttpOnly`);
+    const signIn = async () => {
+      env.enroll('sub-ana');
+      const {state, callback} = env.authorization((await env.follow(browser, '/extensions/biz/sign-in')).headers.location);
+      assert.equal((await env.follow(browser, `${callback.pathname}?state=${state}&code=c`)).status, 303);
+    };
+    return {...env, browser, secret, signIn};
+  };
+  const same = seen => {
+    assert.deepEqual([seen.session, seen.panel, seen.omb, seen.ombUser], ['sub-ana', 200, 200, 'sub-ana']);
+    assert.equal(seen.panelToken, seen.ombToken);
+  };
+
+  test(`${scheme}: a session opened before the environment was managed reaches omb. once the panel loads, with the person's name and no new sign-in`, async t => {
+    const {browser, identify, through, h} = await before(t);
+    assert.equal((await identify(browser)).omb, 401, 'the host-only cookie stays on the panel');
+    assert.equal((await through(browser, PANEL, {path: '/api/panel-access'})).status, 200);
+    same(await identify(browser));
+    assert.equal(browser.cookies(PANEL).split('; ').length, 1, 'only the shared cookie is left');
+    const status = (await through(browser, PANEL, {path: '/api/ext/biz/profile/status'})).json();
+    assert.deepEqual([status.name, status.email], ['Ana', 'ana@example.com']);
+    assert.deepEqual(h.biz.callsTo('oauth.revoke'), []);
+  });
+
+  test(`${scheme}: signing out of a session opened before the environment was managed, then in, opens every host`, async t => {
+    const {browser, identify, through, signIn} = await before(t);
+    assert.equal((await through(browser, PANEL, {method: 'POST', path: '/api/ext/biz/profile/logout'})).status, 204);
+    assert.equal(browser.cookies(PANEL), '');
+    await signIn();
+    same(await identify(browser));
+  });
+
+  test(`${scheme}: a stale host-only cookie does not hide the session of a later sign-in`, async t => {
+    const {browser, identify, through, signIn, secret} = await before(t);
+    await through(browser, PANEL, {method: 'POST', path: '/api/ext/biz/profile/logout'});
+    await signIn();
+    // As a release before this one left it: the ended session's cookie, which the browser sends first.
+    const late = client();
+    late.store(PANEL, `${scheme === 'https' ? '__Host-' : ''}fyso_biz_profile=${secret}; Path=/; HttpOnly`);
+    late.store(PANEL, `${scheme === 'https' ? '__Secure-' : ''}fyso_biz_profile=${browser.cookie(`${scheme === 'https' ? '__Secure-' : ''}fyso_biz_profile`)}; Path=/; Domain=${DOMAIN}`);
+    same(await identify(late));
+  });
+}
 
 test('an environment without Biz keeps opening with its local Tinyauth account, through both client entry points', async t => {
   const env = {FYSO_WEB_DOMAIN: DOMAIN, FYSO_WEB_SCHEME: 'https', FYSO_BIZ_URL: 'https://biz.test', FYSO_DATA: fs.mkdtempSync(path.join(os.tmpdir(), 'local-'))};

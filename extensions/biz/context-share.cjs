@@ -9,8 +9,9 @@ const MAX_TITLE = 200, MAX_BODY = 4000, MAX_WHY = 4000;
 const TYPES = ['decision', 'contexto', 'aprendizaje'];
 const WIKI_DIR = 'project/wiki', MAX_PAGES = 500, MAX_DEPTH = 6, MAX_PAGE_BYTES = 256 * 1024;
 const LIST_LIMIT = 20, LIST_PAGES = 5;
-// What `crear_nota` answers with a code (fyso-business src/mcp/tools-contexto-compartido.ts).
-const SHARE_REFUSALS = ['acceso_denegado', 'departamento_inexistente', 'parece_secreto', 'no_durable', 'falta_porque', 'nota_parecida', 'parametro_invalido', 'departamento_requerido'];
+// What `crear_nota` answers with a code.
+const SHARE_REFUSALS = ['acceso_denegado', 'departamento_inexistente', 'parece_secreto', 'no_durable', 'falta_porque', 'nota_parecida', 'parametro_invalido', 'departamento_requerido',
+  'datos_personales', 'ya_rechazada'];
 
 const wikiRoot = (env = process.env) => path.resolve(env.FYSO_ROOT || process.cwd(), WIKI_DIR);
 
@@ -140,4 +141,23 @@ async function listNotes(mcp, {department = '', query = '', type = ''}, tools) {
   };
 }
 
-module.exports = {MAX_TITLE, MAX_BODY, TYPES, SHARE_REFUSALS, safeRelative, listPages, readPage, proposal, scanText, parseShare, listNotes, wikiRoot};
+/** What `crear_nota` answered: the note, or, in a Biz where a person approves first, the proposal that waits. Null when it is neither. */
+function shareResult(result, type) {
+  if (typeof result?.propuesta?.id === 'string') return {pending: true, id: result.propuesta.id, expiresAt: str(result.propuesta.venceEl)};
+  return typeof result?.id === 'string' ? {id: result.id, type: result.tipo || type} : null;
+}
+
+/** One page of the proposals of the person whose connection `mcp` is (theirs and their bots'), newest first, with no note text. */
+async function listProposals(mcp, page = 1) {
+  if (!(await mcp.tools()).some(tool => tool.name === 'listar_propuestas_contexto')) throw Error('proposals_not_supported');
+  const result = await mcp.call('listar_propuestas_contexto', {de: 'mias', pagina: page});
+  if (!Array.isArray(result?.propuestas)) throw Error('invalid_response');
+  return {
+    proposals: result.propuestas.filter(item => typeof item?.id === 'string').map(item => ({id: item.id, action: str(item.accion), title: str(item.titulo),
+      department: typeof item.departamento === 'string' ? item.departamento : null, state: str(item.estado), bot: str(item.bot) || undefined,
+      reason: str(item.motivo) || undefined, createdAt: str(item.creadaEn), expiresAt: str(item.venceEl)})),
+    page, more: result.hayMas === true,
+  };
+}
+
+module.exports = {MAX_TITLE, MAX_BODY, TYPES, SHARE_REFUSALS, safeRelative, listPages, readPage, proposal, scanText, parseShare, shareResult, listNotes, listProposals, wikiRoot};

@@ -143,7 +143,7 @@ export function Biz() {
         {activeTab === "setup" && showSetup ? <Setup access={managed?.connected ? access : null} /> : connection?.connected && <>
           {activeTab === "access" && showAccess && access ? <Access access={access} /> : activeTab === "teams"
             ? <Teams admin={access?.admin} bizUrl={connection.url} teams={overview?.teams} error={overview?.error} loading={loading} reload={load} />
-            : activeTab === "department" ? <Business onContext={setContext} bizUrl={connection.url} onOpenWork={()=>choose("work")} onAdvance={advance} /> : activeTab === "context" ? <Context /> : <Work key={anchor?.nonce ?? 0} anchor={anchor} />}
+            : activeTab === "department" ? <Business onContext={setContext} bizUrl={connection.url} onOpenWork={()=>choose("work")} onAdvance={advance} /> : activeTab === "context" ? <Context bizUrl={connection.url} ownProposals={showSetup && managed?.connected === true} /> : <Work key={anchor?.nonce ?? 0} anchor={anchor} />}
           {activeTab === "teams" && connection.method === "oauth" && <Mail />}
         </>}
       </div>

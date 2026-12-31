@@ -1,9 +1,10 @@
 import es from '../locales/es.json';
+import colaboracion from '../colaboracion/locales/es.json';
 import { hostMessages } from './host-messages.mjs';
 
 export { useEffect, useRef, useState } from 'react';
 
-const messages = { ...hostMessages.es, ...es };
+const messages = { ...hostMessages.es, ...es, ...colaboracion };
 const lookup = key => key.split('.').reduce((entry, part) => entry?.[part], messages);
 
 export function translate(key, options = {}) {
@@ -53,4 +54,5 @@ export function External({ href, children }) {
   return <a href={href} target="_blank" rel="noreferrer">{children}</a>;
 }
 
-export const refreshBadges = () => {};
+/** As the panel's: it only asks for the counters to be read again. */
+export const refreshBadges = () => window.dispatchEvent(new Event('fyso-extension-badges-refresh'));

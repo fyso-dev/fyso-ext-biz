@@ -17,6 +17,8 @@ const processAllowlist = {
     "const childProcess = require('node:child_process');",
     "test.mock.method(childProcess, 'execFile', (...args) => exec(...args))",
   ],
+  // The CLI's `execFile` is replaced before the module that runs it loads.
+  'collaboration.test.cjs': ["const cp = require('node:child_process'), {EventEmitter} = require('node:events');"],
   'auth.test.cjs': [
     // A fresh local Node process over the same data folder proves a restart keeps what a registration left (helpers/auth-restart-child.cjs).
     "const {spawn, spawnSync} = require('node:child_process');",
@@ -81,6 +83,17 @@ const networkAllowlist = {
     // the project's own login gateway on 127.0.0.1 (an ephemeral port): the person's browser going to /login and back to /callback
     "fetch(`${base}/login`, {redirect: 'manual'})",
     "fetch(`${base}/callback${back.search}`, {redirect: 'manual', headers: {cookie: start.headers.get('set-cookie').split(';')[0]}})",
+  ],
+  // The panel API of the test's own gateway, on loopback.
+  'helpers/fake-collaboration.cjs': [
+    "fetch(`${e.url}/colaboracion${route}`, init)",
+  ],
+  'collaboration-notices.test.cjs': [
+    // the same API on the two listeners a caller of this machine has: loopback with its token, and a socket in a temp dir
+    'fetch(at)',
+    "fetch(at, {headers: {'X-Fyso-Ext-Token': token}})",
+    "fetch(at, {headers: {'X-Fyso-Ext-Token': token, 'X-Forwarded-For': '127.0.0.1'}})",
+    "http.get({socketPath, path: '/colaboracion/avisos', agent: false}, res =>",
   ],
   'client-entry.test.cjs': [
     // the extension's own HTTP handler on 127.0.0.1 (an ephemeral port): the requests the gateway sends it

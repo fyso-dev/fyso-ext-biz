@@ -180,6 +180,17 @@ test('Biz refusals are definite and any other failure after sending is uncertain
   }
 });
 
+test('where Biz asks for approval, sharing answers that the note waits, and a proposal without an id stays uncertain', async () => {
+  const share = create => post(api({env:env(project()), transport:biz({create}).transport, viewer:scoped(MEMBER), scan:clean}), '/context/share', SHARE);
+  const proposal = {id:'p1', accion:'crear', titulo:SHARE.title, destino:{tipo:'departamento', departamentoId:'d1'}, estado:'pendiente', venceEl:'2027-01-04T10:00:00.000Z'};
+  assert.deepEqual((await share(() => text({propuesta:proposal}))).body, {pending:true, id:'p1', expiresAt:'2027-01-04T10:00:00.000Z'});
+  assert.deepEqual((await share(() => text({propuesta:{estado:'pendiente'}}))).body, {error:'uncertain'});
+  for (const code of ['datos_personales', 'ya_rechazada']) {
+    const refused = await share(() => ({isError:true, content:[{type:'text', text:`${code}: detail that may quote the note`}]}));
+    assert.deepEqual(refused.body, {error:'refused', code});
+  }
+});
+
 test('an invalid share request is refused as invalid_input', async () => {
   const handler = api({env:env(project()), transport:biz().transport, viewer:scoped(MEMBER), scan:clean});
   for (const bad of [{...SHARE, path:'../x.md'}, {...SHARE, type:'otro'}, {...SHARE, text:' '}, {...SHARE, text:'x'.repeat(4001)}, {...SHARE, title:'x'.repeat(201)}, {...SHARE, department:''}]) {

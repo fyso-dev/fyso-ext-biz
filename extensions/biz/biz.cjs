@@ -347,7 +347,7 @@ async function request(mcp, id, {origin = ''} = {}) {
 }
 Object.assign(module.exports, {requests, request, normalizeRequest, requestState, requestLink});
 
-const ERRORS = ['invalid_origin','missing_token','access_denied','remote_unavailable','connection_failed','response_too_large','invalid_response','remote_error','tool_denied','incomplete_catalog','context_not_supported','context_sync_busy','department_mismatch',
+const ERRORS = ['invalid_origin','missing_token','access_denied','remote_unavailable','connection_failed','response_too_large','invalid_response','remote_error','tool_denied','incomplete_catalog','context_not_supported','department_mismatch',
   'not_connected','oauth_not_supported','refresh_busy','teams_not_supported','unsupported_format','invalid_export','invalid_team_file','name_conflict','no_model','team_conflict','uncommitted_changes','secret_detected','secret_scan_failed','unsafe_path','name_taken',
   'templates_not_supported','publish_not_supported','unknown_department','version_conflict','conflict','no_package','departamento_requerido','acceso_denegado','unexpected_response',
   'invalid_request','request_mismatch','proposals_not_supported','department_not_allowed','linked_to_biz','not_renamed','not_published','biz_http_error','operation_failed'];
@@ -488,9 +488,6 @@ if (require.main === module) (async()=>{
     if (!tools.some(t=>t.name === 'contexto')) throw Error('context_not_supported');
     await mcp.call('contexto');
     console.log(JSON.stringify({ok:true,toolCount:tools.length}));
-  } else if (command === 'context-sync') {
-    const {syncContext} = require('./context-sync.cjs');
-    console.log(JSON.stringify(await syncContext({mcp, credential})));
   } else if (command === 'vision') console.log(JSON.stringify(await vision(mcp,process.env.FYSO_BIZ_OBJECTIVE)));
   else if (command === 'team-prepare') {
     const {execFileSync} = require('node:child_process');

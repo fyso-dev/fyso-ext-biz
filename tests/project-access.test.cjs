@@ -366,3 +366,24 @@ test('invalidation detaches an in-flight report so it cannot restore the old ver
   assert.equal(await fresh, current);
   assert.equal(await access.report('tok'), current);
 });
+
+test('report: only an explicit frozen flag says frozen or not frozen; a missing one says neither', async () => {
+  for (const [extra, expected] of [[{frozen: true}, true], [{frozen: false}, false], [{}, undefined], [{frozen: 'no'}, undefined]]) {
+    const c = cachedAccess(() => ok(extra));
+    assert.equal((await c.access.report('tok')).frozen, expected);
+  }
+});
+
+test('report: a fresh read ignores the cache and the stale answer a failed read would get', async () => {
+  const c = cachedAccess(n => n === 1 ? ok({frozen: false}) : n === 2 ? ok({frozen: true}) : Response.json({}, {status: 503}));
+  assert.equal((await c.access.report('tok')).frozen, false);
+  // Within the cache's lifetime a plain read repeats the answer; a fresh one asks Biz.
+  assert.equal((await c.access.report('tok')).frozen, false);
+  assert.equal(c.calls(), 1);
+  assert.equal((await c.access.report('tok', {fresh: true})).frozen, true);
+  assert.equal(c.calls(), 2);
+  // Biz fails: a plain read is answered with the report it kept, a fresh one is an error.
+  c.advance(31_000);
+  assert.equal((await c.access.report('tok')).frozen, true);
+  await assert.rejects(c.access.report('tok', {fresh: true}));
+});

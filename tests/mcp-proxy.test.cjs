@@ -27,7 +27,7 @@ function relay() {
 }
 
 test('the allow-list holds reads and the work cycle, never person-side decisions', () => {
-  for (const name of ['solicitudes_disponibles', 'tomar_solicitud', 'soltar_solicitud', 'registrar_avance', 'subir_evidencia', 'cerrar_solicitud', 'crear_nota', 'reemplazar_nota', 'buscar_contexto', 'ver_nota', 'crear_solicitud', 'guardar_plan_objetivo', 'ver_solicitud', 'contexto']) assert.ok(proxy.ALLOWED.has(name), name);
+  for (const name of ['solicitudes_disponibles', 'tomar_solicitud', 'soltar_solicitud', 'registrar_avance', 'subir_evidencia', 'cerrar_solicitud', 'crear_nota', 'reemplazar_nota', 'buscar_contexto', 'ver_nota', 'listar_propuestas_contexto', 'crear_solicitud', 'guardar_plan_objetivo', 'ver_solicitud', 'contexto']) assert.ok(proxy.ALLOWED.has(name), name);
   // Department discovery and check-in completion are not for bots: Biz assigns the first, a person does the second.
   for (const name of ['departamentos_framework', 'completar_checkin', 'crear_checkin']) assert.ok(!proxy.ALLOWED.has(name), name);
   for (const name of ['aprobar_palanca', 'aceptar_entrega', 'autorizar_ejecucion', 'responder_decision', 'pedir_cambios', 'cancelar_solicitud', 'ejecutar_accion', 'eliminar_kpi', 'archivar_nota']) assert.ok(!proxy.ALLOWED.has(name), name);
@@ -115,4 +115,75 @@ test('a bot may correct its own note but never archive one, and the refusal neve
   assert.equal(r.calls.length, 1);
   const list = await proxy.handle({jsonrpc: '2.0', id: 42, method: 'tools/list'}, Object.assign(async () => ({tools: [{name: 'reemplazar_nota'}, {name: 'archivar_nota'}]}), {}));
   assert.deepEqual(list.result.tools.map(t => t.name), ['reemplazar_nota']);
+});
+
+test('a bot reads its own person\'s proposals and never the ones waiting for that person\'s decision, however it asks', async () => {
+  const call = (r, args) => proxy.handle({jsonrpc: '2.0', id: 50, method: 'tools/call', params: {name: 'listar_propuestas_contexto', ...(args !== undefined && {arguments: args})}}, r);
+  const r = relay();
+  for (const args of [{de: 'por_decidir'}, {de: 'por_decidir', departamento_id: 'd1', estado: 'pendiente'}, {de: ' por_decidir '}, {de: 'POR_DECIDIR'}, {de: ['por_decidir']}, {de: {valor: 'por_decidir'}},
+    {de: null}, {de: ''}, {de: 1}, {de: ['mias']}, '{"de":"por_decidir"}', [{de: 'por_decidir'}], ['por_decidir'], null, 7]) {
+    const refused = await call(r, args);
+    assert.equal(refused.error?.code, -32602, JSON.stringify(args));
+    assert.equal(refused.error.data.code, 'own_proposals_only');
+    assert.match(refused.error.message, /^Fyso Biz: own_proposals_only\. .*"mias"/);
+  }
+  assert.equal(r.calls.length, 0);
+  for (const args of [undefined, {}, {de: 'mias'}, {de: 'mias', estado: 'rechazada', pagina: 2}]) assert.ok((await call(r, args)).result, JSON.stringify(args));
+  assert.deepEqual(r.calls.map(c => c.params.arguments), [{}, {}, {de: 'mias'}, {de: 'mias', estado: 'rechazada', pagina: 2}]);
+});
+
+const fs = require('node:fs'), os = require('node:os'), path = require('node:path');
+test('the bot is pinned from the core\'s turn origin; an older framework or a bad answer is no bot', () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'biz-root-'));
+  assert.equal(proxy.pinnedOrigin({env: {}, pid: 1, root}), null);
+  fs.mkdirSync(path.join(root, 'framework/scripts'), {recursive: true});
+  const write = body => { fs.writeFileSync(path.join(root, 'framework/scripts/turn-origin.cjs'), body); delete require.cache[path.join(root, 'framework/scripts/turn-origin.cjs')]; };
+  write('module.exports = {origin: ({pid}) => ({bot: "bot-" + pid, task: "t1", extra: "x"})};');
+  assert.deepEqual(proxy.pinnedOrigin({env: {}, pid: 7, root}), {bot: 'bot-7', task: 't1'});
+  // A bot with a task that cannot be named is still a bot.
+  write('module.exports = {origin: () => ({bot: "b1", task: "../x"})};');
+  assert.deepEqual(proxy.pinnedOrigin({env: {}, pid: 7, root}), {bot: 'b1'});
+  write('module.exports = {origin: () => ({bot: "../../x", task: "t1"})};');
+  assert.equal(proxy.pinnedOrigin({env: {}, pid: 7, root}), null);
+  write('module.exports = {origin: () => { throw Error("boom"); }};');
+  assert.equal(proxy.pinnedOrigin({env: {}, pid: 7, root}), null);
+  write('module.exports = {origin: () => null};');
+  assert.equal(proxy.pinnedOrigin({env: {}, pid: 7, root}), null);
+});
+
+test('preparing something for a teammate is offered only while the gateway knows of the collaboration, and never reaches Biz', async () => {
+  const {store, folder} = require('../extensions/biz/collaboration-store.cjs');
+  const env = {FYSO_DATA: fs.mkdtempSync(path.join(os.tmpdir(), 'biz-offer-')), FYSO_BIZ_URL: 'https://example.invalid', CLAUDE_CODE_MAX_MCP_DESCRIPTION_LENGTH: '5000'};
+  const sizes = [], calls = [], name = 'preparar_para_companero';
+  const connect = () => ({initialize: async () => {}, call: async (_name, args) => { sizes.push(args.maximo_caracteres); return {texto: 'x'.repeat(args.maximo_caracteres), generadoEn: '2026-01-01T00:00:00Z'}; },
+    request: async (method, params) => { calls.push(params?.name ?? method); return {tools: TOOLS, ...(params?.cursor ? {} : {nextCursor: 'p2'})}; }});
+  const r = proxy.upstream({env, credential: async () => ({token: 'A', oauth: true}), connect, origin: {bot: 'b1', task: 't1'}});
+  const ask = (method, params) => proxy.handle({jsonrpc: '2.0', id: 1, method, params}, r);
+  const names = async params => (await ask('tools/list', params)).result.tools.map(tool => tool.name);
+  const args = {tipo: 'consulta', para: 'Ana', titulo: 'T', texto: 'q', resumen: 'r'};
+
+  assert.doesNotMatch((await ask('initialize')).result.instructions, /preparar_para_companero/);
+  assert.ok(!(await names()).includes(name));
+  assert.equal((await ask('tools/call', {name, arguments: args})).error.code, -32602);
+
+  store(env).setAvailable('ana');
+  const {instructions} = (await ask('initialize')).result;
+  assert.match(instructions, /^Colleagues are people, not bots.*preparar_para_companero/);
+  // The hint takes room from the context, never from its end.
+  assert.ok(sizes[1] < sizes[0]); assert.ok(instructions.length <= 5000);
+  assert.deepEqual((await names()).slice(-2), [name, 'leer_colaboracion']);
+  assert.ok(!(await names({cursor: 'p2'})).includes(name));
+  const saved = (await ask('tools/call', {name, arguments: args})).result;
+  assert.match(saved.content[0].text, /Draft saved, not sent/);
+  const [draft] = store(env).drafts();
+  assert.deepEqual([draft.para, draft.origen], ['Ana', {bot: 'b1', task: 't1'}]);
+  for (const bad of [undefined, {}, {...args, tipo: 'otro'}, {...args, resumen: undefined}, {...args, texto: ' '}, {...args, titulo: 'x'.repeat(121)}, {...args, para: 7}]) {
+    const refused = (await ask('tools/call', {name, arguments: bad})).result;
+    assert.equal(refused.isError, true); assert.match(refused.content[0].text, /^invalid_input: /);
+  }
+  fs.rmSync(path.join(folder(env), 'borradores'), {recursive: true}); fs.writeFileSync(path.join(folder(env), 'borradores'), '');
+  assert.match((await ask('tools/call', {name, arguments: args})).result.content[0].text, /^draft_not_saved: /);
+  assert.ok(!calls.includes(name));
+  store(env).setAvailable(null);
+  assert.ok(!(await names()).includes(name));
 });

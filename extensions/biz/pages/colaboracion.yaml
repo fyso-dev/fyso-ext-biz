@@ -1,0 +1,9 @@
+name: {es: Colaboración, en: Collaboration}
+icon: /extensions/biz/panel/fyso-mark.png
+url: /extensions/biz/panel/colaboracion.html
+# Listed only for the person this project is connected as, while their Fyso Biz has collaboration.
+visible: {api: colaboracion/estado, field: disponible}
+# What is unread or waits for them; a framework without page counters ignores it.
+counter: {api: colaboracion/estado, field: pendientes, attention: true}
+# Also a column beside each agent's conversation; a framework without that slot shows the page alone.
+beside: agent

@@ -81,6 +81,11 @@ const exact = new Map([
   ['GET /api/ext/biz/wiki/page', 'action:biz:share-context'],
   ['POST /api/ext/biz/context/share', 'action:biz:share-context'],
   ['POST /api/ext/biz/logout', 'action:biz:disconnect-agent'],
+  // The signed-in person's own proposals, and nobody else's (api.cjs).
+  ['GET /api/ext/biz/context/proposals', 'page:extension:biz'],
+  // Consultations, rooms and hand-overs: only for whoever this environment is connected as (collaboration-panel.cjs).
+  ...['GET /api/ext/biz/colaboracion', 'POST /api/ext/biz/colaboracion', 'GET /api/ext/biz/colaboracion/estado', 'GET /api/ext/biz/colaboracion/eventos']
+    .map(route => [route, 'page:extension:biz']),
   ['POST /api/composio/setup', 'action:connectors:configure'],
   ['GET /api/omb/connectors/catalog', 'action:connectors:read'],
   ['GET /api/omb/connectors/connected', 'action:connectors:read'],

@@ -100,12 +100,12 @@ test('sharing offers only departments where the person is Member or Lead, prefil
   expect(screen.getByText(t('biz.context.shared', { department: 'Ventas' }))).toBeTruthy();
 });
 
-async function shareWith(response) {
+async function shareWith(response, props) {
   route('GET', '/api/panel-access', { capabilities: MEMBER.capabilities, departments: MEMBER.departments, admin: false });
   const { Context } = await import('../screens/Context');
   route('GET', '/api/ext/biz/context?department=', snapshot);
   route('GET', baseUrl, notes());
-  render(<Context />);
+  render(<Context {...props} />);
   await flush();
   route('GET', '/api/ext/biz/wiki', { pages: ['a.md'] });
   fireEvent.click(screen.getByRole('button', { name: t('biz.context.share') }));
@@ -121,6 +121,8 @@ const posts = () => fakeFetch.mock.calls.filter(([url]) => url === '/api/ext/biz
 
 test.each([
   [{ error: 'refused', code: 'acceso_denegado' }, 'biz.context.refusals.acceso_denegado'],
+  [{ error: 'refused', code: 'datos_personales' }, 'biz.context.refusals.datos_personales'],
+  [{ error: 'refused', code: 'ya_rechazada' }, 'biz.context.refusals.ya_rechazada'],
   [{ error: 'secret_detected' }, 'biz.context.errors.secret_detected'],
   [{ error: 'department_not_allowed' }, 'biz.context.errors.department_not_allowed'],
 ])('a refusal is shown in the dialog and nothing is resent: %j', async (response, key) => {
@@ -160,4 +162,79 @@ test('a decision cannot be sent without its reason', async () => {
   expect(submit().disabled).toBe(true);
   fireEvent.change(screen.getByLabelText(t('biz.context.whyLabel')), { target: { value: 'margen' } });
   expect(submit().disabled).toBe(false);
+});
+
+const BIZ = 'https://biz.example.invalid/';
+const DECIDE = 'https://biz.example.invalid/contexto?pestana=propuestas';
+const shown = iso => new Date(iso).toLocaleDateString(undefined, { day: 'numeric', month: 'short' });
+const proposalsUrl = page => `/api/ext/biz/context/proposals?page=${page}`;
+const proposal = (extra = {}) => ({ id: 'p1', action: 'crear', title: 'Horario de feriados', department: 'Ventas', state: 'pendiente', bot: 'Ventas bot', createdAt: '2026-12-20T12:00:00Z', expiresAt: '2027-01-03T12:00:00Z', ...extra });
+async function openProposals(first) {
+  route('GET', proposalsUrl(1), first);
+  route('GET', '/api/ext/biz/context?department=', snapshot);
+  route('GET', baseUrl, notes());
+  route('GET', '/api/panel-access', undefined, 204);
+  const { Context } = await import('../screens/Context');
+  render(<Context bizUrl={BIZ} ownProposals />);
+  await flush();
+  return screen.getByRole('region', { name: t('biz.proposals.title') });
+}
+
+test('a note that needs approval is said to be waiting, never shared, with the way to where it is decided', async () => {
+  await shareWith({ pending: true, id: 'p1', expiresAt: '2027-01-04T12:00:00Z' }, { bizUrl: BIZ });
+  expect(screen.queryByRole('dialog')).toBeNull();
+  expect(screen.queryByText(t('biz.context.shared', { department: 'Ventas' }))).toBeNull();
+  const notice = screen.getByRole('status');
+  expect(notice.textContent).toContain(t('biz.context.waiting', { department: 'Ventas' }));
+  expect(notice.textContent).toContain(t('biz.context.waitingUntil', { date: shown('2027-01-04T12:00:00Z') }));
+  expect(screen.getByRole('link', { name: t('biz.proposals.open') }).getAttribute('href')).toBe(DECIDE);
+  expect(posts()).toBe(1);
+});
+
+test('the person sees what waits, what was approved and what was rejected and why, and can only decide in Fyso Business', async () => {
+  const region = await openProposals({ page: 1, more: false, proposals: [
+    proposal(),
+    proposal({ id: 'p2', action: 'reemplazar', title: 'Descuentos', state: 'rechazada', department: null, bot: undefined, reason: 'Ya está en el manual' }),
+    proposal({ id: 'p3', title: 'Garantía', state: 'aprobada' }),
+    proposal({ id: 'p4', action: 'archivar', title: '', state: 'vencida' }),
+  ] });
+  const [waiting, rejected, approved, expired] = [...region.querySelectorAll('li')].map(row => row.textContent);
+  for (const part of [t('biz.proposals.states.pendiente'), 'Horario de feriados', 'Ventas', 'bot Ventas bot', t('biz.proposals.expires', { date: shown('2027-01-03T12:00:00Z') })]) expect(waiting).toContain(part);
+  for (const part of [t('biz.proposals.states.rechazada'), 'Motivo: Ya está en el manual', t('biz.context.organization'), t('biz.proposals.actions.reemplazar')]) expect(rejected).toContain(part);
+  expect(rejected).not.toContain('vence');
+  expect(approved).toContain(t('biz.proposals.states.aprobada'));
+  for (const part of [t('biz.proposals.states.vencida'), t('biz.proposals.untitled'), t('biz.proposals.expired', { date: shown('2027-01-03T12:00:00Z') })]) expect(expired).toContain(part);
+  expect(region.querySelectorAll('button').length).toBe(0);
+  expect(region.querySelector('a').getAttribute('href')).toBe(DECIDE);
+});
+
+test('more proposals load on request, and one already listed is not repeated', async () => {
+  const region = await openProposals({ page: 1, more: true, proposals: [proposal(), proposal({ id: 'p2', title: 'Segunda' })] });
+  route('GET', proposalsUrl(2), { page: 2, more: false, proposals: [proposal({ id: 'p2', title: 'Segunda' }), proposal({ id: 'p3', title: 'Tercera' })] });
+  fireEvent.click(screen.getByRole('button', { name: t('biz.proposals.more') }));
+  await flush();
+  expect([...region.querySelectorAll('li strong')].map(node => node.textContent)).toEqual(['Horario de feriados', 'Segunda', 'Tercera']);
+  expect(screen.queryByRole('button', { name: t('biz.proposals.more') })).toBeNull();
+});
+
+test.each(['environment_of_another', 'reauthorize_required', 'proposals_not_supported'])('without proposals to read, the person is told why and the notes still show: %s', async error => {
+  const region = await openProposals({ error });
+  expect(region.textContent).toContain(t(`biz.proposals.errors.${error}`));
+  expect(screen.getByText('Descuentos')).toBeTruthy();
+});
+
+test('a failed read can be tried again', async () => {
+  const region = await openProposals({ error: 'operation_failed' });
+  expect(region.querySelector('[role=alert]').textContent).toContain(t('biz.proposals.errors.failed'));
+  route('GET', proposalsUrl(1), { page: 1, more: false, proposals: [] });
+  fireEvent.click(screen.getByRole('button', { name: t('common.retry') }));
+  await flush();
+  expect(region.textContent).toContain(t('biz.proposals.empty'));
+  expect(screen.queryByRole('alert')).toBeNull();
+});
+
+test.each(['environment_of_another', 'reauthorize_required'])('a share refused for whose connection this is (%s) says so', async code => {
+  await shareWith({ error: code }, { ownProposals: true });
+  expect(screen.getByRole('dialog').textContent).toContain(t('biz.context.shareIntroOwn'));
+  expect(screen.getByRole('alert').textContent).toContain(t(`biz.context.errors.${code}`));
 });

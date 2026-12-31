@@ -237,7 +237,7 @@ test('Desktop entry: the handoff and the claimed grant open a session of the sam
   leave('grant-ana', 'sub-ana');
   const claimed = await ask({...ana, ...mine}, '/profile/handoff/claim', {method: 'POST'});
   assert.equal(claimed.status, 204);
-  const claimCookie = claimed.headers['Set-Cookie'].split(';')[0];
+  const claimCookie = claimed.headers['Set-Cookie'][0].split(';')[0];
   assert.equal((await profiles.current({headers: {...ana, cookie: claimCookie}})).subject, 'sub-ana');
   assert.equal((await gate('omb', '/', ana, {cookie: claimCookie})).status, 204);
   assert.equal((await ask({...ana, ...mine}, '/profile/handoff/claim', {method: 'POST'})).status, 404, 'one use');
@@ -444,7 +444,8 @@ test('switch account: a person Biz denies the panel picks another Biz account, a
   assert.equal(switched.status, 303);
   assert.equal(new URL(switched.headers.Location).origin, 'https://biz.test');
   // The 303 carries both cookies: the cleared session (the whole domain's) and the new binding (host-only).
-  const [cleared, binding] = switched.headers['Set-Cookie'];
+  const [cleared, hostOnly, binding] = switched.headers['Set-Cookie'];
+  assert.match(hostOnly, /^__Host-fyso_biz_profile=; Path=\/; .*Max-Age=0/);
   assert.match(cleared, /^__Secure-fyso_biz_profile=; Path=\/; Domain=demo\.test; .*Max-Age=0/);
   assert.match(binding, /^__Host-fyso_biz_profile_state=[^;]+; Path=\/; HttpOnly/);
   assert.doesNotMatch(binding, /Domain=/);
@@ -688,7 +689,7 @@ test('managed session: a person with no web identity signs in through the sign-i
   // Switching account is signing out, then in anew. The sign-out clears the cookie of the whole domain.
   const out = await ask(ana, '/profile/logout', {method: 'POST', cookie});
   assert.equal(out.status, 204);
-  assert.match(out.headers['Set-Cookie'], /^__Secure-fyso_biz_profile=; Path=\/; Domain=demo\.test; .*Max-Age=0/);
+  assert.match(out.headers['Set-Cookie'][0], /^__Secure-fyso_biz_profile=; Path=\/; Domain=demo\.test; .*Max-Age=0/);
   assert.equal((await check({cookie})).status, 303);
   assert.equal(await profiles.forUser('sub-ana'), null);
   enroll('sub-bob');
@@ -735,6 +736,7 @@ test('managed session: names and emails Biz gave reach the gateway as headers, s
   assert.equal((await checkSession(publication, {cookie})).status, 404);
   const answered = {};
   await publication.handle({url: '/profile/logout', method: 'POST', headers: {'remote-user': 'someone'}}, {writeHead(status, headers) { Object.assign(answered, {status, headers}); return this; }, end() {}});
-  assert.match(answered.headers['Set-Cookie'], /^__Host-fyso_biz_profile=; Path=\/; HttpOnly/);
-  assert.doesNotMatch(answered.headers['Set-Cookie'], /Domain=/);
+  assert.equal(answered.headers['Set-Cookie'].length, 1);
+  assert.match(answered.headers['Set-Cookie'][0], /^__Host-fyso_biz_profile=; Path=\/; HttpOnly/);
+  assert.doesNotMatch(answered.headers['Set-Cookie'][0], /Domain=/);
 });
