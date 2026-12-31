@@ -1,4 +1,8 @@
+const fs = require('node:fs');
+const path = require('node:path');
 const {projectAccess, reportOf} = require('./project-access.cjs');
+const {isRelayDigest} = require('./mcp-relay.cjs');
+const {store} = require('./auth.cjs');
 const {isFrozen} = require('./managed-setup.cjs');
 const {allows} = require('./department-capabilities.cjs');
 
@@ -6,11 +10,14 @@ const rpc = new Set(['initialize', 'ping', 'notifications/initialized', 'tools/l
 // Biz's read tools; every other tool changes something. `cuidado` and a frozen project may only read.
 const READ_TOOL = /^(?:listar|ver|buscar|obtener|explicar|vision|contexto$|solicitudes_disponibles$|como_trabajar)/;
 
-function mcpPolicy({env = process.env, profiles, access = projectAccess({env})}) {
+// With the `mcp-relay` marker installed, the framework also asks this policy about calls that came over the relay.
+function mcpPolicy({env = process.env, profiles, access = projectAccess({env}),
+  relay = fs.existsSync(path.join(__dirname, 'mcp-relay')), owner = () => store({env}).profileAccessToken()}) {
   return async function check(req, res) {
     const reply = status => res.writeHead(status, {'Cache-Control': 'no-store'}).end();
     const enabled = env.FYSO_BIZ_ACCESS_ORGANIZATION;
-    if (!enabled) return reply(204);
+    // Without managed access nothing is checked, which must never admit a relayed credential.
+    if (!enabled) return reply(relay ? 403 : 204);
     try {
       const chunks = [];
       let bytes = 0;
@@ -21,7 +28,9 @@ function mcpPolicy({env = process.env, profiles, access = projectAccess({env})})
       }
       const {principal, method, tool} = JSON.parse(Buffer.concat(chunks).toString('utf8'));
       if (principal?.kind !== 'delegated' || principal.extension !== 'biz') return reply(403);
-      const session = await profiles.remote(principal.digest);
+      // The relay credential stands for the connected owner, with their grants as Biz reports them now.
+      const session = relay && isRelayDigest(env, principal.digest)
+        ? {accessToken: await owner()} : await profiles.remote(principal.digest);
       if (!session) return reply(403);
       if (method === 'authenticate') return reply(204);
 

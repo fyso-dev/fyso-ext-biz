@@ -116,6 +116,28 @@ class Packaging(unittest.TestCase):
             # Existing managed installs keep syncing their project: the people project defaults to it.
             self.assertEqual(config['env']['FYSO_BIZ_PEOPLE_PROJECT'], 'b9209a13-a003-48f9-abc7-65f98e25b856')
 
+    def test_the_mcp_relay_is_installed_only_when_asked_for(self):
+        relay = ('--data', 'mcp_relay_service=https://mcp.example.com')
+        for options, expected in (((), False), (relay, True)):
+            with tempfile.TemporaryDirectory(prefix='biz-relay-') as temporary:
+                project = Path(temporary)
+                self.host(project)
+                (project / 'framework/panel/access-api.json').write_text('{"version":4}\n')
+                result = self.copy(project, '--data', 'biz_access_organization=fixture', *options)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertEqual((project / 'extensions/biz/mcp-relay').is_file(), expected)
+                processes = (project / 'extensions/biz/process.yaml').read_text()
+                self.assertEqual('ext-biz-mcp-relay:' in processes, expected)
+                config = tomllib.loads((project / '.config/mise/conf.d/ext-biz.toml').read_text())
+                self.assertEqual(config['env'].get('FYSO_MCP_RELAY_SERVICE'), 'https://mcp.example.com' if expected else None)
+                self.assertEqual('biz:relay:status' in config['tasks'], expected)
+        with tempfile.TemporaryDirectory(prefix='biz-relay-alone-') as temporary:
+            project = Path(temporary)
+            self.host(project)
+            refused = self.copy(project, *relay)
+            self.assertNotEqual(refused.returncode, 0)
+            self.assertIn('needs biz_access_organization', refused.stderr)
+
     def test_organization_alone_enables_managed_access_without_a_project(self):
         with tempfile.TemporaryDirectory(prefix='biz-org-') as temporary:
             project = Path(temporary)

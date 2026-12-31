@@ -71,6 +71,16 @@ biz_checkin_schedule:
     {% if not (biz_checkin_schedule | regex_search('^[0-9*/,-]+( [0-9*/,A-Za-z-]+){4}$')) %}
     Enter a five-field cron expression.
     {% endif %}
+mcp_relay_service:
+  type: str
+  default: ""
+  help: HTTPS origin of the Fyso Biz MCP relay, to reach this project's MCP without a public URL (empty to leave it out; needs framework support for mcp-relay and biz_access_organization)
+  validator: >-
+    {% if mcp_relay_service and not biz_access_organization %}
+    The MCP relay needs biz_access_organization.
+    {% elif mcp_relay_service and not (mcp_relay_service | regex_search('^https://[a-z0-9][a-z0-9.-]*[a-z0-9]$')) %}
+    Enter the HTTPS origin without a path or trailing slash.
+    {% endif %}
 panel_publication:
   type: bool
   default: false
