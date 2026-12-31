@@ -202,6 +202,43 @@ test('a waiting call is not delivered once another account connects, which gets 
   assert.equal((await ask(relay, second)).status, 403);
 });
 
+test('a busy instance that stopped polling stays online, unless it says it is off', async t => {
+  const relay = await service(t);
+  t.after(relay.release);
+  let now = Date.now();
+  t.mock.method(Date, 'now', () => now);
+  const instance = crypto.randomUUID();
+  const poll = (action, body) => relay.send(`${HOST}/mcp/link/${instance}/${action}`, {
+    method: 'POST', headers: {Authorization: 'Bearer owner-token'}, body,
+  });
+  const complete = (id, result) => poll(`complete?id=${id}`, JSON.stringify(result));
+  const done = {status: 200, body: '{}'};
+
+  assert.equal((await poll('next')).status, 204);
+  const object = relay.objects.get(instance);
+  const first = ask(relay, instance);
+  await until(() => object.pending.size === 1);
+  const running = await (await poll('next')).json();
+
+  now += 30_000;
+  const second = ask(relay, instance);
+  await until(() => object.pending.size === 2);
+  const queued = await (await poll('next')).json();
+  assert.notEqual(queued.id, running.id);
+
+  assert.equal((await complete(queued.id, {offline: true})).status, 204);
+  assert.match((await (await second).json()).error.message, /^This instance is offline since /);
+  assert.equal(object.pending.size, 1);
+  assert.match((await (await ask(relay, instance)).json()).error.message, /^This instance is offline since /);
+  assert.equal((await complete(running.id, done)).status, 204);
+  assert.equal((await first).status, 200);
+
+  // Nothing in flight: an old poll means offline.
+  assert.equal((await poll('next')).status, 204);
+  now += 30_000;
+  assert.match((await (await ask(relay, instance)).json()).error.message, /offline/);
+});
+
 test('reports why the link is not serving', async t => {
   const local = await project(t);
   assert.equal(state(local).state, 'failing');

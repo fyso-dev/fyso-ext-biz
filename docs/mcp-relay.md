@@ -34,6 +34,7 @@ configuration (see `service/wrangler.example.toml`): the `MCP_RELAY` binding, th
 host, `MCP_RELAY_HOST`, `BIZ_ORIGIN` and `MCP_RELAY_ORGANIZATIONS` (comma-separated; empty disables it).
 
 Limits: 1 MiB per request, 5 MiB per response, 16 pending calls per instance, 40 seconds per call. When the computer
-is off, the client gets a JSON-RPC error that says since when. There is no streaming.
+is off, the client gets a JSON-RPC error that says since when. There is no streaming. The computer runs up to 4 calls at
+once, and others wait within the same 40 seconds.
 
 A lost instance ID (deleted `.data/`) yields a new address; the old one stays owned and offline.

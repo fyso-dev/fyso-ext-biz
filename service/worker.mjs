@@ -198,6 +198,13 @@ export class McpRelay extends LongPoll {
     return this.call(request);
   }
 
+  // A link running calls at capacity stops polling, so a dispatched call also counts as a sign of life.
+  // A lastPoll of 0 means it said it is off.
+  online() {
+    if (this.lastPoll === 0) return false;
+    return Date.now() - this.lastPoll < 25_000 || [...this.pending.values()].some(job => job.dispatched);
+  }
+
   async offline(body) {
     const seen = await this.ctx.storage.get('seen');
     return rpcError(body, seen ? `This instance is offline since ${new Date(seen).toISOString()}.` : 'This instance is offline.');
@@ -210,7 +217,7 @@ export class McpRelay extends LongPoll {
     } catch {
       return error(413, 'Request body too large');
     }
-    if (Date.now() - this.lastPoll >= 25_000) return this.offline(body);
+    if (!this.online()) return this.offline(body);
     if (this.pending.size >= maxRequests) return error(503, 'MCP relay busy');
     const id = crypto.randomUUID();
     return new Promise(resolve => {
@@ -292,7 +299,7 @@ async function mcpRelay(request, env, url) {
   return env.MCP_RELAY.get(env.MCP_RELAY.idFromName(instance)).fetch(new Request(target, request));
 }
 
-const actions = new Map([['publish', 'POST'],['revoke', 'POST'], ['status', 'GET'],
+const actions = new Map([['publish', 'POST'], ['revoke', 'POST'], ['status', 'GET'],
   ['next', 'POST'], ['complete', 'POST']]);
 
 function relay(env, domain) {
@@ -303,7 +310,7 @@ export default {
   async fetch(request, env) {
     const url = new URL(request.url);
     if (env.MCP_RELAY_HOST && url.hostname === env.MCP_RELAY_HOST) return mcpRelay(request, env, url);
-    const assignments =JSON.parse(env.PUBLICATION_ASSIGNMENTS || '{}');
+    const assignments = JSON.parse(env.PUBLICATION_ASSIGNMENTS || '{}');
     if (url.hostname === env.PUBLICATION_CONTROL_HOST) {
       const [, prefix, domain, action, trailing] = url.pathname.split('/');
       if (prefix !== 'v1' || trailing !== undefined || actions.get(action) !== request.method) {

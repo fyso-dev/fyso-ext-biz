@@ -25,7 +25,7 @@ function doctor({env = process.env, run = node, say = line => console.log(line)}
     const relay = run(['extensions/biz/mcp-relay.cjs', 'doctor'], {stdio: 'inherit'});
     if (relay.status !== 0) return relay.status || 1;
   }
-  const status = run(['extensions/biz/biz.cjs', 'status'],{stdio: ['ignore', 'pipe', 'inherit']});
+  const status = run(['extensions/biz/biz.cjs', 'status'], {stdio: ['ignore', 'pipe', 'inherit']});
   let connected = false;
   try { connected = JSON.parse(status.stdout).connected === true; } catch { /* not connected */ }
   if (status.status !== 0 || !connected) {
