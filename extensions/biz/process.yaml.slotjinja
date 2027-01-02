@@ -19,6 +19,13 @@ processes:
     availability:
       restart: always
       backoff_seconds: 3
+{% if mcp_relay_service %}
+  ext-biz-mcp-relay:
+    command: framework/scripts/run-ext.sh biz -- node extensions/biz/mcp-relay.cjs connect
+    availability:
+      restart: always
+      backoff_seconds: 3
+{% endif %}
 {% if panel_publication %}
   ext-biz-publication:
     command: framework/scripts/run-ext.sh biz -- node extensions/biz/publication.cjs connect

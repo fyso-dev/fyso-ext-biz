@@ -8,6 +8,14 @@ preview_urls = false
 name = "PUBLICATION_RELAY"
 class_name = "PanelPublication"
 
+[[durable_objects.bindings]]
+name = "MCP_RELAY"
+class_name = "McpRelay"
+
 [[migrations]]
 tag = "v1"
 new_sqlite_classes = ["PanelPublication"]
+
+[[migrations]]
+tag = "v2"
+new_sqlite_classes = ["McpRelay"]

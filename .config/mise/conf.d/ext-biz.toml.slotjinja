@@ -20,6 +20,9 @@ FYSO_DIST_BIZ_TOKEN_CMD = "node extensions/biz/profile-token.cjs"
 FYSO_WEB_SCHEME = "https"
 FYSO_PUBLICATION_SERVICE = {{ publication_service | to_json }}
 {% endif %}
+{% if mcp_relay_service %}
+FYSO_MCP_RELAY_SERVICE = {{ mcp_relay_service | to_json }}
+{% endif %}
 [tasks."biz:check"]
 description = "Check Fyso Biz authentication and available MCP tools"
 run = "framework/scripts/run-ext.sh biz -- node extensions/biz/biz.cjs check"
@@ -50,6 +53,12 @@ run = "framework/scripts/run-ext.sh biz -- node extensions/biz/managed-setup.cjs
 [tasks."biz:people-sync"]
 description = "Sync the people of the Fyso Biz project into the people directory"
 run = "framework/scripts/run-ext.sh biz -- node extensions/biz/people-sync.cjs"
+{% endif %}
+
+{% if mcp_relay_service %}
+[tasks."biz:relay:status"]
+description = "Show the MCP relay link and the address to give an MCP client"
+run = "framework/scripts/run-ext.sh biz -- node extensions/biz/mcp-relay.cjs status"
 {% endif %}
 
 {% if panel_publication %}

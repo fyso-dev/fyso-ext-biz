@@ -8,14 +8,29 @@ preview_urls = false
 name = "PUBLICATION_RELAY"
 class_name = "PanelPublication"
 
+[[durable_objects.bindings]]
+name = "MCP_RELAY"
+class_name = "McpRelay"
+
 [[migrations]]
 tag = "v1"
 new_sqlite_classes = ["PanelPublication"]
+
+[[migrations]]
+tag = "v2"
+new_sqlite_classes = ["McpRelay"]
 
 [vars]
 PUBLICATION_CONTROL_HOST = "publish.example.com"
 PUBLICATION_ASSIGNMENTS = "{}"
 BIZ_ORIGIN = "https://fyso.biz"
+MCP_RELAY_HOST = "mcp.example.com"
+# Comma-separated organization slugs whose members may use the relay. Empty leaves it disabled.
+MCP_RELAY_ORGANIZATIONS = ""
+
+[[routes]]
+pattern = "mcp.example.com"
+custom_domain = true
 
 [[routes]]
 pattern = "publish.example.com"
